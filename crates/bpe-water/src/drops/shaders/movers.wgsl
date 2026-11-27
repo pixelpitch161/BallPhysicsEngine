@@ -3,9 +3,11 @@
 // A step in which parts move starts by laying them over the still field at the step's end
 // (`cs_movers`, over the nodes the frame's moves can change): each node takes the still field's
 // distance and Wetting, and each part's distance (its own grid's, read in its own frame, times its
-// scale, less what it is grown by when made small: `mover_grow`) where that is nearer or the node is inside it; it is then the part's (its Wetting, its
-// number in the field's third section, for the face's speed). The deep water's solids by cell are
-// worked out again over those nodes and two more (`cs_deep_walls_moved`).
+// scale, less what it is grown by when made small: `mover_grow`) where that is nearer or the node
+// is inside it; it is then the part's (its Wetting, its number in the field's third section, for the
+// face's speed). The still field's distance goes in the fourth section (`rock_at`: what `keep_off`
+// keeps drops out of whatever the parts do). The deep water's solids by cell are worked out again
+// over those nodes and two more (`cs_deep_walls_moved`).
 
 // Per layout node: the still field's distance (cells) and then its Wetting, as `solid`'s first two
 // sections hold them.
@@ -79,6 +81,7 @@ fn cs_movers(@builtin(global_invocation_id) id: vec3<u32>) {
     solid[k] = clamp(d, -FAR_CELLS, FAR_CELLS);
     solid[n + k] = wet;
     solid[2u * n + k] = f32(who);
+    solid[3u * n + k] = still[k];
 }
 
 // The deep water's solids by cell again where parts moved (the moved nodes and two more round

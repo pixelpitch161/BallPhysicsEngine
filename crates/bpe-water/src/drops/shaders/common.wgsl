@@ -162,7 +162,8 @@ const PI: f32 = 3.14159265;
 @group(0) @binding(14) var<storage, read_write> velb: array<vec4<f32>>;
 // Per layout node: how far it is from the nearest solid's face, in cells (below 0 inside); then per
 // node, how wet that face is (0 to 1); then per node, which moving part's face it is (its number plus
-// 1, 0 for a still one: part 5).
+// 1, 0 for a still one: part 5); then per node, how far it is from the still field's face (the rock
+// and the parts that stay, without the moving ones: part 5).
 @group(0) @binding(15) var<storage, read_write> solid: array<f32>;
 @group(0) @binding(16) var<storage, read_write> births: array<Born>;
 @group(0) @binding(17) var<storage, read_write> outd: array<DropOut>;
@@ -196,12 +197,23 @@ fn node(x: i32, y: i32) -> u32 {
 
 // How far `q` is from the nearest solid's face (cells, below 0 inside) and which way is out.
 fn solid_at(q: vec2<f32>) -> vec3<f32> {
+    return field_section_at(q, 0u);
+}
+
+// The same for the still field alone (the rock and the parts that stay): only while the course has
+// moving parts (`fr.mv.y` above 0), which keep it in the field's fourth section.
+fn rock_at(q: vec2<f32>) -> vec3<f32> {
+    return field_section_at(q, 3u * fr.grid.x * fr.grid.y);
+}
+
+// `solid_at` for the distances that start at `base` in `solid`.
+fn field_section_at(q: vec2<f32>, base: u32) -> vec3<f32> {
     let lo = clamp(vec2<i32>(floor(q)), vec2<i32>(0), vec2<i32>(i32(fr.grid.x) - 2, i32(fr.grid.y) - 2));
     let f = clamp(q - vec2<f32>(lo), vec2<f32>(0.0), vec2<f32>(1.0));
-    let d00 = solid[node(lo.x, lo.y)];
-    let d10 = solid[node(lo.x + 1, lo.y)];
-    let d01 = solid[node(lo.x, lo.y + 1)];
-    let d11 = solid[node(lo.x + 1, lo.y + 1)];
+    let d00 = solid[base + node(lo.x, lo.y)];
+    let d10 = solid[base + node(lo.x + 1, lo.y)];
+    let d01 = solid[base + node(lo.x, lo.y + 1)];
+    let d11 = solid[base + node(lo.x + 1, lo.y + 1)];
     let d = mix(mix(d00, d10, f.x), mix(d01, d11, f.x), f.y);
     var g = vec2<f32>(mix(d10 - d00, d11 - d01, f.y), mix(d01 - d00, d11 - d10, f.x));
     let len = length(g);
@@ -247,18 +259,53 @@ struct Kept {
     v: vec2<f32>,
 };
 
+// Which way, and how far (cells), a drop at `x` near a face (`s`, as `solid_at` says) is put out.
+// Along the field's way, except where a moving part is nearer than the rock and its way would put
+// the drop into the rock: a part's face pressed into the rock is no way out (the drop would come out
+// of the rock's far side), so that push keeps only its share along the rock's face.
+fn out_way(x: vec2<f32>, s: vec3<f32>, off: f32) -> vec3<f32> {
+    let by = min(off - s.z, 4.0);
+    if fr.mv.y == 0u {
+        return vec3<f32>(s.xy, by);
+    }
+    let r = rock_at(x);
+    let into = dot(s.xy, r.xy);
+    if s.z < r.z - 0.01 && into < 0.0 && r.z + by * into < off {
+        let along = s.xy - into * r.xy;
+        let len = length(along);
+        if len < 1e-4 {
+            return vec3<f32>(0.0);
+        }
+        return vec3<f32>(along / len, by * len);
+    }
+    return vec3<f32>(s.xy, by);
+}
+
 // Keeps a drop at `x` moving at `v` off the solids and (when it stops there) the course's edge.
-// It keeps none of its speed into a face, as the face moves.
+// It keeps none of its speed into a face, as the face moves. With moving parts it is then kept off
+// the rock too, keeping none of its speed into it: whatever a part does, the rock is never a way
+// through.
 fn keep_off(xin: vec2<f32>, vin: vec2<f32>, stops: bool) -> Kept {
     var x = xin;
     var v = vin;
     let s = solid_at(x);
     let off = fr.w.y;
     if s.z < off {
-        x = x + s.xy * min(off - s.z, 4.0);
-        let vn = dot(v - solid_speed(x), s.xy);
+        let way = out_way(x, s, off);
+        x = x + way.xy * way.z;
+        let vn = dot(v - solid_speed(x), way.xy);
         if vn < 0.0 {
-            v = v - vn * s.xy;
+            v = v - vn * way.xy;
+        }
+        if fr.mv.y != 0u {
+            let r = rock_at(x);
+            if r.z < off - 0.01 {
+                x = x + r.xy * min(off - r.z, 4.0);
+                let vr = dot(v, r.xy);
+                if vr < 0.0 {
+                    v = v - vr * r.xy;
+                }
+            }
         }
     }
     if stops {
@@ -278,7 +325,14 @@ fn keep_place(xin: vec2<f32>, stops: bool) -> vec2<f32> {
     let s = solid_at(x);
     let off = fr.w.y;
     if s.z < off {
-        x = x + s.xy * min(off - s.z, 4.0);
+        let way = out_way(x, s, off);
+        x = x + way.xy * way.z;
+        if fr.mv.y != 0u {
+            let r = rock_at(x);
+            if r.z < off - 0.01 {
+                x = x + r.xy * min(off - r.z, 4.0);
+            }
+        }
     }
     if stops {
         let lo = vec2<f32>(EDGE);

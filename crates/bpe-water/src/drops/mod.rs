@@ -240,9 +240,12 @@ impl Water {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // (The distances, the Wettings, and a third section for each node's moving part: none.)
+        // (The distances, the Wettings, a third section for each node's moving part, none, and a
+        // fourth for the still field's distances, laid by the moving parts when there are any.)
         let mut card = field.for_card();
+        let distances = card[..layout.nodes()].to_vec();
         card.resize(3 * layout.nodes(), 0.0);
+        card.extend(distances);
         let solid = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("water solid field"),
             contents: bytemuck::cast_slice(&card),

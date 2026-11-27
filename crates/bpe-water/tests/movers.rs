@@ -255,6 +255,40 @@ fn a_paddle_into_the_rock_lets_no_water_through() {
     }
 }
 
+/// Drops caught inside a plate whose front face is pressed into the rock (as a plate driven into
+/// the rock catches the water before it) come out on the water's side, never through the rock: the
+/// plate's own way out there is its buried face.
+#[test]
+fn drops_caught_in_a_plate_pressed_into_the_rock_stay_on_the_waters_side() {
+    let Some(gpu) = card() else { return };
+    let still = course();
+    // (A 40 px plate whose front face, at 300, is inside the 12 px rock from 294 to 306.)
+    let start = Pose::new(Vec2::new(280.0, 110.0), 0.0, 1.0);
+    let movers = plate(&still, 40.0, 140.0, start.at);
+    let keys = |t: f64| Pose::new(Vec2::new(ease(280.0, 284.0, 0.0, 0.5, t), 110.0), 0.0, 1.0);
+    let numbers = Numbers::for_cell(CELL);
+    let feels = [Feel { surface_pull: 0.2, ..Feel::default() }];
+    let mut water = Water::new(gpu.clone(), &movers.still, scenes::GRAVITY, numbers, &feels);
+    water.set_movers(movers.clone(), &[start]);
+    let l = water.layout();
+    let mut caught = Vec::new();
+    for (k, x) in (0..6).map(|k| (k, 282.0 + 2.0 * k as f32)) {
+        for j in 0..11 {
+            let at = l.to_grid(Vec2::new(x, 60.0 + 10.0 * j as f32));
+            caught.push(Drop::new(at, Vec2::ZERO, STOPS, (k * 11 + j) as u32, WATER));
+        }
+    }
+    water.add(&caught);
+    for _ in 0..6 {
+        play(&mut water, &keys, 10);
+        for d in water.read() {
+            let p = l.to_world(Vec2::from(d.x));
+            assert!(p.x < SIDE + 2.0, "a drop at {p} is through the rock");
+        }
+    }
+    assert_eq!(water.read().len(), caught.len());
+}
+
 /// A lid closed down into a cup full of water squeezes it out, every drop whole.
 #[test]
 fn a_lid_closing_on_water_keeps_every_drop() {

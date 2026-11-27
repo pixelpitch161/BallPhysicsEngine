@@ -573,5 +573,10 @@ Built as planned (decisions 1 to 18; `docs/notes/water.md` "Part 5a" has the det
   - The Final view didn't redraw when only a moment's parts moved (`drawn` kept); it now redraws after `set_posed`.
   - `set_movers` checks the still field's layout is the body's (a debug assert, and nothing moves on a mismatch);
     the stage path is drawn only for a part the water moves and in at most 1800 points.
+- **From the owner's card** (the first CI run on it): a plate driven into the rock put one drop through the rock
+  (it was caught in the plate behind its buried front face and put out along the plate's way, through the rock's far
+  side). The rock's own distance now rides in the solid buffer's fourth section and a moving part's push never takes
+  a drop into it (`out_way`, `rock_at`; notes "The rock is never a way through"). The same run found a Water
+  export's silent sound track running on past the picture (a 0.5 s clip came out 0.98 s): its length is now given.
 - **Timing**: `water_moving_speed` makes the one-screen chamber twice with a paddle, still and Keyframed, and prints
   the moving paddle's share of a scene second (its lines start `water final:`, so the card job's summary keeps them).

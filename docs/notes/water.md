@@ -1463,6 +1463,13 @@ frame. **Driven** parts are part 5b; buckets are 5c.
 - `solid_speed(q)` gives the nearest moving face's point speed; **`keep_off`** keeps none of a drop's speed into a
   face relative to the face's speed, and the drag acts on the speed along the face relative to the face's. With no
   part moving the arithmetic is as before (the goldens of still courses don't move).
+- **The rock is never a way through.** The solid buffer's fourth section keeps the still field's distance
+  (`rock_at`, written by `cs_movers`). Where a moving part is nearer than the rock and its way out would put a drop
+  into the rock (a part's face pressed into the rock: its own nearest face is buried, and a drop caught in the part
+  behind that face was put out through the rock's far side), `out_way` keeps only the push's share along the rock's
+  face; after it, `keep_off` and `keep_place` keep the drop off the rock and take away its speed into it. Found by the
+  owner's card (`a_paddle_into_the_rock_lets_no_water_through` leaked one drop there, not on lavapipe);
+  `drops_caught_in_a_plate_pressed_into_the_rock_stay_on_the_waters_side` fails without it on any card.
 - The **joined passes are off** while parts move, and `steps_now` takes the fastest part point's speed with the
   fastest water's, so no point of a part moves more than `most_move` spacings a step.
 - `Water::set_movers(movers, poses)` gives a body its parts (uploads the still field and the shapes, lays them over

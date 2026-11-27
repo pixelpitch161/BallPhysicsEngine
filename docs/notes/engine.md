@@ -239,7 +239,9 @@ Dependencies go bottom to top:
   to the program unless the owner asks.
 - `bpe-cli`: headless export. With sound it renders the WAV on a second thread while the frames are drawn into a
   video-only mp4 (both in a temp folder), then a copy pass muxes the two with the sound as AAC 320 kbps 48 kHz
-  (`AUDIO_ARGS`, `mux`); a scene without sound is one pass with a silent track. Frames draw with `build_frame_with` and a
+  (`AUDIO_ARGS`, `mux`); a scene without sound is one pass with a silent track, given the picture's length outright
+  (`-t` on the `anullsrc` input: under `-shortest` alone it ran on by however much sound ffmpeg had made before the
+  last frame, so a fast card's 0.5 s clip came out 0.98 s). Frames draw with `build_frame_with` and a
   `ControlSampler` when a setting follows sound. `--stems` and `--midi` (`ExportOptions`)
   save the stems and the MIDI file beside the video.
   Frames go to ffmpeg as BT.709 TV-range 4:2:0 planes worked out on the graphics card (`bpe_gfx::yuv`,
