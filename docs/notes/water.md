@@ -1788,6 +1788,8 @@ frame. **Driven** parts are part 5b; buckets are 5c.
   (the water is never that near).
 - **A part keyed to a place that isn't a number** (`Pose::sane`) goes to the middle of the stage rather than staying
   where it was.
+- **Wet marks stay where they were made** (6b's field is on the course's grid, kept in the take): a moving part shows
+  the marks of the places it passes through, and leaves its own behind as it goes.
 
 ## Part 5b: Driven parts (as built)
 
@@ -1916,13 +1918,20 @@ when full, pours, and rights itself by its own weight.
 
 - `Mover.u`, `Mover.v` carry the cup's corners in own-frame cells; `Mover.c.w` is 1 for a part with a cup.
   `in_cup(who, q)` / `in_cup_by(who, q, margin)` test a grid point in its own frame (convex, either way round).
-- At a frame's last step, `cs_finish` adds each live liquid drop inside a cup (of the driven part under it) to push
-  words 8, 10, 12 and 14: its mass × 64, mass × place × 64 and mass × distance² × 64 (`push_caught`). `Pushes::push`
-  turns them into `Push.caught: Caught { mass, at, spread }` (water weighing 1 a square pixel, own-frame pixels).
-- A drop in a cup pushes nothing (`push_drop` returns, and it isn't a touch), and the deep faces' pass leaves out
-  every face within `CUP_FACES` (1.5 cells) of the cup: at the draft's 8 px cells a 12 px wall is cut cells either
-  side, and their pressure pushed the walls from inside on top of the counted weight (a bucket tipped at 0.6 full
-  for 0.8 asked, with the water's weight clearly over its high side).
+- At a frame's last step, `cs_finish` adds each live liquid drop **held** in a cup (of the driven part under it) to
+  push words 8, 10, 12 and 14: its mass × 64, mass × place × 64 and mass × distance² × 64 (`push_caught`).
+  `Pushes::push` turns them into `Push.caught: Caught { mass, at, spread }` (water weighing 1 a square pixel,
+  own-frame pixels). Held is in the cup and slower than `CAUGHT_SPEED` (600 px/s) against the part there
+  (`held_in_cup`, `part_speed`).
+- A drop in a cup pushes only a hard hit (a speed change of `CAUGHT_HIT`, 600 px/s, or more: a stream landing on its
+  floor), and isn't a touch; the deep faces' pass leaves out every face within `CUP_FACES` (1.5 cells) of the cup:
+  at the draft's 8 px cells a 12 px wall is cut cells either side, and their pressure pushed the walls from inside
+  on top of the counted weight (a bucket tipped at 0.6 full for 0.8 asked, with the water's weight clearly over its
+  high side).
+- **Why only held water**: the full-size look (a tap 450 px over the bucket) first counted every drop in the cup,
+  and the splash of the stream running up its far wall weighed there as if it rested: the bucket tipped nearly
+  empty. A falling or splashing drop weighs nothing on a bucket until it hits it; resting water's hits are its
+  weight, counted as such.
 
 ### The solver (`parts/solver.rs`)
 
@@ -1931,8 +1940,8 @@ when full, pours, and rights itself by its own weight.
   own bodies.
 - Each frame `p.caught` is the frame's count; the caught mass is added to the part's mass, its moment about the
   pin (or the centre for Free) to the turn's, and its weight pulls at `pose.to_world(caught.at)`.
-- The stream falling through a cup's mouth counts as it falls (it is in the cup): its weight stands for its push
-  on the water it lands in, which a stream pushes about as hard as it weighs in the air.
+- A stream falling into a cup isn't counted while it falls; where it lands on the floor its hits push, where it
+  lands in the water it has caught its push goes into that water (not counted: a little early on the side it lands).
 
 ### The kit (`modules/water/{solids,pieces}.rs`, `things/water/draft/{course,movers}.rs`, `draft.rs`)
 
@@ -1953,10 +1962,14 @@ when full, pours, and rights itself by its own weight.
 - `bpe-water`: `cup.rs` (what a cup holds and holds as it leans, its share filled, the pin it and its liquid tip
   over), the solver's `the_liquid_in_a_cup_weighs_on_its_part`; `tests/driven.rs` `a_cup_counts_its_liquid_as_its_own`
   and `a_bucket_tips_when_full` (under a tap: it stands while it fills, starts to tip between 0.7 and 0.9 full at Tips
-  when 0.8, pours over a third, rights itself, tips again, its pin stays; it starts to tip at 0.84 counted, pours
-  0.6).
+  when 0.8, pours over a third, rights itself, tips again, its pin stays; it starts to tip at 0.82 and 0.83 held,
+  pours 0.57).
 - `bpe-kit`: `a_bucket_that_catches_on_a_pin_tips`, the restart test covers catches, tips_when and tips_to.
 - `bpe-studio`: `a_piece_made_driven_takes_its_kinds_ready_settings`.
+- Look check `water-buckets` (`full_size_look.rs`, Coarse final, 4.5 s): a Bucket made Driven with its ready settings
+  under a 50 px tap falling about 450 px; pictures as it goes over full, at its furthest tip and at the end (righted
+  and filling again). At 3 px it rocks to about 30° within the first second (below), tips fully (61°) at 2.8 s, pours
+  and is upright again by 4.1 s; no leaks through its walls.
 
 ### Known, left for later
 
@@ -1968,3 +1981,7 @@ when full, pours, and rights itself by its own weight.
   that much too much.
 - **A wall a cell and a half thin** (the least) feels no deep push on its outside either, only its drops'.
 - **The stage's pin** is worked out on 4 px cells, the water's on its own: they differ by under a pixel or so.
+- **A fast stream pushes the bucket**: liquid landing on its floor pushes it as real water does, and what holds it at
+  rest empty is only the weight it tips at, so a tap high above it (the look check's, falling 450 px) rocks a nearly
+  empty bucket partway over before it settles and fills. A tap nearer the rim, or a slower one, lands softer; the
+  push is a larger share the faster it lands and the slower it fills.

@@ -632,7 +632,9 @@ Built as planned (decisions 29 to 31; `docs/notes/water.md` "Part 5c" has the de
 - **The ready settings** apply when a piece is made Driven in the inspector (not on placing it), each only where the
   card holds nothing of its own; a Gate also gets Stops with Travel -200 to 0 (it rests where placed and is pushed
   up).
-- **Measured** (8 px cells, a tap 30 px wide at 150 px/s): it starts to tip at 0.84 counted (the falling stream in
-  its mouth counted too), pours 0.6 of what it holds, rights itself and tips again at the same count. Still-filled at
-  its rest it stands at 0.8 and tips at 0.85.
+- **Only liquid held still in the cup is its weight** (slower than 600 px/s against it), and a hard hit on it from
+  inside pushes it: counting every drop in the cup weighed a splash running up its far wall as if it rested there,
+  and the full-size look's bucket under a high tap tipped nearly empty.
+- **Measured** (8 px cells, a tap 30 px wide at 150 px/s): it starts to tip at 0.82 and 0.83 held, pours 0.57 of what
+  it holds, rights itself and tips again. Still-filled at its rest it stands at 0.8 and tips at 0.85.
 

@@ -151,14 +151,35 @@ fn push_part(who: u32, lane: u32, q: vec2<f32>, impulse: vec2<f32>) {
     push_add(at + 4u, (r.x * impulse.y - r.y * impulse.x) * TURN_SCALE);
 }
 
+// How fast (pixels a second, against its cup) a drop in a driven part's cup may move and still be
+// the part's own weight (part 5c), and the least speed change a hit on the cup's face takes to push
+// it: a drop falling in or splashing about is not yet held, and pushes the cup as it hits it.
+const CAUGHT_SPEED: f32 = 600.0;
+const CAUGHT_HIT: f32 = 600.0;
+
 // Drop `i` of `kind` at `q` had its speed changed by `dv` (cells a second) by driven part `who`'s
-// face: the part takes the opposite, times the drop's mass. (Not a drop in the part's cup: that
+// face: the part takes the opposite, times the drop's mass. (Not a gentle one in the part's cup: that
 // liquid is the part's own weight while it is there, part 5c.)
 fn push_drop(i: u32, who: u32, q: vec2<f32>, dv: vec2<f32>, kind: u32) {
-    if who == 0u || in_cup(who, q) {
+    if who == 0u || (in_cup(who, q) && length(dv) * fr.s.x < CAUGHT_HIT) {
         return;
     }
     push_part(who, i, q, -dv / inv_mass(kind));
+}
+
+// How fast point `q` (grid units) of moving part `who` moves (grid units a second), as `solid_speed`.
+fn part_speed(who: u32, q: vec2<f32>) -> vec2<f32> {
+    let m = fr.movers[who - 1u];
+    let pose = mover_pose(m, st.t.x);
+    let r = q - pose.xy;
+    let scale = max(pose.w, 0.01);
+    return m.e.xy + m.e.z * vec2<f32>(-r.y, r.x) + (m.e.w / scale) * r;
+}
+
+// Whether a drop at `q` moving at `v` (grid units a second) is held in driven part `who`'s cup: in it
+// and slow against it ([`CAUGHT_SPEED`]).
+fn held_in_cup(who: u32, q: vec2<f32>, v: vec2<f32>) -> bool {
+    return in_cup(who, q) && length(v - part_speed(who, q)) * fr.s.x < CAUGHT_SPEED;
 }
 
 // A drop at a driven part's face at the frame's end (how wet the part is to the water).

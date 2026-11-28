@@ -232,10 +232,10 @@ fn cs_finish(@builtin(global_invocation_id) gid: vec3<u32>) {
             push_touch(f.who, i);
         }
     }
-    // (The liquid in a driven part's cup at the frame's end, part 5c: the part nearest it.)
+    // (The liquid held in a driven part's cup at the frame's end, part 5c: the part nearest it.)
     if (st.n.w & 1u) != 0u && fr.mv.z != 0u && alive(f.p.xy) && !is_air(f.kind) {
         let cup = driven_at(f.p.xy);
-        if in_cup(cup, f.p.xy) {
+        if held_in_cup(cup, f.p.xy, f.p.zw) {
             push_caught(cup, i, f.p.xy, f.kind);
         }
     }

@@ -1782,7 +1782,8 @@ fn water_buckets_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<
     let dir = finals.take_dir(head.print);
     let layout = head.layout();
     let movers = make.setup.movers().expect("the bucket moves");
-    // (Its turn every tenth of a second: the fullest moment before it tips, and its furthest tip.)
+    // (Its turn every tenth of a second: its furthest tip, and the last moment before it that it leaned under half as
+    // far, full and going over. A tall tap's stream can rock it partway early, so not its first move.)
     let mut codec = FrameCodec::new();
     let last = (length * 60.0) as u32 - 1;
     let mut turn_at = |frame: u32| {
@@ -1792,11 +1793,9 @@ fn water_buckets_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<
     let rest = turn_at(0);
     let turns: Vec<(u32, f32)> = (0..=last).step_by(6).map(|f| (f, turn_at(f))).collect();
     eprintln!("water-buckets: turns {turns:?}");
-    let first_tip = turns.iter().find(|(_, t)| (t - rest).abs() > 0.05).map_or(last, |(f, _)| *f);
-    let full = first_tip.saturating_sub(6);
-    let tipped =
-        turns.iter().filter(|(f, _)| *f >= first_tip).max_by(|a, b| (a.1 - rest).abs().total_cmp(&(b.1 - rest).abs()));
-    let tipped = tipped.map_or(last, |(f, _)| *f);
+    let far = |t: f32| (t - rest).abs();
+    let (tipped, most) = turns.iter().copied().max_by(|a, b| far(a.1).total_cmp(&far(b.1))).unwrap_or((last, rest));
+    let full = turns.iter().filter(|(f, t)| *f < tipped && far(*t) < 0.5 * far(most)).last().map_or(0, |(f, _)| *f);
     let mut drawing =
         LookDraw::new(LookGpu::new(&gpu.device, &gpu.queue), &make.setup.field(), make.setup.numbers().wall_off);
     let mut stored = StoredDrops::new(&gpu.device, &gpu.queue, &[]);
