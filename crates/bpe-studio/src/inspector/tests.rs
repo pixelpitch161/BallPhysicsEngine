@@ -1746,3 +1746,32 @@ fn finding_a_setting_in_a_water_scene_looks_through_its_cards() {
     assert!(shown(&h, "Gravity") && shown(&h, "Water"), "the Water card's gravity");
     assert!(!shown(&h, "Scene settings"), "not the balls' World, which a Water scene doesn't offer");
 }
+
+/// A Water Bucket made Driven turns on a pin and catches liquid in the same step (part 5c), a Gate
+/// slides; a setting the card already holds stays as it is.
+#[test]
+fn a_piece_made_driven_takes_its_kinds_ready_settings() {
+    let reg = bpe_kit::registry();
+    let mut scene = bpe_kit::things::water::new_water_scene(&reg, "Ready");
+    let piece = |scene: &mut Scene, kind: &str| {
+        let id = bpe_kit::add_thing(scene, &reg, bpe_kit::things::water::PIECE, ThingId::ROOT).unwrap();
+        scene.card_mut(id, SlotId::Form).unwrap().params.set("piece", Value::Choice(kind.into()));
+        id
+    };
+    let bucket = piece(&mut scene, "bucket");
+    let gate = piece(&mut scene, "gate");
+    scene.card_mut(gate, SlotId::Moves).unwrap().params.set("travel_to", Value::Number(40.0));
+    let mut inspector = Inspector::default();
+    let driven = || vec![edits::Edit::SetSlot(SlotId::Moves, "moves".into(), Value::Choice("driven".into()))];
+    for id in [bucket, gate] {
+        assert!(edits::apply(&mut scene, &reg, &mut inspector, (id, &[id]), (0.0, None), driven()));
+    }
+    let moves = |id: ThingId| scene.things[&id].slots[&SlotId::Moves].params.clone();
+    let b = moves(bucket);
+    assert_eq!(b.get("joint"), Some(&Value::Choice("pin".into())));
+    assert_eq!(b.get("catches"), Some(&Value::Bool(true)));
+    let g = moves(gate);
+    assert_eq!(g.get("joint"), Some(&Value::Choice("slide".into())));
+    assert_eq!(g.get("travel_from"), Some(&Value::Number(-200.0)));
+    assert_eq!(g.get("travel_to"), Some(&Value::Number(40.0)), "its own Travel stays");
+}

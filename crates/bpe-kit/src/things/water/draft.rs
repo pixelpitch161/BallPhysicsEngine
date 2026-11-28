@@ -30,7 +30,7 @@ pub mod inputs;
 pub mod movers;
 pub mod slow;
 
-pub use course::{Form, JointGuide, SolidSetup};
+pub use course::{CATCHES_ONLY_BOWLS, Form, JointGuide, SolidSetup, TIP_LEAN};
 pub use inputs::{InputPart, WaterInputs};
 pub use movers::{MOVING_CUTS, TOO_BIG_TO_MOVE, TOO_FAST, TOO_MANY_MOVERS};
 pub use slow::Speeds;
@@ -655,7 +655,7 @@ impl WaterSetup {
 const MOVES_KEYS: [&str; 3] = ["offset", "turn", "scale"];
 
 /// The Moves card's settings a Driven part's physics reads (part 5b).
-const DRIVEN_KEYS: [&str; 13] = [
+const DRIVEN_KEYS: [&str; 16] = [
     "joint",
     "weight",
     "drag",
@@ -669,6 +669,9 @@ const DRIVEN_KEYS: [&str; 13] = [
     "motor",
     "motor_speed",
     "motor_strength",
+    "catches",
+    "tips_when",
+    "tips_to",
 ];
 
 impl SolidSetup {

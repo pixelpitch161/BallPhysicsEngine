@@ -31,6 +31,12 @@ pub(super) fn moving(solids: &[SolidSetup], cell: f32, notes: &mut Vec<(ThingId,
             continue;
         }
         let Some(part) = s.moving_part() else { continue };
+        if s.motion() == MovesKind::Driven
+            && s.moves.card::<crate::modules::water::MovesCard>(0.0).catches
+            && s.cup().is_none()
+        {
+            notes.push((s.id, super::CATCHES_ONLY_BOWLS));
+        }
         if !MoverShape::fits(&part, cell, least) {
             notes.push((s.id, TOO_BIG_TO_MOVE));
         } else if out.len() >= MOST_MOVERS {
@@ -106,6 +112,14 @@ impl WaterSetup {
         Some(Movers { still: std::sync::Arc::new(still), movers })
     }
 
+    /// The Weight a tipping part tips by (part 5c): the first liquid's, as the water takes it (1
+    /// with no liquid).
+    pub fn tip_liquid(&self) -> f32 {
+        let weight = |l: &super::LiquidSetup| l.feel.card::<crate::modules::water::FeelCard>(0.0).weight;
+        let weight = self.liquids.first().map_or(1.0, weight);
+        bpe_water::Feel { weight, ..bpe_water::Feel::default() }.mass()
+    }
+
     /// Where each moving part is at water time `time` (seconds), in the setup's order.
     pub fn poses_at(&self, time: f64) -> Vec<Pose> {
         self.movers.iter().map(|&k| self.solids[k].pose_at(time)).collect()
@@ -159,7 +173,8 @@ impl WaterSetup {
     /// settings.
     pub fn driven(&self) -> Vec<(usize, DrivenSettings)> {
         let driven = self.movers.iter().enumerate().filter(|(_, k)| self.solids[**k].motion() == MovesKind::Driven);
-        driven.map(|(m, &k)| (m, self.solids[k].driven())).collect()
+        let liquid = self.tip_liquid();
+        driven.map(|(m, &k)| (m, self.solids[k].driven(liquid))).collect()
     }
 
     /// Each moving part's Motor speed at water time `time` (seconds), as the water takes it (0 for a

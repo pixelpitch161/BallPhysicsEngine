@@ -1,12 +1,13 @@
 //! Driven parts (Water mode part 5b, `docs/superpowers/plans/water-mode/part5-moving-parts.md`): the
-//! card sums the water's push on them, and the water, gravity and their joints move them.
+//! card sums the water's push on them, and the water, gravity and their joints move them; and
+//! buckets (5c) that hold their liquid as their own weight and tip when full.
 
 use std::sync::Arc;
 
 use bpe_water::drops::LEAST_WALL;
 use bpe_water::{
-    DrivenSettings, Feel, Joint, Layout, Mover, MoverShape, Movers, Numbers, Pose, STOPS, Solid, SolidField, Water,
-    WaterGpu,
+    Cup, DrivenSettings, Feel, Joint, Layout, Mover, MoverShape, Movers, Numbers, Pose, STOPS, Solid, SolidField, Tip,
+    Water, WaterGpu,
 };
 use bpe_water::{fill_stacked, scenes};
 use glam::Vec2;
@@ -325,4 +326,130 @@ fn driven_parts_repeat() {
     play(&mut d, 40);
     assert_eq!(sig(&a), sig(&d), "from a restart point");
     assert!(a.poses()[1].turn.abs() > 0.5, "the wheel turned {}", a.poses()[1].turn);
+}
+
+// ---- buckets (part 5c) -------------------------------------------------------------------------
+
+/// A bucket's walls in its own frame (160 wide at its rim, 100 at its foot, 180 tall, 12 px walls)
+/// and its inside: the cup the walls hold.
+fn bucket() -> (Vec<Solid>, Cup) {
+    let walls = Solid::Polyline {
+        points: vec![Vec2::new(-74.0, -84.0), Vec2::new(-44.0, 84.0), Vec2::new(44.0, 84.0), Vec2::new(74.0, -84.0)],
+        thickness: 12.0,
+        square: false,
+    };
+    let cup =
+        Cup::new([Vec2::new(-69.0, -90.0), Vec2::new(-38.0, 78.0), Vec2::new(38.0, 78.0), Vec2::new(69.0, -90.0)]);
+    (vec![walls], cup.expect("a cup"))
+}
+
+/// A bucket held in the air with water in it counts the water as its own: about as much as is in
+/// it, where it lies, and the water's push on it leaves that water out (it is its weight already).
+/// Without a cup the same water pushes down on its floor by its weight.
+#[test]
+fn a_cup_counts_its_liquid_as_its_own() {
+    let Some(gpu) = card() else { return };
+    let still = course();
+    let (walls, cup) = bucket();
+    let place = Vec2::new(0.0, 40.0);
+    let movers = movers_of(&still, &[(walls, place)]);
+    let (lo, hi) = (place + Vec2::new(-36.0, 0.0), place + Vec2::new(36.0, 76.0));
+    for catches in [true, false] {
+        let settings = DrivenSettings { cup: catches.then_some(cup), ..held() };
+        let mut water = body(&gpu, &movers, &[(0, settings)], lo, hi);
+        let drops = water.read().iter().filter(|d| !d.is_air()).count() as f32;
+        let weight = drops * CELL * CELL / 4.0;
+        play(&mut water, 90);
+        let push = water.pushes()[0];
+        eprintln!("catches {catches}: {drops} drops, caught {:?}, push {}", push.caught, push.force);
+        let g = scenes::GRAVITY.y;
+        if catches {
+            assert!((push.caught.mass - weight).abs() < 0.1 * weight, "it holds {} of {weight}", push.caught.mass);
+            let mid = 0.5 * (lo + hi) - place;
+            assert!(push.caught.at.x.abs() < 4.0 && (push.caught.at.y - mid.y).abs() < 12.0, "{:?}", push.caught.at);
+            assert!(
+                push.force.length() < 0.15 * weight * g,
+                "its water doesn't push it: {}",
+                push.force / (weight * g)
+            );
+        } else {
+            assert_eq!(push.caught, bpe_water::Caught::default());
+            assert!((push.force.y - weight * g).abs() < 0.25 * weight * g, "{}", push.force.y / (weight * g));
+        }
+    }
+}
+
+/// A bucket pinned where it tips when four fifths full (of all it holds as it rests), under a tap:
+/// it stands while it fills, starts to tip between 0.7 and 0.9 full, pours a third of it or more,
+/// rights itself by its own weight, and fills and tips again. (Full as the card counts it, the tap's
+/// falling water in it too, which weighs on it as its stream's push would.)
+#[test]
+fn a_bucket_tips_when_full() {
+    let Some(gpu) = card() else { return };
+    let still = course();
+    let (walls, cup) = bucket();
+    let place = Vec2::new(0.0, -70.0);
+    let movers = movers_of(&still, &[(walls, place)]);
+    let body_of = bpe_water::parts::Body::of(&movers.movers[0].shape);
+    let lean = 10f32.to_radians();
+    // (Where it tips: its own Pin is set aside for this.)
+    let pin = bpe_water::tipping_pin(&body_of, 1.0, &cup, 0.8, 1.0, lean);
+    let settings = DrivenSettings {
+        joint: Joint::Pin(Vec2::new(0.0, 500.0)),
+        stops: Some((lean, 2.0)),
+        cup: Some(cup),
+        tip: Some(Tip { when: 0.8, lean, liquid: 1.0 }),
+        drag: 0.3,
+        ..DrivenSettings::default()
+    };
+    let mut water = body(&gpu, &movers, &[(0, settings)], Vec2::ZERO, Vec2::ZERO);
+    water.set_pours(&[bpe_water::Pour {
+        place: Vec2::new(-10.0, -186.0),
+        width: 30.0,
+        speed: 150.0,
+        ..bpe_water::Pour::default()
+    }]);
+    let room = cup.holds(lean);
+    let (mut tips, mut share_then, mut was_up, mut starting, mut righted) = (0, Vec::new(), true, None, false);
+    let (mut fullest, mut least, mut poured) = (0.0f32, f32::INFINITY, Vec::new());
+    for frame in 0..900 {
+        play(&mut water, 1);
+        let turn = water.poses()[0].turn;
+        let held = water.pushes()[0].caught.mass / room;
+        if frame % 20 == 0 {
+            eprintln!("{frame}: turn {turn:.3} holds {held:.2}");
+        }
+        if was_up {
+            // (How full it was as it left its rest: it then turns slowly at first, filling on.)
+            if turn < lean + 0.005 {
+                starting = None;
+            } else if starting.is_none() {
+                starting = Some(held);
+            }
+            if turn > lean + 0.3 {
+                tips += 1;
+                share_then.push(starting.take().unwrap_or(held));
+                was_up = false;
+                (fullest, least) = (held, held);
+            }
+        } else {
+            fullest = fullest.max(held);
+            least = least.min(held);
+            if turn < lean + 0.005 {
+                righted = true;
+                was_up = true;
+                poured.push(fullest - least);
+            }
+        }
+        if tips >= 2 {
+            break;
+        }
+    }
+    eprintln!("tipped {tips} times, at {share_then:?} full, pouring {poured:?}");
+    assert!(tips >= 1, "it tipped");
+    assert!(share_then.iter().all(|s| (0.7..=0.9).contains(s)), "it tips four fifths full: {share_then:?}");
+    assert!(righted, "it righted itself once it had poured");
+    assert!(poured.iter().all(|p| *p > 0.33), "pouring a third of it or more: {poured:?}");
+    assert!(tips >= 2, "and filled and tipped again");
+    assert!((water.poses()[0].to_world(pin) - movers.movers[0].start.to_world(pin)).length() < 1e-2, "its pin stays");
 }

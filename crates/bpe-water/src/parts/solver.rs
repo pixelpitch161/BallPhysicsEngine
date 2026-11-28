@@ -9,7 +9,7 @@
 use bpe_core::maths::Maths;
 use glam::Vec2;
 
-use super::{MoverShape, Movers, Pose};
+use super::{Cup, MoverShape, Movers, Pose, tipping_pin};
 
 /// The steps a frame of driven parts takes (240 a second).
 pub const SUBSTEPS: u32 = 4;
@@ -64,11 +64,49 @@ pub struct DrivenSettings {
     pub stops: Option<(f32, f32)>,
     /// How hard its Motor drives toward its speed, 0 to 1.
     pub motor_strength: f32,
+    /// The room it holds liquid in, if it catches liquid (part 5c): the liquid there is its own
+    /// weight while it is there.
+    pub cup: Option<Cup>,
+    /// How a Pin part with a cup tips, if it does (part 5c): it then turns round the point
+    /// [`tipping_pin`] gives for its body, not its Pin's own.
+    pub tip: Option<Tip>,
+}
+
+/// How a Pin part that catches liquid tips (part 5c decision 30): it stands while its cup fills and
+/// tips once it is `when` full (0 to 1, of all it holds resting turned `lean` radians, clockwise) of
+/// a liquid of weight `liquid`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tip {
+    pub when: f32,
+    pub lean: f32,
+    pub liquid: f32,
+}
+
+impl DrivenSettings {
+    /// Itself with its Pin where it tips, for a part of `body` that tips (else as it is).
+    fn tipped(mut self, body: &Body) -> DrivenSettings {
+        if let (Joint::Pin(_), Some(cup), Some(tip)) = (self.joint, self.cup, self.tip) {
+            let pin = tipping_pin(body, self.weight, &cup, tip.when, tip.liquid, tip.lean);
+            if pin.is_finite() {
+                self.joint = Joint::Pin(pin);
+            }
+        }
+        self
+    }
 }
 
 impl Default for DrivenSettings {
     fn default() -> Self {
-        DrivenSettings { joint: Joint::Free, weight: 1.0, drag: 0.1, spring: 0.0, stops: None, motor_strength: 0.5 }
+        DrivenSettings {
+            joint: Joint::Free,
+            weight: 1.0,
+            drag: 0.1,
+            spring: 0.0,
+            stops: None,
+            motor_strength: 0.5,
+            cup: None,
+            tip: None,
+        }
     }
 }
 
@@ -98,6 +136,32 @@ pub struct Push {
     pub force: Vec2,
     pub turn: f32,
     pub touches: u32,
+    /// The liquid in its cup at the frame's end (part 5c; none without one).
+    pub caught: Caught,
+}
+
+/// The liquid a part's cup holds (part 5c), as the card counted it at a frame's end: how much it
+/// weighs (water weighing 1 a square pixel), its centre in the part's own frame (pixels, at Scale
+/// 1), and its second moment about the frame's middle (the sum of each drop's weight times its
+/// distance from there squared).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Caught {
+    pub mass: f32,
+    pub at: Vec2,
+    pub spread: f32,
+}
+
+impl Caught {
+    /// Itself if every number is one and it weighs something, else nothing.
+    pub fn sane(self) -> Caught {
+        let ok = self.mass.is_finite() && self.mass > 0.0 && self.at.is_finite() && self.spread.is_finite();
+        if ok { self } else { Caught::default() }
+    }
+
+    /// Its second moment about point `p` of the part's own frame.
+    fn about(&self, p: Vec2) -> f32 {
+        (self.spread - 2.0 * self.mass * self.at.dot(p) + self.mass * p.length_squared()).max(0.0)
+    }
 }
 
 /// What a part's shape makes of it, at Scale 1: its area, centre of mass (its own frame), second
@@ -107,9 +171,9 @@ pub struct Push {
 pub struct Body {
     pub area: f32,
     pub centre: Vec2,
-    moments: [f32; 3],
-    outline: Vec<Vec2>,
-    perimeter: f32,
+    pub(super) moments: [f32; 3],
+    pub(super) outline: Vec<Vec2>,
+    pub(super) perimeter: f32,
 }
 
 impl Body {
@@ -209,6 +273,8 @@ pub struct DrivenPart {
     pub body: Body,
     pub start: Pose,
     pub state: DrivenState,
+    /// The liquid its cup holds in the frame being stepped (the card's count two frames back).
+    pub caught: Caught,
 }
 
 /// The world a frame of driven parts moves in: the course's still field and every moving part
@@ -317,30 +383,33 @@ impl DrivenPart {
         let (pin, axis) = (self.pin(), self.axis());
         let mut mass = [[0.0f32; 3]; 3];
         let mut added = [[0.0f32; 3]; 3];
+        // (The liquid in its cup is its own while it is there: as heavy, and as hard to turn, part 5c.)
+        let held = self.caught.mass * s * s;
         let n = match self.settings.joint {
             Joint::Free => {
                 for i in 0..2 {
                     for j in 0..2 {
                         added[i][j] = tw[i][j];
-                        mass[i][j] = tw[i][j] + if i == j { w * area } else { 0.0 };
+                        mass[i][j] = tw[i][j] + if i == j { w * area + held } else { 0.0 };
                     }
                 }
                 added[2][2] = turn_added;
-                mass[2][2] = w * inertia + turn_added;
+                mass[2][2] = w * inertia + turn_added + self.caught.about(self.body.centre) * s * s * s * s;
                 3
             }
-            Joint::Pin(_) => {
+            Joint::Pin(own) => {
                 let d = self.centre() - pin;
                 let u = perp(d);
                 let along = u.x * (tw[0][0] * u.x + tw[0][1] * u.y) + u.y * (tw[1][0] * u.x + tw[1][1] * u.y);
                 added[0][0] = turn_added + along;
-                mass[0][0] = w * (inertia + area * d.length_squared()) + added[0][0];
+                mass[0][0] =
+                    w * (inertia + area * d.length_squared()) + added[0][0] + self.caught.about(own) * s * s * s * s;
                 1
             }
             Joint::Slide => {
                 let a = axis;
                 added[0][0] = a.x * (tw[0][0] * a.x + tw[0][1] * a.y) + a.y * (tw[1][0] * a.x + tw[1][1] * a.y);
-                mass[0][0] = w * area + added[0][0];
+                mass[0][0] = w * area + added[0][0] + held;
                 1
             }
         };
@@ -485,12 +554,14 @@ impl Solver {
             .filter(|(k, _)| *k < movers.len())
             .map(|&(k, settings)| {
                 let start = movers.movers[k].start.sane();
+                let body = Body::of(&movers.movers[k].shape);
                 DrivenPart {
                     mover: k,
-                    settings,
-                    body: Body::of(&movers.movers[k].shape),
+                    settings: settings.tipped(&body),
+                    body,
                     start,
                     state: DrivenState::at(start),
+                    caught: Caught::default(),
                 }
             })
             .collect();
@@ -535,6 +606,10 @@ impl Solver {
         let cell = world.movers.still.layout.cell;
         let wets: Vec<f32> =
             self.parts.iter().map(|p| Solver::wet(p, pushes.get(p.mover).map_or(0, |q| q.touches), cell)).collect();
+        for p in &mut self.parts {
+            let caught = pushes.get(p.mover).map_or_else(Caught::default, |q| q.caught.sane());
+            p.caught = if p.settings.cup.is_some() { caught } else { Caught::default() };
+        }
         let mut smooth = vec![[0.0f32; 3]; self.parts.len()];
         for sub in 0..SUBSTEPS {
             let t = (sub + 1) as f32 / SUBSTEPS as f32;
@@ -548,7 +623,16 @@ impl Solver {
                 let late = mul(&w.added, p.state.lag[1]);
                 let s = p.scale();
                 let own = p.settings.weight.max(0.01) * p.body.area * s * s;
-                let g = p.along(&w, world.gravity * own, 0.0);
+                let mut g = p.along(&w, world.gravity * own, 0.0);
+                if p.caught.mass > 0.0 {
+                    // (Its liquid's weight, where the liquid is.)
+                    let at = p.state.pose.to_world(p.caught.at);
+                    let fg = world.gravity * (p.caught.mass * s * s);
+                    let held = p.along(&w, fg, cross(at - p.centre(), fg));
+                    for d in 0..w.n {
+                        g[d] += held[d];
+                    }
+                }
                 let rate = std::f32::consts::TAU * 1.5 * p.settings.spring.max(0.0);
                 let off = p.offset();
                 let q = p.speeds(&w);
@@ -830,6 +914,11 @@ impl Solver {
     pub fn centre_of(&self, k: usize) -> Option<Vec2> {
         self.parts.iter().find(|p| p.mover == k).map(|p| p.body.centre)
     }
+
+    /// Moving part `k`'s cup, if the water drives it and it catches liquid.
+    pub fn cup_of(&self, k: usize) -> Option<Cup> {
+        self.parts.iter().find(|p| p.mover == k).and_then(|p| p.settings.cup)
+    }
 }
 
 #[cfg(test)]
@@ -932,6 +1021,41 @@ mod tests {
         assert!((p.pose.turn - std::f32::consts::FRAC_PI_2).abs() < 0.02, "{}", p.pose.turn);
         assert!(p.spin.abs() < 0.05, "{}", p.spin);
         assert!(p.pose.at.length() < 1e-3, "the pin stays: {}", p.pose.at);
+    }
+
+    /// The liquid a part's cup holds weighs where it lies: a block pinned at its middle (balanced)
+    /// with liquid to its right turns clockwise, and is slower to turn the more it holds; without a
+    /// cup the same count is nothing to it.
+    #[test]
+    fn the_liquid_in_a_cup_weighs_on_its_part() {
+        let m = movers(field(&[]), &[(block(80.0, 40.0), Vec2::ZERO)]);
+        let cup =
+            Cup::new([Vec2::new(-40.0, -20.0), Vec2::new(-40.0, 20.0), Vec2::new(40.0, 20.0), Vec2::new(40.0, -20.0)]);
+        let held = |mass: f32| Push {
+            caught: Caught { mass, at: Vec2::new(30.0, 0.0), spread: mass * 900.0 },
+            ..Push::default()
+        };
+        let turned = |cup: Option<Cup>, mass: f32, frames: usize| {
+            let mut s = one(&m, DrivenSettings { joint: Joint::Pin(Vec2::ZERO), drag: 0.0, cup, ..Default::default() });
+            let pushes = [held(mass)];
+            for _ in 0..frames {
+                let poses = [s.parts[0].state.pose];
+                let world =
+                    World { movers: &m, from: &poses, to: &poses, gravity: G, density: 1.0, edges: None, motors: &[] };
+                s.frame(&world, &pushes);
+            }
+            s.parts[0].state.pose.turn
+        };
+        assert_eq!(turned(None, 1000.0, 10), 0.0, "no cup, no liquid held");
+        let light = turned(cup, 500.0, 6);
+        let heavy = turned(cup, 4000.0, 6);
+        assert!(light > 0.0 && heavy > light, "{light} {heavy}");
+        // (Its turn's pull: the liquid's weight times its reach, over the block's moment and the
+        // liquid's own: for little liquid, about that over the block's alone.)
+        let block = 3200.0 * (80.0f32 * 80.0 + 40.0 * 40.0) / 12.0;
+        let t = 6.0 / 60.0;
+        let want = 0.5 * 500.0 * G.y * 30.0 / (block + 500.0 * 900.0) * t * t;
+        assert!((light - want).abs() < 0.15 * want, "{light} is not about {want}");
     }
 
     #[test]

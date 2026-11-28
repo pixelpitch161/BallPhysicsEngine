@@ -468,18 +468,33 @@ impl Pushes<'_> {
     }
 
     /// Moving part `m`'s push over a frame on cells of `cell` pixels: its mean force (water weighing
-    /// 1 a square pixel), its mean turn about its centre of mass, and the drops at its faces at the
-    /// frame's end.
+    /// 1 a square pixel), its mean turn about its centre of mass, the drops at its faces at the
+    /// frame's end, and the liquid in its cup then.
     pub fn push(&self, m: usize, cell: f32) -> crate::parts::Push {
         // (A drop weighs a quarter of a cell's square: four fill a cell.)
         let drop = f64::from(cell) * f64::from(cell) / 4.0;
         let over = drop / f64::from(super::FRAME);
         let force = glam::DVec2::new(self.sum(m, 0) as f64, self.sum(m, 1) as f64) / 1024.0 * over * f64::from(cell);
         let turn = self.sum(m, 2) as f64 / 64.0 * over * f64::from(cell) * f64::from(cell);
+        // (The liquid in its cup, part 5c: its drops' weights, times their places in the part's own
+        // frame and their distances squared from its middle, in cells, over 64.)
+        let held = self.sum(m, 4) as f64;
+        let caught = if held > 0.0 {
+            let cell = f64::from(cell);
+            crate::parts::Caught {
+                mass: (held / 64.0 * drop) as f32,
+                at: (glam::DVec2::new(self.sum(m, 5) as f64, self.sum(m, 6) as f64) / held * cell).as_vec2(),
+                spread: (self.sum(m, 7) as f64 / 64.0 * drop * cell * cell) as f32,
+            }
+            .sane()
+        } else {
+            crate::parts::Caught::default()
+        };
         crate::parts::Push {
             force: force.as_vec2(),
             turn: turn as f32,
             touches: self.sum(m, 3).clamp(0, i64::from(u32::MAX)) as u32,
+            caught,
         }
     }
 }

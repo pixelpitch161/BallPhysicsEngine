@@ -104,8 +104,9 @@ fn cs_deep_walls_moved(@builtin(global_invocation_id) id: vec3<u32>) {
 // so threads pushing the same part seldom wait on each other), and in each lane per part `PUSH_WORDS`
 // words, eight sums of two words (low and high: 64-bit whole numbers): the push across and down
 // (drop masses times cells a second, over `PUSH_SCALE`), its turn about the part's centre of mass
-// (that times cells, over `TURN_SCALE`), how many drops lay at its faces at the frame's end, and four
-// for later. Emptied at each frame's start; `cs_report` adds the lanes into the report.
+// (that times cells, over `TURN_SCALE`), how many drops lay at its faces at the frame's end, a spare,
+// and the liquid in its cup then (`push_caught`, part 5c). Emptied at each frame's start; `cs_report`
+// adds the lanes into the report.
 @group(0) @binding(34) var<storage, read_write> push: array<atomic<u32>>;
 
 const PUSH_LANES: u32 = 32u;
@@ -151,9 +152,10 @@ fn push_part(who: u32, lane: u32, q: vec2<f32>, impulse: vec2<f32>) {
 }
 
 // Drop `i` of `kind` at `q` had its speed changed by `dv` (cells a second) by driven part `who`'s
-// face: the part takes the opposite, times the drop's mass.
+// face: the part takes the opposite, times the drop's mass. (Not a drop in the part's cup: that
+// liquid is the part's own weight while it is there, part 5c.)
 fn push_drop(i: u32, who: u32, q: vec2<f32>, dv: vec2<f32>, kind: u32) {
-    if who == 0u {
+    if who == 0u || in_cup(who, q) {
         return;
     }
     push_part(who, i, q, -dv / inv_mass(kind));
@@ -166,6 +168,73 @@ fn push_touch(who: u32, lane: u32) {
     }
     push_add(((lane % PUSH_LANES) * 64u + (who - 1u)) * PUSH_WORDS + 6u, 1.0);
 }
+
+// Point `q` (grid units) in moving part `who`'s own frame (cells, at scale 1) at the step's end.
+fn own_point(who: u32, q: vec2<f32>) -> vec2<f32> {
+    let m = fr.movers[who - 1u];
+    let pose = mover_pose(m, st.t.x);
+    let scale = max(pose.w, 0.01);
+    let c = cos(pose.z);
+    let s = sin(pose.z);
+    let d = q - pose.xy;
+    return vec2<f32>(d.x * c + d.y * s, -d.x * s + d.y * c) / scale;
+}
+
+// Whether `q` (grid units) is in driven part `who`'s cup (part 5c; on its edge counts): never for a
+// part that catches nothing.
+fn in_cup(who: u32, q: vec2<f32>) -> bool {
+    return in_cup_by(who, q, 0.0);
+}
+
+// Whether `q` (grid units) lies within `margin` cells of driven part `who`'s cup.
+fn in_cup_by(who: u32, q: vec2<f32>, margin: f32) -> bool {
+    if who == 0u || who > fr.mv.y || fr.movers[who - 1u].c.w < 0.5 {
+        return false;
+    }
+    let m = fr.movers[who - 1u];
+    let p = own_point(who, q);
+    var corners = array<vec2<f32>, 4>(m.u.xy, m.u.zw, m.v.xy, m.v.zw);
+    // (Which way round its corners go: the sign of its area.)
+    var turning = 0.0;
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        let a = corners[k];
+        let b = corners[(k + 1u) % 4u];
+        turning = turning + a.x * b.y - a.y * b.x;
+    }
+    let way = select(-1.0, 1.0, turning > 0.0);
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        let a = corners[k];
+        let b = corners[(k + 1u) % 4u];
+        let e = b - a;
+        let side = way * (e.x * (p.y - a.y) - e.y * (p.x - a.x)) / max(length(e), 1e-6);
+        if side < -margin {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A drop of `kind` at `q` in driven part `who`'s cup at the frame's end (part 5c): the part counts
+// its weight, its place in the part's own frame and its distance squared from the frame's middle
+// (words 8, 10, 12 and 14, times 64).
+fn push_caught(who: u32, lane: u32, q: vec2<f32>, kind: u32) {
+    let p = own_point(who, q);
+    let m = 64.0 / inv_mass(kind);
+    if !finite2(p) || !(m < 1e30) {
+        return;
+    }
+    let at = ((lane % PUSH_LANES) * 64u + (who - 1u)) * PUSH_WORDS;
+    push_add(at + 8u, m);
+    push_add(at + 10u, m * p.x);
+    push_add(at + 12u, m * p.y);
+    push_add(at + 14u, m * dot(p, p));
+}
+
+// How far out of a cup (cells) a face of its part still counts as the cup's, its deep water's push
+// left out as the liquid there is the part's own weight: the cells the cup's walls cut hold the cup's
+// water too, and its pressure reaches their faces. (No wall is thinner than LEAST_WALL, a cell and a
+// half; a cup whose walls are that thin feels no deep push on their outsides either, only its drops'.)
+const CUP_FACES: f32 = 1.5;
 
 // The deep water's pressure on the driven parts' faces: for each cell round them, the closed share of
 // its left face and of its top face pushed by the pressure either side (times the liquid's weight and
@@ -182,9 +251,13 @@ fn cs_push_faces(@builtin(global_invocation_id) id: vec3<u32>) {
     let here = face_pressure(k);
     // (The left face: from node (x, y) to (x, y + 1); its solid's part is the nearer node's.)
     let left = 1.0 - walls.x;
+    let fx = f32(x);
+    let fy = f32(y);
     if left > 0.0 {
         let who = face_driven(node(i32(x), i32(y)), node(i32(x), i32(y + 1u)));
-        if who != 0u {
+        // (Not a face of a part's cup: the liquid there is its own weight, part 5c.)
+        let inside = in_cup_by(who, vec2<f32>(fx, fy + 0.5), CUP_FACES);
+        if who != 0u && !inside {
             let f = (face_pressure(k - 1u) - here) * left * 4.0;
             push_part(who, k, vec2<f32>(f32(x), f32(y) + 0.5), vec2<f32>(f, 0.0));
         }
@@ -192,7 +265,8 @@ fn cs_push_faces(@builtin(global_invocation_id) id: vec3<u32>) {
     let top = 1.0 - walls.y;
     if top > 0.0 {
         let who = face_driven(node(i32(x), i32(y)), node(i32(x + 1u), i32(y)));
-        if who != 0u {
+        let inside = in_cup_by(who, vec2<f32>(fx + 0.5, fy), CUP_FACES);
+        if who != 0u && !inside {
             let f = (face_pressure(k - fr.grid.x) - here) * top * 4.0;
             push_part(who, k, vec2<f32>(f32(x) + 0.5, f32(y)), vec2<f32>(0.0, f));
         }

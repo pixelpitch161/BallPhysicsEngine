@@ -53,6 +53,26 @@ pub fn default_size(kind: PieceKind) -> Vec2 {
     Vec2::new(w, h)
 }
 
+/// The Moves settings a piece of `kind` takes when it is made Driven (Water mode part 5c decision
+/// 31), each one only where it is still as the card starts: a bucket turns on a pin and catches
+/// liquid (so it tips), a float floats free at half the water's weight, a wheel turns on a pin, a
+/// gate slides, resting where it is placed and pushed up to 200 pixels. Nothing for the rest.
+pub fn driven_defaults(kind: PieceKind) -> Vec<(&'static str, bpe_core::Value)> {
+    use bpe_core::Value::{Bool, Choice, Number};
+    match kind {
+        PieceKind::Bucket => vec![("joint", Choice("pin".into())), ("catches", Bool(true))],
+        PieceKind::Float => vec![("joint", Choice("free".into())), ("weight", Number(0.5))],
+        PieceKind::Wheel => vec![("joint", Choice("pin".into()))],
+        PieceKind::Gate => vec![
+            ("joint", Choice("slide".into())),
+            ("stops", Bool(true)),
+            ("travel_from", Number(-200.0)),
+            ("travel_to", Number(0.0)),
+        ],
+        _ => Vec::new(),
+    }
+}
+
 /// `solid` turned `turn` radians clockwise about the frame's middle, then moved to `at`.
 pub fn placed(solid: &Solid, at: Vec2, turn: f32) -> Solid {
     let (s, c) = if turn.is_finite() { turn.det_sin_cos() } else { (0.0, 1.0) };
@@ -318,6 +338,21 @@ impl PieceShape {
             _ => return self.parts(),
         };
         self.flipped(inside)
+    }
+
+    /// The room it holds liquid in when it catches liquid (part 5c), as four corners in its own frame
+    /// (pixels, Flip applied): a basin's or a bucket's inside up to its rim (its cut). `None` for
+    /// any other piece, or a Size or Thickness that leaves it no room.
+    pub fn room(&self) -> Option<[Vec2; 4]> {
+        if !matches!(self.piece, PieceKind::Basin | PieceKind::Bucket) {
+            return None;
+        }
+        match self.cut().as_slice() {
+            [Solid::Polygon { points, filled: true, .. }] if points.len() == 4 => {
+                Some([points[0], points[1], points[2], points[3]])
+            }
+            _ => None,
+        }
     }
 
     /// Its whole outline, in its own frame (Flip applied): a solid piece's own shape, a hollow one's

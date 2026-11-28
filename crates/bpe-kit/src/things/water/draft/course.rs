@@ -4,7 +4,7 @@
 
 use bpe_core::{Scene, SlotId, ThingId, Value};
 use bpe_water::parts::SCALE_RANGE;
-use bpe_water::{DrivenSettings, Joint as Held, Part, Pose, Solid};
+use bpe_water::{Cup, DrivenSettings, Joint as Held, MoverShape, Part, Pose, Solid, Tip};
 use glam::Vec2;
 
 use bpe_core::maths::Maths;
@@ -20,6 +20,12 @@ const MOST_HEAVY: f32 = 1000.0;
 /// The most Drag and Spring the water takes (more would need smaller steps than 240 a second).
 const MOST_DRAG: f32 = 20.0;
 const MOST_SPRING: f32 = 10.0;
+/// How far a part that tips rests leaning toward the side it tips to (degrees, part 5c decision 30).
+pub const TIP_LEAN: f32 = 10.0;
+/// What the stage says about a Driven part with Catches liquid on that has no room to catch it in.
+pub const CATCHES_ONLY_BOWLS: &str = "Only a Bucket or a Basin catches liquid: this part lets it run off.";
+/// The cells (pixels) a tipping part's body is worked out on for its pin on the stage.
+const GUIDE_CELL: f32 = 4.0;
 
 /// One Piece or Wall as the water sees it.
 #[derive(Clone, Debug)]
@@ -106,10 +112,11 @@ impl SolidSetup {
 
     /// Where a Keyframed part is at water time `time` (seconds): its place plus its Position, its
     /// turn plus its Turn, and its Scale (decision 5 of the part 5 plan). Any other part is at its
-    /// place (a Driven one starts there; the water moves it from there).
+    /// place (a Driven one starts there, a tipping one leaning at its rest; the water moves it from
+    /// there).
     pub fn pose_at(&self, time: f64) -> Pose {
         if self.motion() != MovesKind::Keyframed {
-            return Pose::new(self.place(), self.turn(), 1.0);
+            return Pose::new(self.place(), self.turn() + self.rest_lean(), 1.0);
         }
         let c: MovesCard = self.moves.card(time);
         let offset = if c.offset.is_finite() { c.offset } else { Vec2::ZERO };
@@ -144,10 +151,45 @@ impl SolidSetup {
         std::iter::once(base).chain(keyed).filter(|v| v.is_finite()).fold(1.0f32, f32::min).clamp(SCALE_RANGE.0, 1.0)
     }
 
+    /// The room it catches liquid in (part 5c): a Driven Bucket's or Basin's with Catches liquid on,
+    /// in its own frame. `None` for any other part.
+    pub fn cup(&self) -> Option<Cup> {
+        let c: MovesCard = self.moves.card(0.0);
+        if self.motion() != MovesKind::Driven || !c.catches {
+            return None;
+        }
+        match self.form() {
+            Form::Piece(shape) => Cup::new(shape.room()?),
+            Form::Wall(_) => None,
+        }
+    }
+
+    /// Whether it is Driven on a Pin with Catches liquid on and room to catch it: it tips.
+    fn tips(&self) -> bool {
+        self.moves.card::<MovesCard>(0.0).joint == Joint::Pin && self.cup().is_some()
+    }
+
+    /// Which way a tipping part tips: 1 to the right, -1 to the left (Flipped).
+    fn tip_way(&self) -> f32 {
+        match self.form() {
+            Form::Piece(shape) if shape.flip => -1.0,
+            _ => 1.0,
+        }
+    }
+
+    /// How far it leans from its turn as it rests (radians): [`TIP_LEAN`] toward the side a tipping
+    /// part tips to; nothing for any other part.
+    fn rest_lean(&self) -> f32 {
+        if self.tips() { self.tip_way() * TIP_LEAN.to_radians() } else { 0.0 }
+    }
+
     /// How the water drives it, when its Moves card says Driven (part 5b): its Joint (a Pin at its
     /// Pin at), Weight, Drag and Spring, its Stops (a Pin's in radians from its start turn, a
-    /// Slide's Travel in pixels) and its Motor strength, each kept to what the water can take.
-    pub fn driven(&self) -> DrivenSettings {
+    /// Slide's Travel in pixels) and its Motor strength, each kept to what the water can take. With
+    /// Catches liquid on (part 5c), its cup; and on a Pin, how it tips: it rests leaning
+    /// [`TIP_LEAN`] (where it starts), stops there and at its Tips to, and turns round the point
+    /// where `liquid` (the first liquid's Weight) tips it Tips when full.
+    pub fn driven(&self, liquid: f32) -> DrivenSettings {
         let c: MovesCard = self.moves.card(0.0);
         let or = |v: f32, d: f32| if v.is_finite() { v } else { d };
         let joint = match c.joint {
@@ -162,22 +204,54 @@ impl SolidSetup {
             Joint::Pin => Some(pair(or(c.stop_low, 0.0).to_radians(), or(c.stop_high, 0.0).to_radians())),
             Joint::Slide => Some(pair(or(c.travel_from, 0.0), or(c.travel_to, 0.0))),
         };
-        DrivenSettings {
+        let settings = DrivenSettings {
             joint,
             weight: or(c.weight, 1.0).clamp(MOST_LIGHT, MOST_HEAVY),
             drag: or(c.drag, 0.0).clamp(0.0, MOST_DRAG),
             spring: or(c.spring, 0.0).clamp(0.0, MOST_SPRING),
             stops,
             motor_strength: or(c.motor_strength, 0.0).clamp(0.0, 1.0),
+            cup: self.cup(),
+            tip: None,
+        };
+        if !self.tips() {
+            return settings;
+        }
+        // (Its stops from its rest, where it starts: there, and on to its Tips to from upright.)
+        let way = self.tip_way();
+        let lean = TIP_LEAN.to_radians();
+        let far = or(c.tips_to, 120.0).clamp(TIP_LEAN + 10.0, 180.0).to_radians();
+        let liquid = if liquid.is_finite() && liquid > 0.0 { liquid } else { 1.0 };
+        let when = or(c.tips_when, 0.8).clamp(0.0, 1.0);
+        DrivenSettings {
+            stops: Some(pair(0.0, way * (far - lean))),
+            tip: Some(Tip { when, lean: self.turn() + way * lean, liquid }),
+            ..settings
         }
     }
 
-    /// Where its Pin or Slide is, when it is Driven by one.
-    pub fn joint_guide(&self) -> Option<JointGuide> {
+    /// Where a tipping part turns round (its own frame), as the water works it out for its body on
+    /// `cell`-pixel cells with `liquid` in it ([`bpe_water::tipping_pin`]); `None` for any other part.
+    pub fn tip_pin(&self, cell: f32, liquid: f32) -> Option<Vec2> {
+        let d = self.driven(liquid);
+        let (Some(cup), Some(tip)) = (d.cup, d.tip) else { return None };
+        let least = bpe_water::drops::LEAST_WALL * cell;
+        let shape = MoverShape::of(&self.moving_part()?, cell, least, Vec2::ZERO)?;
+        let body = bpe_water::parts::Body::of(&shape);
+        let pin = bpe_water::tipping_pin(&body, d.weight, &cup, tip.when, tip.liquid, tip.lean);
+        pin.is_finite().then_some(pin)
+    }
+
+    /// Where its Pin or Slide is, when it is Driven by one (a tipping part's pin where it tips with
+    /// `liquid` in it, the first liquid's Weight).
+    pub fn joint_guide(&self, liquid: f32) -> Option<JointGuide> {
         if self.motion() != MovesKind::Driven {
             return None;
         }
-        let d = self.driven();
+        let d = self.driven(liquid);
+        if let Some(pin) = self.tip_pin(GUIDE_CELL, liquid) {
+            return Some(JointGuide::Pin(self.pose_at(0.0).to_world(pin)));
+        }
         match d.joint {
             Held::Free => None,
             Held::Pin(at) => Some(JointGuide::Pin(self.to_world(at))),
@@ -255,10 +329,10 @@ impl SolidSetup {
     }
 
     /// The same where it is at water time `time`: a Keyframed part with something to it where its
-    /// keys put it then, anything else at its place.
+    /// keys put it then, a tipping one leaning at its rest, anything else at its place.
     pub fn outline_at(&self, time: f64) -> Vec<Vec<Vec2>> {
         match self.moving_part() {
-            Some(own) if self.motion() == MovesKind::Keyframed => {
+            Some(own) if self.motion() == MovesKind::Keyframed || self.tips() => {
                 let pose = self.pose_at(time);
                 outlines(&own).into_iter().map(|line| line.into_iter().map(|p| pose.to_world(p)).collect()).collect()
             }

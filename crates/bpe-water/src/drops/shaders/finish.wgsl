@@ -225,9 +225,16 @@ fn cs_finish(@builtin(global_invocation_id) gid: vec3<u32>) {
     xv[i] = f.p;
     if f.who != 0u {
         push_drop(i, f.who, f.p.xy, f.face, f.kind);
-        // (How wet the part is, by the drops at its faces at the frame's end.)
-        if (st.n.w & 1u) != 0u && f.touch {
+        // (How wet the part is, by the drops at its faces at the frame's end: not those in its cup.)
+        if (st.n.w & 1u) != 0u && f.touch && !in_cup(f.who, f.p.xy) {
             push_touch(f.who, i);
+        }
+    }
+    // (The liquid in a driven part's cup at the frame's end, part 5c: the part nearest it.)
+    if (st.n.w & 1u) != 0u && fr.mv.z != 0u && alive(f.p.xy) && !is_air(f.kind) {
+        let cup = driven_at(f.p.xy);
+        if in_cup(cup, f.p.xy) {
+            push_caught(cup, i, f.p.xy, f.kind);
         }
     }
 }

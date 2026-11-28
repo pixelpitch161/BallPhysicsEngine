@@ -388,7 +388,7 @@ pub fn joint_of(studio: &Studio, id: ThingId) -> Option<JointGuide> {
     if !setup.movers.contains(&k) {
         return None;
     }
-    setup.solids[k].joint_guide()
+    setup.solids[k].joint_guide(setup.tip_liquid())
 }
 
 /// A Driven part's pin (a ring with a dot in it) or its slide's line (with a tick across each end

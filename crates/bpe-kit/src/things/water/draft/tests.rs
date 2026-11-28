@@ -1335,9 +1335,80 @@ fn the_driven_settings_restart_the_draft() {
         ("motor", Value::Number(1.0)),
         ("motor_speed", Value::Number(10.0)),
         ("motor_strength", Value::Number(0.9)),
+        ("catches", Value::Bool(true)),
     ] {
         assert_ne!(edited(key, v), base, "{key} is a Driven part's physics");
     }
+    // (A tipping bucket's own two.)
+    let mut bucket = scene.clone();
+    set(&mut bucket, id, SlotId::Form, "piece", Value::Choice("bucket".into()));
+    set(&mut bucket, id, SlotId::Moves, "catches", Value::Bool(true));
+    let tipping = print(&bucket);
+    for (key, v) in [("tips_when", Value::Number(0.5)), ("tips_to", Value::Number(90.0))] {
+        let mut s = bucket.clone();
+        set(&mut s, id, SlotId::Moves, key, v);
+        assert_ne!(print(&s), tipping, "{key} is a tipping bucket's physics");
+    }
+}
+
+/// A Driven Bucket on a Pin with Catches liquid on tips (part 5c): it starts leaning at its rest
+/// toward the side it tips to (the left when Flipped), stops there and at its Tips to, catches in
+/// its room and turns round the point that tips it Tips when full, which the stage shows. On a Free
+/// joint it catches and doesn't tip; a piece with no room catches nothing, and the stage says so.
+#[test]
+fn a_bucket_that_catches_on_a_pin_tips() {
+    let reg = crate::registry();
+    let mut scene = water_scene(&reg);
+    carve(&mut scene, vec![hole([0.0, 0.0], 400.0)]);
+    let bucket = block(&mut scene, &reg, Vec2::new(-150.0, 0.0), 160.0, 1.0);
+    set(&mut scene, bucket, SlotId::Form, "piece", Value::Choice("bucket".into()));
+    driven(&mut scene, bucket, "pin");
+    set(&mut scene, bucket, SlotId::Moves, "catches", Value::Bool(true));
+    set(&mut scene, bucket, SlotId::Moves, "tips_to", Value::Number(100.0));
+    let basin = block(&mut scene, &reg, Vec2::new(150.0, 0.0), 160.0, 1.0);
+    set(&mut scene, basin, SlotId::Form, "piece", Value::Choice("basin".into()));
+    driven(&mut scene, basin, "free");
+    set(&mut scene, basin, SlotId::Moves, "catches", Value::Bool(true));
+    let ramp = block(&mut scene, &reg, Vec2::new(0.0, 250.0), 80.0, 1.0);
+    set(&mut scene, ramp, SlotId::Form, "piece", Value::Choice("ramp".into()));
+    driven(&mut scene, ramp, "pin");
+    set(&mut scene, ramp, SlotId::Moves, "catches", Value::Bool(true));
+    let s = setup(&scene, &reg);
+    assert_eq!(s.movers.len(), 3);
+    let lean = TIP_LEAN.to_radians();
+    assert!((s.poses_at(0.0)[0].turn - lean).abs() < 1e-6, "it starts at its rest");
+    let d = s.driven();
+    let tipping = d[0].1;
+    let tip = tipping.tip.expect("it tips");
+    assert_eq!((tip.when, tip.liquid), (0.8, 1.0));
+    assert!((tip.lean - lean).abs() < 1e-6);
+    let (lo, hi) = tipping.stops.expect("its stops");
+    assert!(lo == 0.0 && (hi - (100.0 - TIP_LEAN).to_radians()).abs() < 1e-5, "{lo} {hi}");
+    let cup = tipping.cup.expect("a cup");
+    assert!(cup.contains(Vec2::ZERO) && cup.area() > 0.5 * 160.0 * 160.0 * 0.5, "its room: {:?}", cup.corners);
+    // Its pin: on its middle line, a little over its middle; the stage shows it where it starts.
+    let solid = &s.solids[s.movers[0]];
+    let pin = solid.tip_pin(4.0, 1.0).expect("a pin");
+    assert!(pin.x.abs() < 0.5 && pin.y.abs() < 40.0, "{pin}");
+    let Some(JointGuide::Pin(shown)) = solid.joint_guide(1.0) else { panic!("a pin shown") };
+    assert!((shown - s.poses_at(0.0)[0].to_world(pin)).length() < 1e-3, "{shown}");
+    // A heavier liquid tips it with less in it: its pin is nearer the liquid.
+    assert!(solid.tip_pin(4.0, 3.0).unwrap().y < pin.y);
+    // Free: it catches and doesn't tip.
+    assert!(d[1].1.cup.is_some() && d[1].1.tip.is_none() && d[1].1.stops.is_none());
+    assert_eq!(s.poses_at(0.0)[1].turn, 0.0);
+    // No room: nothing caught, and the stage says so.
+    assert!(d[2].1.cup.is_none() && d[2].1.tip.is_none());
+    assert_eq!(s.note_for(ramp), Some(CATCHES_ONLY_BOWLS));
+    assert_eq!(s.note_for(bucket), None);
+    // Flipped, it tips the other way.
+    set(&mut scene, bucket, SlotId::Form, "flip", Value::Bool(true));
+    let s = setup(&scene, &reg);
+    assert!((s.poses_at(0.0)[0].turn + lean).abs() < 1e-6);
+    let flipped = s.driven()[0].1;
+    let (lo, hi) = flipped.stops.unwrap();
+    assert!(hi == 0.0 && (lo + (100.0 - TIP_LEAN).to_radians()).abs() < 1e-5, "{lo} {hi}");
+    assert!((flipped.tip.unwrap().lean + lean).abs() < 1e-6);
 }
 
 /// A moved Motor key remakes a final from the key before it, any other Driven change from the start.

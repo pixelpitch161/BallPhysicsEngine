@@ -241,21 +241,25 @@ pub struct MovesCard {
     #[setting(label = "Spring", when = "moves=driven", range(0, 1e9), span(0, 1), group = "Joint")]
     pub spring: f32,
     /// Where it turns round, from its place (its own way up, as it was turned).
-    #[setting(label = "Pin at", when = "moves=driven and joint=pin", unit = "px", group = "Joint")]
+    #[setting(label = "Pin at", when = "moves=driven and joint=pin and !catches", unit = "px", group = "Joint")]
     pub pin_at: Vec2,
     /// Stops it going past two limits.
-    #[setting(label = "Stops", when = "moves=driven and joint!=free", group = "Joint")]
+    #[setting(
+        label = "Stops",
+        when = "moves=driven and joint=slide or moves=driven and joint=pin and !catches",
+        group = "Joint"
+    )]
     pub stops: bool,
     /// How far it turns each way from how it starts.
     #[setting(
         label = "Stop from",
-        when = "moves=driven and joint=pin and stops",
+        when = "moves=driven and joint=pin and stops and !catches",
         span(-360, 360),
         unit = "°",
         group = "Joint"
     )]
     pub stop_low: f32,
-    #[setting(label = "Stop to", when = "moves=driven and joint=pin and stops", span(-360, 360), unit = "°", group = "Joint")]
+    #[setting(label = "Stop to", when = "moves=driven and joint=pin and stops and !catches", span(-360, 360), unit = "°", group = "Joint")]
     pub stop_high: f32,
     /// How far it slides each way from where it starts, along its own up and down (down is more).
     #[setting(
@@ -303,12 +307,29 @@ pub struct MovesCard {
         group = "Joint"
     )]
     pub motor_strength: f32,
-    /// It holds the liquid that falls into it, like a bucket.
+    /// It holds the liquid that falls into it as its own weight, like a bucket (a Bucket or a Basin;
+    /// on a Pin it tips when full, round the point that makes it).
     #[setting(label = "Catches liquid", when = "moves=driven", group = "Joint")]
     pub catches: bool,
-    /// How full it gets before it tips: 1 is to the brim.
-    #[setting(label = "Tips when", when = "moves=driven and catches", range(0, 1), span(0, 1), group = "Joint")]
+    /// How full it gets before it tips, of all it holds as it rests: 1 is to the brim.
+    #[setting(
+        label = "Tips when",
+        when = "moves=driven and joint=pin and catches",
+        range(0, 1),
+        span(0, 1),
+        group = "Joint"
+    )]
     pub tips_when: f32,
+    /// How far it can tip from upright (it rests leaning a little that way: Flip tips it the other).
+    #[setting(
+        label = "Tips to",
+        when = "moves=driven and joint=pin and catches",
+        range(20, 180),
+        span(20, 180),
+        unit = "°",
+        group = "Joint"
+    )]
+    pub tips_to: f32,
 }
 
 impl Default for MovesCard {
@@ -333,6 +354,7 @@ impl Default for MovesCard {
             motor_strength: 0.5,
             catches: false,
             tips_when: 0.8,
+            tips_to: 120.0,
         }
     }
 }

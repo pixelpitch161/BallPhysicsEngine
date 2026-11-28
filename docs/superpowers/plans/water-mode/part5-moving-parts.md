@@ -613,3 +613,26 @@ Built as planned (decisions 19 to 28; `docs/notes/water.md` "Part 5b" has the de
   Driven part, so its hidden Position, Turn and Scale are never read; `fast_notes` leaves Driven parts out.
 - **The stage** shows a picked Driven part's pin or slide line (`joint_guide`); its outline stays at its place, where
   its handles are (the picture shows it where the draft has it).
+
+### 5c (buckets that catch liquid and tip)
+
+Built as planned (decisions 29 to 31; `docs/notes/water.md` "Part 5c" has the detail). Where it differs:
+
+- **The cup is four corners**, not a second `MoverShape`: a Bucket's and a Basin's cut is a convex quad, tested on the
+  card in the part's own frame (`in_cup`).
+- **The pin** is worked out by the water from the part's own body (`Tip` in `DrivenSettings`, `tipping_pin`), resting
+  at a fixed 10° lean (`TIP_LEAN`) toward the side it tips to, not "a little to the side": the pin is on the cup's
+  middle line at the height where the part and Tips when of what it **holds as it rests** (to its low rim, `holds`)
+  weigh straight over it at that lean. Tips when 1 is to the brim as it rests.
+- **Stops are not shown for a tipping part**: its rest is the lean and its furthest tip the new **Tips to** (degrees,
+  default 120); Pin at is hidden too. On another joint Tips when is hidden (not a note); Catches liquid on a piece
+  with no room says so on the stage.
+- **The deep faces' push within 1.5 cells of a cup is left out** (`CUP_FACES`): the walls' cut cells carry the cup's
+  pressure, which pushed a bucket over at 0.6 full for 0.8 asked.
+- **The ready settings** apply when a piece is made Driven in the inspector (not on placing it), each only where the
+  card holds nothing of its own; a Gate also gets Stops with Travel -200 to 0 (it rests where placed and is pushed
+  up).
+- **Measured** (8 px cells, a tap 30 px wide at 150 px/s): it starts to tip at 0.84 counted (the falling stream in
+  its mouth counted too), pours 0.6 of what it holds, rights itself and tips again at the same count. Still-filled at
+  its rest it stands at 0.8 and tips at 0.85.
+

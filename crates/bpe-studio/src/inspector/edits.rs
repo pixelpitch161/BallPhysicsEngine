@@ -227,7 +227,11 @@ pub(super) fn apply(
                     if no_vary_here(scene, &a) {
                         continue;
                     }
-                    any |= set_or_key(scene, reg, &a, value.clone(), time, &mut inspector.keyed_edit);
+                    let set = set_or_key(scene, reg, &a, value.clone(), time, &mut inspector.keyed_edit);
+                    if set && slot == SlotId::Moves && key == "moves" && value == Value::Choice("driven".into()) {
+                        made_driven(scene, t);
+                    }
+                    any |= set;
                 }
                 any
             }
@@ -387,6 +391,21 @@ pub(super) fn apply_layer_edit(
 
 /// Writes `value` to `a`: as a key at `time` when the setting has keys (and notes so in
 /// `keyed`), else as its plain value.
+/// A Water Piece just made Driven takes its kind's ready Moves settings (Water mode part 5c
+/// decision 31, [`bpe_kit::modules::water::pieces::driven_defaults`]), each only where its card
+/// doesn't hold its own, in the same step.
+fn made_driven(scene: &mut Scene, t: ThingId) {
+    let Some(thing) = scene.things.get(&t).filter(|th| th.kind == bpe_kit::things::water::PIECE) else { return };
+    let Some(form) = thing.slots.get(&SlotId::Form) else { return };
+    let kind = <bpe_kit::modules::water::PieceShape as bpe_core::Settings>::from_params(&form.params).piece;
+    let Some(card) = scene.card_mut(t, SlotId::Moves) else { return };
+    for (key, value) in bpe_kit::modules::water::pieces::driven_defaults(kind) {
+        if card.params.get(key).is_none() {
+            card.params.set(key, value);
+        }
+    }
+}
+
 pub(crate) fn set_or_key(
     scene: &mut Scene,
     reg: &bpe_core::Registry,

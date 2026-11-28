@@ -1754,7 +1754,84 @@ the card, the take and every drawing take it as they take a Keyframed one; only 
 ### Known, left for later
 
 - **A float rides about half a cell high** (above): finer detail floats it truer.
+- **A float dropped in plunges deep**: the look check's (Weight 0.5, 80 px tall, dropped about 200 px) goes some four
+  of its heights under before it bobs up, as the water's push comes two frames late; a part dropped from less
+  plunges less.
 - **The added mass weighs the first liquid's mass** (two liquids of different weights: the first's; the push itself
   counts each drop's own).
 - **A driven part never cuts** and is never under a still part, as a Keyframed one.
 
+
+## Part 5c: buckets that catch liquid and tip (as built)
+
+Plan: `docs/superpowers/plans/water-mode/part5-moving-parts.md` (decisions 29 to 31, "As built" 5c). A Driven Bucket
+or Basin with **Catches liquid** on holds the liquid in it as its own weight; on a Pin it **tips** once it is Tips
+when full, pours, and rights itself by its own weight.
+
+### The cup (`bpe-water parts/cup.rs`)
+
+- `Cup { corners }`: the room a part holds liquid in, a convex four-sided shape in its own frame (pixels, Scale 1),
+  from `PieceShape::room()` (a Bucket's or Basin's `cut()`, Flip applied). `area`, `contains`, `holds(lean)` (its room
+  up to the lower end of its rim, the edge between its two highest corners, turned `lean`: where liquid spills) and
+  the level-topped fill of a share (`filled`, by halving the level 24 times).
+- `tipping_pin(body, weight, cup, share, liquid, lean)`: on the cup's middle line, at the height where the part and
+  `share × holds(lean)` of liquid of weight `liquid` (its top level, run to the low side) weigh straight over the pin
+  as it rests turned `lean`. Less liquid weighs to the high side and holds it on its rest stop; more tips it. Worked
+  out at the rest itself, no metacentre sum is needed.
+
+### Counting it on the card (`shaders/movers.wgsl`, `finish.wgsl`, `common.wgsl`, `drops/clock.rs`)
+
+- `Mover.u`, `Mover.v` carry the cup's corners in own-frame cells; `Mover.c.w` is 1 for a part with a cup.
+  `in_cup(who, q)` / `in_cup_by(who, q, margin)` test a grid point in its own frame (convex, either way round).
+- At a frame's last step, `cs_finish` adds each live liquid drop inside a cup (of the driven part under it) to push
+  words 8, 10, 12 and 14: its mass × 64, mass × place × 64 and mass × distance² × 64 (`push_caught`). `Pushes::push`
+  turns them into `Push.caught: Caught { mass, at, spread }` (water weighing 1 a square pixel, own-frame pixels).
+- A drop in a cup pushes nothing (`push_drop` returns, and it isn't a touch), and the deep faces' pass leaves out
+  every face within `CUP_FACES` (1.5 cells) of the cup: at the draft's 8 px cells a 12 px wall is cut cells either
+  side, and their pressure pushed the walls from inside on top of the counted weight (a bucket tipped at 0.6 full
+  for 0.8 asked, with the water's weight clearly over its high side).
+
+### The solver (`parts/solver.rs`)
+
+- `DrivenSettings.cup` and `.tip: Option<Tip { when, lean, liquid }>`. `Solver::new` puts a tipping Pin part's pin
+  at `tipping_pin` for its own body (`DrivenSettings::tipped`), so the draft's and the final's parts tip by their
+  own bodies.
+- Each frame `p.caught` is the frame's count; the caught mass is added to the part's mass, its moment about the
+  pin (or the centre for Free) to the turn's, and its weight pulls at `pose.to_world(caught.at)`.
+- The stream falling through a cup's mouth counts as it falls (it is in the cup): its weight stands for its push
+  on the water it lands in, which a stream pushes about as hard as it weighs in the air.
+
+### The kit (`modules/water/{solids,pieces}.rs`, `things/water/draft/{course,movers}.rs`, `draft.rs`)
+
+- Moves card: **Catches liquid** (any Driven joint), **Tips when** (0 to 1, of all it holds as it rests; Pin with
+  Catches) and **Tips to** (degrees from upright, 20 to 180, default 120). A catching Pin part hides Pin at, Stops and
+  Stop from / to: it rests leaning `TIP_LEAN` (10°) toward the side it tips to (the left when its Shape is Flipped),
+  starts there (`pose_at` adds the lean, `outline_at` draws it so), stops there and at Tips to, and tips with the
+  first liquid's Weight (`WaterSetup::tip_liquid`).
+- `SolidSetup::cup()` (a Driven Bucket or Basin with Catches on), `tip_pin(cell, liquid)` (the pin for the stage, on
+  4 px cells, `joint_guide(liquid)`), `driven(liquid)`. Catches liquid on a piece with no room says
+  `CATCHES_ONLY_BOWLS` on the stage. `DRIVEN_KEYS` add catches, tips_when and tips_to.
+- **Ready settings**: a Water Piece made Driven in the inspector takes its kind's (`pieces::driven_defaults`, applied
+  in `inspector/edits.rs::made_driven` in the same step, each only where the card holds nothing of its own): a
+  Bucket Pin and Catches liquid, a Float Free at Weight 0.5, a Wheel Pin, a Gate a Slide with Stops, Travel -200 to 0.
+
+### Tests
+
+- `bpe-water`: `cup.rs` (what a cup holds and holds as it leans, its share filled, the pin it and its liquid tip
+  over), the solver's `the_liquid_in_a_cup_weighs_on_its_part`; `tests/driven.rs` `a_cup_counts_its_liquid_as_its_own`
+  and `a_bucket_tips_when_full` (under a tap: it stands while it fills, starts to tip between 0.7 and 0.9 full at Tips
+  when 0.8, pours over a third, rights itself, tips again, its pin stays; it starts to tip at 0.84 counted, pours
+  0.6).
+- `bpe-kit`: `a_bucket_that_catches_on_a_pin_tips`, the restart test covers catches, tips_when and tips_to.
+- `bpe-studio`: `a_piece_made_driven_takes_its_kinds_ready_settings`.
+
+### Known, left for later
+
+- **A tipping bucket turns slowly at first**: at Tips when its weight is just over the pin, so it leaves its rest
+  over a few tenths of a second while it fills on (under a fast tap it is a little fuller than asked as it goes).
+- **It pours about two thirds and rights itself** while some is left (its own weight brings it back as the liquid
+  leaves); less Drag swings it further.
+- **A cup under the water's surface**: the water over its rim isn't counted, so a sunk catching basin is held up by
+  that much too much.
+- **A wall a cell and a half thin** (the least) feels no deep push on its outside either, only its drops'.
+- **The stage's pin** is worked out on 4 px cells, the water's on its own: they differ by under a pixel or so.

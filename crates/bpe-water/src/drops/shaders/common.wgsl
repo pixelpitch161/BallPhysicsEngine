@@ -30,7 +30,8 @@ struct Feel {
 // round its place its grid reaches, in cells, its faces' Wetting; `h`: its grid's columns and rows,
 // where its distances start in `shapes`, the bits of its thinnest wall in cells); `c`: its centre of
 // mass in its own frame (cells, at scale 1), 1 when the water drives it (part 5b: its push is summed,
-// movers.wgsl), 0, 0.
+// movers.wgsl), 0, 1 when it catches liquid (part 5c); `u` and `v`: its cup's four corners in order
+// round it, in its own frame (cells, at scale 1; `in_cup`).
 struct Mover {
     a: vec4<f32>,
     b: vec4<f32>,
@@ -38,6 +39,8 @@ struct Mover {
     g: vec4<f32>,
     h: vec4<u32>,
     c: vec4<f32>,
+    u: vec4<f32>,
+    v: vec4<f32>,
 };
 
 // A frame's numbers: the same for each of its steps.

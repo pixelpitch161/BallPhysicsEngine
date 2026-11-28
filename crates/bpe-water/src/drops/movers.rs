@@ -21,6 +21,8 @@ pub(super) struct MoverGpu {
     g: [f32; 4],
     h: [u32; 4],
     c: [f32; 4],
+    u: [f32; 4],
+    v: [f32; 4],
 }
 
 /// The body's moving parts.
@@ -79,17 +81,23 @@ impl Moving {
             let speed = a.speed_to(b, FRAME);
             let v = speed.at / cell;
             let centre = self.solver.as_ref().and_then(|s| s.centre_of(k));
+            let cup = self.solver.as_ref().and_then(|s| s.cup_of(k));
             let c = match centre {
                 Some(own) => {
                     driven += 1;
                     if let Some((lo, hi)) = self.movers.reach_box(k, a, b) {
                         dbox = Some(dbox.map_or((lo, hi), |(p, q)| (p.min(lo), q.max(hi))));
                     }
-                    [own.x / cell, own.y / cell, 1.0, 0.0]
+                    [own.x / cell, own.y / cell, 1.0, if cup.is_some() { 1.0 } else { 0.0 }]
                 }
                 None => [0.0; 4],
             };
-            out[k] = MoverGpu { a: grid(a), b: grid(b), e: [v.x, v.y, speed.turn, speed.scale], g: *g, h: *h, c };
+            // (Its cup's corners in cells of its own frame, part 5c.)
+            let corners = cup.map_or([Vec2::ZERO; 4], |c| c.corners.map(|p| p / cell));
+            let u = [corners[0].x, corners[0].y, corners[1].x, corners[1].y];
+            let w = [corners[2].x, corners[2].y, corners[3].x, corners[3].y];
+            let e = [v.x, v.y, speed.turn, speed.scale];
+            out[k] = MoverGpu { a: grid(a), b: grid(b), e, g: *g, h: *h, c, u, v: w };
         }
         let moved = self.moved_box();
         let (on, (lo, hi)) = match moved {
