@@ -13,6 +13,7 @@ const ROOTS: &[&str] = &[
     "src/parts",
     "src/take",
     "src/drop.rs",
+    "src/lumps.rs",
     "src/solid.rs",
     "src/lib.rs",
     "src/draw/wet.rs",

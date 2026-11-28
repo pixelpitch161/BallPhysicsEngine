@@ -266,7 +266,7 @@ impl FinalPicture {
                 Some((frame, ahead)) => {
                     let stored =
                         self.stored.get_or_insert_with(|| StoredDrops::new(&render.device, &render.queue, &[]));
-                    stored.set(&render.device, &render.queue, &frame.xv, &frame.kinds);
+                    stored.set(&render.device, &render.queue, &frame.xv, &frame.kinds, &frame.mixes);
                     if let (Some((print, drawing)), Some((posed_for, (field, textures)))) = (&mut self.look, got.posed)
                         && *print == posed_for
                         && field.layout == drawing.layout()

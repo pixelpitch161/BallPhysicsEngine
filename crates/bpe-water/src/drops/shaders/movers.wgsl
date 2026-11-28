@@ -11,9 +11,9 @@
 
 // Per layout node: the still field's distance (cells) and then its Wetting, as `solid`'s first two
 // sections hold them.
-@group(0) @binding(30) var<storage, read_write> still: array<f32>;
+@group(0) @binding(32) var<storage, read_write> still: array<f32>;
 // Every moving part's distances (cells), in its own frame, one grid after another.
-@group(0) @binding(31) var<storage, read_write> shapes: array<f32>;
+@group(0) @binding(33) var<storage, read_write> shapes: array<f32>;
 
 // The furthest a field says (cells), as the host keeps it.
 const FAR_CELLS: f32 = 64.0;

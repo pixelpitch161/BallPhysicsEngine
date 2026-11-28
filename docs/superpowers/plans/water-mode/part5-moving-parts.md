@@ -491,7 +491,7 @@ speed); `Captured.poses: Vec<(Pose, Pose)>`; `TAKE_FORMAT = 3`.
     pushed out along the field's slope (position) and its speed into the face is taken away (restitution 0.2,
     friction 0.5). Keyframed parts push driven ones the same way (they are solids that move).
 26. **State.** Each driven part's pose, speed, turn speed, last acceleration (for decision 22) go into
-    `WaterState`; the clock's reports already carry the pushes in flight. `TAKE_FORMAT` 4.
+    `WaterState`; the clock's reports already carry the pushes in flight. `TAKE_FORMAT` 5 (4.2 took 3, 5a 4).
 27. **The print** gains every Driven setting (and Pin at, Travel, Motor speed and strength); `WaterInputs` describes
     the Motor's keys, so a Motor key remakes from the key before; every other Driven change remakes from 0.
 28. **Editor**: the pin's dot and the slide's line (with its travel's ends) on the stage for a picked Driven part;
@@ -504,7 +504,7 @@ speed); `Captured.poses: Vec<(Pose, Pose)>`; `TAKE_FORMAT = 3`.
    Vec<Pose>`; unit tests: a part in air falls at g (after the added mass's lag settles), a pinned bar with its
    centre off the pin swings and settles under Drag, a Spring brings it back, Stops hold, a Motor reaches its speed,
    a Slide keeps to its line, a Free crate rests on a still floor without sinking or jitter, two crates stack.
-2. The push on the card: `push` buffer (binding 32) cleared each frame; the adds in predict, apply, deep push and
+2. The push on the card: `push` buffer (binding 34: 30 and 31 are 4.2's, 32 and 33 5a's) cleared each frame; the adds in predict, apply, deep push and
    finish (only for drops near a driven part's face: `solid[2n + node] > 0` and that part driven); the deep faces'
    pass; the reduce pass into the `Report`; a GPU test `the_water_pushes_a_held_plate`: a plate held still in a
    stream reads a push along the stream; a held block on a pool's floor under water reads its buoyancy within 25 %
@@ -513,7 +513,7 @@ speed); `Captured.poses: Vec<(Pose, Pose)>`; `TAKE_FORMAT = 3`.
    `a_float_floats` (Weight 0.5: about half under the water, within 20 % of its height, still within 2 px after 6
    s), `a_heavy_block_sinks`, `a_wheel_turns_in_a_stream`, `a_pinned_flap_lifts_under_a_pour`, `a_gate_on_a_slide_is
    pushed_open`, `driven_parts_repeat` (twice, from a copy, from a restart point).
-4. State and take (format 4), kit (settings, print, inputs, notes), editor (pin dot, slide line), drawing (from the
+4. State and take (format 5), kit (settings, print, inputs, notes), editor (pin dot, slide line), drawing (from the
    body / the take).
 5. Notes, look check (`water-driven`: a float, a wheel and a gate), timing, review, PR.
 
@@ -578,5 +578,8 @@ Built as planned (decisions 1 to 18; `docs/notes/water.md` "Part 5a" has the det
   side). The rock's own distance now rides in the solid buffer's fourth section and a moving part's push never takes
   a drop into it (`out_way`, `rock_at`; notes "The rock is never a way through"). The same run found a Water
   export's silent sound track running on past the picture (a 0.5 s clip came out 0.98 s): its length is now given.
+- **Merged with part 4.2** (weights, colour mixing): 4.2 took `TAKE_FORMAT` 3, moment magic `BPF2` and bindings
+  30 and 31, so 5a's take is format 4, its moments `BPF3` (the poses before 4.2's seven planes), and the still field
+  and the shapes are bindings 32 and 33.
 - **Timing**: `water_moving_speed` makes the one-screen chamber twice with a paddle, still and Keyframed, and prints
   the moving paddle's share of a scene second (its lines start `water final:`, so the card job's summary keeps them).
