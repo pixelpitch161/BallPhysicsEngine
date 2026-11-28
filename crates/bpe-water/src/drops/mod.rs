@@ -659,9 +659,11 @@ impl Water {
         let mixing = self.colours_mix();
         let passes = if mixing { n.mix_passes(&self.feels, cell) } else { 0 };
         let mut feels = [FeelGpu::default(); MOST_LIQUIDS];
+        let (thick, shares) = n.thick_stages(&self.feels, cell);
         for (k, f) in self.feels.iter().enumerate() {
             feels[k] = n.feel_gpu(f, cell, g.length(), dt, capped);
             feels[k].c[2] = if mixing { mix_root(f.mixing(), passes, cell) } else { 0.0 };
+            feels[k].d[0] = shares[k];
         }
         let mut spouts = [[0.0f32; 4]; MOST_POURS / 2];
         for (k, (p, _)) in self.pours.iter().enumerate() {
@@ -709,7 +711,7 @@ impl Water {
             drains,
             dedges,
             dmeta,
-            mixf: [u32::from(self.weights_differ()) | (u32::from(mixing) << 1), passes, 0, 0],
+            mixf: [u32::from(self.weights_differ()) | (u32::from(mixing) << 1), passes, thick, 0],
             mixs: [STIR / cell, HIT / cell, self.air_mass(), 1.0 / self.air_mass()],
             mv,
             mbox,
@@ -986,6 +988,7 @@ impl Water {
                 let (w, h) = (hi.x - lo.x + 1, hi.y - lo.y + 1);
                 ((w.div_ceil(16), h.div_ceil(16)), ((w + 4).div_ceil(16), (h + 4).div_ceil(16)))
             });
+            let thick = frame.mixf[2];
             let top = self.deep.levels.len() - 1;
             let tiles: Vec<(u32, u32)> = (0..=top).map(|l| self.deep.tiles(l)).collect();
             let (pre, post, coarse) = (self.numbers.pre, self.numbers.post, self.numbers.coarse);
@@ -1108,6 +1111,15 @@ impl Water {
                     // (A moment kept inside the frame: the drops as this step left them.)
                     if let Some(k) = packing.as_ref().and_then(|p| p.cuts.iter().position(|&c| c == j)) {
                         go!(P::Pack, k, 0, PACK_SLOT + k as u32, by_drop);
+                    }
+                    // (A thick liquid's gradients kept and its speeds rebuilt, stage by stage, once a
+                    // frame, on the drops as its last step left them.)
+                    if thick > 0 && j + 1 == n {
+                        go!(P::ThickGrad, now, 0, j, by_drop);
+                        for _ in 0..thick {
+                            go!(P::ThickStage, now, 0, j, by_drop);
+                            go!(P::ThickTick, now, 0, j, 1);
+                        }
                     }
                     // (The colours mix once a frame, on the drops as its last step left them.)
                     if j + 1 == n {
