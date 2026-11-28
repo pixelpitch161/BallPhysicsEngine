@@ -755,5 +755,11 @@ fn cs_deep_push(@builtin(global_invocation_id) gid: vec3<u32>) {
     if !finite2(shift) {
         return;
     }
-    y_in[i] = vec4<f32>(keep_place(x + shift, stops_at_edge(kind)), me.zw);
+    let kept = keep_place_by(x + shift, stops_at_edge(kind));
+    y_in[i] = vec4<f32>(kept.x, me.zw);
+    // (A driven part's face that put it out takes the opposite, part 5b; the pressure's own push
+    // reaches the parts at their faces, `cs_push_faces`.)
+    if kept.who != 0u {
+        push_drop(i, kept.who, kept.x, kept.px / fr.time.x, kind);
+    }
 }

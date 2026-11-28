@@ -96,6 +96,7 @@ struct FrameGpu {
     mixs: [f32; 4],
     mv: [u32; 4],
     mbox: [u32; 4],
+    dbox: [u32; 4],
     movers: [MoverGpu; MOST_MOVERS],
 }
 
@@ -209,6 +210,9 @@ pub struct Water {
     still_buf: wgpu::Buffer,
     shapes_buf: wgpu::Buffer,
     moving: Option<Moving>,
+    /// The water's push on the driven parts over a frame, in its lanes (movers.wgsl; a placeholder
+    /// until the water drives a part).
+    push_buf: wgpu::Buffer,
 }
 
 impl std::fmt::Debug for Water {
@@ -298,6 +302,7 @@ impl Water {
             still_buf: movers::empty(device, "water still field"),
             shapes_buf: movers::empty(device, "water moving parts"),
             moving: None,
+            push_buf: movers::empty(device, "water pushes"),
             gpu,
         };
         water.set_feels(feels);
@@ -367,6 +372,7 @@ impl Water {
                             15 => self.solid.as_entire_binding(),
                             25 => self.deep.count.as_entire_binding(),
                             28 => self.air.blocks.as_entire_binding(),
+                            34 => self.push_buf.as_entire_binding(),
                             _ => clock.on_card(slot).as_entire_binding(),
                         };
                         wgpu::BindGroupEntry { binding: b, resource }
@@ -448,6 +454,7 @@ impl Water {
                     31 => self.deep.mass.as_entire_binding(),
                     32 => self.still_buf.as_entire_binding(),
                     33 => self.shapes_buf.as_entire_binding(),
+                    34 => self.push_buf.as_entire_binding(),
                     _ => self.deep.count.as_entire_binding(),
                 };
                 wgpu::BindGroupEntry { binding: b, resource }
@@ -666,10 +673,8 @@ impl Water {
         }
         let (deep_d, deep_b, reach) = n.deep_window(cell);
         let (drains, dedges, dmeta) = drains::on_card(&self.drains, &self.layout, dt, self.frames);
-        let (mv, mbox, movers) = self
-            .moving
-            .as_ref()
-            .map_or(([0; 4], [0; 4], [MoverGpu::default(); MOST_MOVERS]), |m| m.numbers(&self.layout));
+        let movers::Numbered { mv, mbox, dbox, movers } =
+            self.moving.as_ref().map_or_else(movers::Numbered::default, |m| m.numbers(&self.layout));
         FrameGpu {
             grid: [self.layout.cols, self.layout.rows, self.pours.len() as u32, u32::from(self.edges_shut)],
             cells: [self.cells.0, self.cells.1, self.cells.0 * self.cells.1, self.bins().div_ceil(BLOCK)],
@@ -708,6 +713,7 @@ impl Water {
             mixs: [STIR / cell, HIT / cell, self.air_mass(), 1.0 / self.air_mass()],
             mv,
             mbox,
+            dbox,
             movers,
         }
     }
@@ -770,6 +776,7 @@ impl Water {
     /// submission. It never waits for the card but for the report of two frames before.
     pub fn frame(&mut self) {
         self.settle();
+        self.drive();
         let n = self.steps_now();
         self.play_frame(n, None);
     }
@@ -968,7 +975,13 @@ impl Water {
             // (While parts move, each step lays them over the still field before its drops fall, so
             // a step's fall is never joined with the last one's end.)
             let moved = self.moving.as_ref().and_then(Moving::moved_box);
-            let joined = self.numbers.join != 0 && moved.is_none();
+            // (While the water drives a part, each step's end and fall add their push: never joined.)
+            let pushing = frame.mv[2] > 0;
+            let joined = self.numbers.join != 0 && moved.is_none() && !pushing;
+            let by_dbox = {
+                let [x0, y0, x1, y1] = frame.dbox;
+                ((x1 - x0 + 1).div_ceil(16), (y1 - y0 + 1).div_ceil(16))
+            };
             let (by_moved, by_walls_moved) = moved.map_or(((0, 0), (0, 0)), |(lo, hi)| {
                 let (w, h) = (hi.x - lo.x + 1, hi.y - lo.y + 1);
                 ((w.div_ceil(16), h.div_ceil(16)), ((w + 4).div_ceil(16), (h + 4).div_ceil(16)))
@@ -987,6 +1000,9 @@ impl Water {
             // not look for trapped air reports none.)
             encoder.clear_buffer(&self.deep.count, 0, None);
             encoder.clear_buffer(&self.air.blocks, 0, None);
+            if pushing {
+                encoder.clear_buffer(&self.push_buf, 0, None);
+            }
             let by_air_block = (self.layout.nodes() as u32).div_ceil(BLOCK);
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1076,6 +1092,9 @@ impl Water {
                             sweep!(now, y, 0usize, coarse * cycles.max(1));
                         }
                         go!(P::DeepPush, now, y, j, by_drop);
+                        if pushing {
+                            go2(P::PushFaces, now, y, j, by_dbox);
+                        }
                     }
                     for k in 0..iters {
                         go!(if k == 0 { P::LambdaFirst } else { P::Lambda }, now, k % 2, j, by_drop);
@@ -1118,7 +1137,9 @@ impl Water {
                 // (The kinds the last step sorted into, as its passes' binding 5.)
                 let kinds = 1 - (self.now ^ ((n - 1) as usize & 1));
                 pass.set_bind_group(0, &self.report_groups[slot * 2 + kinds], &[(n - 1) * STEP_ROOM as u32]);
-                pass.dispatch_workgroups(end.div_ceil(WORKGROUP).max(1), 1, 1);
+                // (The driven parts' pushes take 512 threads, `cs_report`.)
+                let least = if pushing { 2 } else { 1 };
+                pass.dispatch_workgroups(end.div_ceil(WORKGROUP).max(least), 1, 1);
             }
             clock.copy_back(&mut encoder, k);
             let moments: Vec<capture::Kept> = packing
@@ -1209,6 +1230,10 @@ impl Water {
         new.still_buf = self.still_buf.clone();
         new.shapes_buf = self.shapes_buf.clone();
         new.moving = self.moving.clone();
+        // (Its own sums of the water's push: emptied at each frame's start, so nothing to copy.)
+        if self.push_buf.size() > new.push_buf.size() {
+            new.push_buf = storage(device, "water pushes", self.push_buf.size());
+        }
         self.clock.lock().expect("the clock").copy_into(device, new.clock.get_mut().expect("the clock"));
         new.bind();
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("water copy") });

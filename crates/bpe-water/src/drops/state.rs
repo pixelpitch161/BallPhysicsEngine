@@ -10,10 +10,10 @@ use super::drains::{Drain, MOST_DRAINS};
 use crate::drop::{Drop, Pour, Poured};
 use crate::drops::numbers::{Feel, Numbers};
 use crate::lumps::Timed;
-use crate::parts::{MOST_MOVERS, Pose};
+use crate::parts::{DrivenState, MOST_MOVERS, Pose};
 use crate::solid::SolidField;
 
-const MAGIC: &[u8; 8] = b"BPESTAT3";
+const MAGIC: &[u8; 8] = b"BPESTAT4";
 
 /// A body's state at a frame boundary (before frame `frames` starts).
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +42,8 @@ pub struct WaterState {
     /// from the state is given its parts there ([`Water::resume_movers`]).
     pub poses: Vec<Pose>,
     pub speeds: Vec<Pose>,
+    /// The driven parts' states (part 5b), in the order they were given ([`Water::set_driven`]).
+    pub driven: Vec<DrivenState>,
     pub(super) clock: ClockState,
     /// The kept drops' buffers (`count` x 16 bytes each) and the deep water's kept cells (whole).
     pub xv: Vec<u8>,
@@ -148,6 +150,16 @@ impl WaterState {
                 o.f32(v);
             }
         }
+        o.u32(self.driven.len() as u32);
+        for d in &self.driven {
+            let p = d.pose;
+            for v in [p.at.x, p.at.y, p.turn, p.scale, d.speed.x, d.speed.y, d.spin] {
+                o.f32(v);
+            }
+            for v in d.lag.iter().flatten() {
+                o.f32(*v);
+            }
+        }
         self.clock.write(&mut o);
         for b in [&self.xv, &self.nf, &self.id, &self.cellp, &self.wallc, &self.dfa] {
             o.bytes(b);
@@ -224,6 +236,25 @@ impl WaterState {
                 list.push(Pose::new(glam::Vec2::new(x, y), turn, scale));
             }
         }
+        let n = i.u32()? as usize;
+        if n > MOST_MOVERS {
+            bail!("the state has too many driven parts");
+        }
+        let mut driven = Vec::with_capacity(n);
+        for _ in 0..n {
+            let (x, y, turn, scale) = (i.f32()?, i.f32()?, i.f32()?, i.f32()?);
+            let (sx, sy, spin) = (i.f32()?, i.f32()?, i.f32()?);
+            let mut lag = [[0.0f32; 3]; 2];
+            for v in lag.iter_mut().flatten() {
+                *v = i.f32()?;
+            }
+            driven.push(DrivenState {
+                pose: Pose::new(glam::Vec2::new(x, y), turn, scale),
+                speed: glam::Vec2::new(sx, sy),
+                spin,
+                lag,
+            });
+        }
         let clock = ClockState::read(&mut i)?;
         let (xv, nf, id) = (i.bytes()?, i.bytes()?, i.bytes()?);
         let (cellp, wallc, dfa) = (i.bytes()?, i.bytes()?, i.bytes()?);
@@ -253,6 +284,7 @@ impl WaterState {
             tank,
             poses,
             speeds,
+            driven,
             clock,
             xv,
             nf,
@@ -293,6 +325,7 @@ impl Water {
             tank: self.tank,
             poses: self.poses().to_vec(),
             speeds: self.move_speeds().to_vec(),
+            driven: self.driven_states(),
             clock,
             xv: read(&self.by.xv, drops),
             nf: read(&self.by.nf, drops),

@@ -181,20 +181,36 @@ fn apply_at(i: u32, last: bool) {
             shift = shift + (mine + lamb[j].x) * g;
         }
     }
-    shift = (shift + mine * wall_density(xi).xy) / fr.k.y;
+    let walls = mine * wall_density(xi).xy;
+    shift = (shift + walls) / fr.k.y;
+    // (The solids' share of the shift, as it is scaled: a driven part's face takes it, part 5b.)
+    var share = 1.0 / fr.k.y;
     if weighted() {
         shift = shift * inv_mass(u32(was.z));
+        share = share * inv_mass(u32(was.z));
     }
     let far = length(shift);
     if far > fr.s.z {
         shift = shift * (fr.s.z / far);
+        share = share * (fr.s.z / far);
     }
     if !finite2(shift) {
         shift = vec2<f32>(0.0);
+        share = 0.0;
     }
     let kind = u32(was.z);
-    let x = keep_place(xi + shift, stops_at_edge(kind));
+    let kept = keep_place_by(xi + shift, stops_at_edge(kind));
+    let x = kept.x;
     y_out[i] = vec4<f32>(x, me.zw);
+    if fr.mv.z != 0u {
+        let who = driven_at(xi);
+        if who != 0u {
+            push_drop(i, who, xi, walls * share / fr.time.x, kind);
+        }
+        if kept.who != 0u {
+            push_drop(i, kept.who, x, kept.px / fr.time.x, kind);
+        }
+    }
     if last {
         velb[i] = vec4<f32>((x - was.xy) / fr.time.x, was.z, 0.0);
     }

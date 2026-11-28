@@ -19,6 +19,9 @@ struct Report {
     spout: array<f32, 64>,
     // each drain's liquid taken in the frame (`cs_drained`)
     drained: array<atomic<u32>, 32>,
+    // the water's push on each driven part over the frame (part 5b): `PUSH_WORDS` words a part, the
+    // lanes of `push` added (movers.wgsl)
+    movers: array<u32, 1024>,
 };
 
 @group(0) @binding(18) var<storage, read_write> report: Report;
@@ -52,6 +55,22 @@ fn fullness_at(q: vec2<f32>) -> f32 {
 @compute @workgroup_size(256)
 fn cs_report(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
+    // (The driven parts' pushes: a thread for each of a part's eight sums, adding up its lanes as
+    // 64-bit whole numbers; at least two workgroups run while the water drives a part.)
+    if fr.mv.z != 0u && i < 64u * (PUSH_WORDS / 2u) {
+        let at = (i / (PUSH_WORDS / 2u)) * PUSH_WORDS + 2u * (i % (PUSH_WORDS / 2u));
+        var lo = 0u;
+        var hi = 0u;
+        for (var lane = 0u; lane < PUSH_LANES; lane = lane + 1u) {
+            let k = lane * 64u * PUSH_WORDS + at;
+            let a = atomicLoad(&push[k]);
+            let sum = lo + a;
+            hi = hi + atomicLoad(&push[k + 1u]) + select(0u, 1u, sum < lo);
+            lo = sum;
+        }
+        report.movers[at] = lo;
+        report.movers[at + 1u] = hi;
+    }
     if i == 0u {
         let found = airb[air_blocks()];
         report.live = starts[fr.cells.z] + min(found, fr.dgrid.w);

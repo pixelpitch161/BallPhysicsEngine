@@ -137,6 +137,15 @@ impl Movers {
         out
     }
 
+    /// The nodes (inclusive, clipped to the layout) round part `k` as it goes from `a` to `b`: its
+    /// grid's reach about the box of its two places, and a cell more (`None` off the layout).
+    pub fn reach_box(&self, k: usize, a: Pose, b: Pose) -> Option<(UVec2, UVec2)> {
+        let l = &self.still.layout;
+        let m = self.movers.get(k)?;
+        let (a, b) = (a.sane(), b.sane());
+        node_box(l, a.at.min(b.at), a.at.max(b.at), m.shape.radius * a.scale.max(b.scale) + l.cell)
+    }
+
     /// How fast the fastest point of a part moves between `from` and `to` over `seconds` (pixels a
     /// second): its place's speed, its turn's at its furthest solid point, and its growth there.
     pub fn fastest(&self, from: &[Pose], to: &[Pose], seconds: f32) -> f32 {

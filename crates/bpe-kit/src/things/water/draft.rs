@@ -21,8 +21,8 @@ use glam::Vec2;
 
 use super::{DRAIN, LIQUID, PIECE, POUR, WALL, carving_of, course_of};
 use crate::modules::water::{
-    CarveMask, CourseEdge, DrainCard, DrainKind, FeelCard, MaterialCard, MixesWhen, MixingCard, PourCard, PourKind,
-    WaterWorld, layout_for, mask_for,
+    CarveMask, CourseEdge, DrainCard, DrainKind, FeelCard, MaterialCard, MixesWhen, MixingCard, MovesKind, PourCard,
+    PourKind, WaterWorld, layout_for, mask_for,
 };
 
 pub mod course;
@@ -30,9 +30,9 @@ pub mod inputs;
 pub mod movers;
 pub mod slow;
 
-pub use course::{Form, SolidSetup};
+pub use course::{Form, JointGuide, SolidSetup};
 pub use inputs::{InputPart, WaterInputs};
-pub use movers::{DRIVEN_LATER, MOVING_CUTS, TOO_BIG_TO_MOVE, TOO_FAST, TOO_MANY_MOVERS};
+pub use movers::{MOVING_CUTS, TOO_BIG_TO_MOVE, TOO_FAST, TOO_MANY_MOVERS};
 pub use slow::Speeds;
 
 pub use super::look::plain_look;
@@ -324,7 +324,7 @@ impl WaterSetup {
             s.form.hash_into(None, &mut h);
             s.material.hash_into(Some(&["wetting"]), &mut h);
             if movers.contains(&k) {
-                s.moves.hash_into(Some(&MOVES_KEYS), &mut h);
+                s.moves.hash_into(Some(s.moves_keys()), &mut h);
             }
         }
         let print = h.finish();
@@ -533,6 +533,7 @@ impl WaterSetup {
     pub fn set_inputs(&self, water: &mut Water, field: &SolidField, most: u32) {
         if self.has_movers() {
             water.move_to(&self.poses_at(f64::from(water.frames() + 1) / 60.0));
+            water.set_motors(&self.motors_at(f64::from(water.frames()) / 60.0));
         }
         let inputs = self.inputs_on(water.frames(), field);
         water.set_gravity(inputs.gravity);
@@ -650,8 +651,35 @@ impl WaterSetup {
     }
 }
 
-/// The Moves card's settings a Keyframed part's physics reads (5b adds the Driven ones).
+/// The Moves card's settings a Keyframed part's physics reads.
 const MOVES_KEYS: [&str; 3] = ["offset", "turn", "scale"];
+
+/// The Moves card's settings a Driven part's physics reads (part 5b).
+const DRIVEN_KEYS: [&str; 13] = [
+    "joint",
+    "weight",
+    "drag",
+    "spring",
+    "pin_at",
+    "stops",
+    "stop_low",
+    "stop_high",
+    "travel_from",
+    "travel_to",
+    "motor",
+    "motor_speed",
+    "motor_strength",
+];
+
+impl SolidSetup {
+    /// The Moves card's settings its physics reads, as it moves.
+    pub(super) fn moves_keys(&self) -> &'static [&'static str] {
+        match self.motion() {
+            MovesKind::Driven => &DRIVEN_KEYS,
+            _ => &MOVES_KEYS,
+        }
+    }
+}
 
 /// Drain `d` as the water takes it, its card `c` as it is in the frame.
 fn drain_of(d: &DrainSetup, c: DrainCard) -> Drain {

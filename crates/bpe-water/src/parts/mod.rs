@@ -9,10 +9,12 @@
 mod movers;
 mod pose;
 mod shape;
+mod solver;
 
 pub use movers::{Mover, Movers};
 pub use pose::{Pose, SCALE_RANGE};
 pub use shape::MoverShape;
+pub use solver::{Body, DrivenPart, DrivenSettings, DrivenState, Joint, Push, SUBSTEPS, Solver, World};
 
 /// The most parts a course moves (water spec, section 4).
 pub const MOST_MOVERS: usize = 64;

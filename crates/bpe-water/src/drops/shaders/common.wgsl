@@ -28,13 +28,16 @@ struct Feel {
 // at the frame's start (`a`) and end (`b`); its speed over the frame (`e`: place a second, turn a
 // second, scale a second); its shape (`g`: its grid's first node in its own frame, in cells, how far
 // round its place its grid reaches, in cells, its faces' Wetting; `h`: its grid's columns and rows,
-// where its distances start in `shapes`, 0).
+// where its distances start in `shapes`, the bits of its thinnest wall in cells); `c`: its centre of
+// mass in its own frame (cells, at scale 1), 1 when the water drives it (part 5b: its push is summed,
+// movers.wgsl), 0, 0.
 struct Mover {
     a: vec4<f32>,
     b: vec4<f32>,
     e: vec4<f32>,
     g: vec4<f32>,
     h: vec4<u32>,
+    c: vec4<f32>,
 };
 
 // A frame's numbers: the same for each of its steps.
@@ -101,9 +104,11 @@ struct Fr {
     // one over it
     mixs: vec4<f32>,
     // moving parts (part 5): 1 when they move this frame (the field is laid each step), how many
-    // there are, 0, 0; the nodes the frame's moves can change (x0, y0, x1, y1, inclusive); the parts
+    // there are, how many the water drives (part 5b), 0; the nodes the frame's moves can change (x0,
+    // y0, x1, y1, inclusive); the cells round the driven parts (the same, `cs_push_faces`); the parts
     mv: vec4<u32>,
     mbox: vec4<u32>,
+    dbox: vec4<u32>,
     movers: array<Mover, 64>,
 };
 
@@ -264,10 +269,30 @@ fn solid_speed(q: vec2<f32>) -> vec2<f32> {
     return m.e.xy + m.e.z * vec2<f32>(-r.y, r.x) + (m.e.w / scale) * r;
 }
 
+// A drop kept off the solids: its place and speed, and what a driven part's face did to it (part
+// 5b): how far it put it out (cells) and how much it changed its speed (cells a second), and which
+// part (its number plus 1; 0 for none).
 struct Kept {
     x: vec2<f32>,
     v: vec2<f32>,
+    px: vec2<f32>,
+    pv: vec2<f32>,
+    who: u32,
 };
+
+// The driven part (its number plus 1) whose face is nearest `q`, as the field's third section says,
+// or 0 when that face is the rock's or a part the water doesn't drive.
+fn driven_at(q: vec2<f32>) -> u32 {
+    if fr.mv.z == 0u {
+        return 0u;
+    }
+    let n = clamp(vec2<i32>(round(q)), vec2<i32>(0), vec2<i32>(i32(fr.grid.x) - 1, i32(fr.grid.y) - 1));
+    let who = u32(solid[2u * fr.grid.x * fr.grid.y + node(n.x, n.y)]);
+    if who == 0u || who > fr.mv.y || fr.movers[who - 1u].c.z < 0.5 {
+        return 0u;
+    }
+    return who;
+}
 
 // Which way, and how far (cells), a drop at `x` near a face (`s`, as `solid_at` says) is put out.
 // Along the field's way, except where a moving part is nearer than the rock and its way would put
@@ -298,6 +323,9 @@ fn out_way(x: vec2<f32>, s: vec3<f32>, off: f32) -> vec3<f32> {
 fn keep_off(xin: vec2<f32>, vin: vec2<f32>, stops: bool) -> Kept {
     var x = xin;
     var v = vin;
+    var px = vec2<f32>(0.0);
+    var pv = vec2<f32>(0.0);
+    var who = 0u;
     let s = solid_at(x);
     let off = fr.w.y;
     if s.z < off {
@@ -306,6 +334,11 @@ fn keep_off(xin: vec2<f32>, vin: vec2<f32>, stops: bool) -> Kept {
         let vn = dot(v - solid_speed(x), way.xy);
         if vn < 0.0 {
             v = v - vn * way.xy;
+        }
+        who = driven_at(xin);
+        if who != 0u {
+            px = way.xy * way.z;
+            pv = v - vin;
         }
         if fr.mv.y != 0u {
             let r = rock_at(x);
@@ -326,17 +359,28 @@ fn keep_off(xin: vec2<f32>, vin: vec2<f32>, stops: bool) -> Kept {
         if x.y < lo.y + 0.05 { x.y = lo.y + 0.05; v.y = max(v.y, 0.0); }
         if x.y > hi.y - 0.05 { x.y = hi.y - 0.05; v.y = min(v.y, 0.0); }
     }
-    return Kept(x, v);
+    return Kept(x, v, px, pv, who);
 }
 
 // Keeps a drop at `x` off the solids and the course's edge, as `keep_off` does, for its place alone.
 fn keep_place(xin: vec2<f32>, stops: bool) -> vec2<f32> {
+    return keep_place_by(xin, stops).x;
+}
+
+// `keep_place`, with what a driven part's face did (`px`, `who`; `v` and `pv` are 0).
+fn keep_place_by(xin: vec2<f32>, stops: bool) -> Kept {
     var x = xin;
+    var px = vec2<f32>(0.0);
+    var who = 0u;
     let s = solid_at(x);
     let off = fr.w.y;
     if s.z < off {
         let way = out_way(x, s, off);
         x = x + way.xy * way.z;
+        who = driven_at(xin);
+        if who != 0u {
+            px = way.xy * way.z;
+        }
         if fr.mv.y != 0u {
             let r = rock_at(x);
             if r.z < off - 0.01 {
@@ -349,7 +393,7 @@ fn keep_place(xin: vec2<f32>, stops: bool) -> vec2<f32> {
         let hi = vec2<f32>(f32(fr.grid.x) - 1.0 - EDGE, f32(fr.grid.y) - 1.0 - EDGE);
         x = clamp(x, lo + vec2<f32>(0.05), hi - vec2<f32>(0.05));
     }
-    return x;
+    return Kept(x, vec2<f32>(0.0), px, vec2<f32>(0.0), who);
 }
 
 fn is_air(kind: u32) -> bool {

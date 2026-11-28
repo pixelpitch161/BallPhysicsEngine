@@ -97,3 +97,133 @@ fn cs_deep_walls_moved(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     walls_at(node(i32(x), i32(y)));
 }
+
+// ---- the water's push on driven parts (part 5b) ---------------------------------------------------
+//
+// Summed over a frame as whole numbers, so the same in any order: 32 lanes (by drop or cell number,
+// so threads pushing the same part seldom wait on each other), and in each lane per part `PUSH_WORDS`
+// words, eight sums of two words (low and high: 64-bit whole numbers): the push across and down
+// (drop masses times cells a second, over `PUSH_SCALE`), its turn about the part's centre of mass
+// (that times cells, over `TURN_SCALE`), how many drops lay at its faces at the frame's end, and four
+// for later. Emptied at each frame's start; `cs_report` adds the lanes into the report.
+@group(0) @binding(34) var<storage, read_write> push: array<atomic<u32>>;
+
+const PUSH_LANES: u32 = 32u;
+const PUSH_WORDS: u32 = 16u;
+const PUSH_SCALE: f32 = 1024.0;
+const TURN_SCALE: f32 = 64.0;
+
+// Adds `v` (rounded to a whole number) to the 64-bit sum at `at`.
+fn push_add(at: u32, v: f32) {
+    let n = i32(clamp(round(v), -2.0e9, 2.0e9));
+    if n == 0 {
+        return;
+    }
+    let lo = bitcast<u32>(n);
+    let old = atomicAdd(&push[at], lo);
+    var hi = select(0u, 0xffffffffu, n < 0);
+    // (The low word carried over.)
+    if old + lo < old {
+        hi = hi + 1u;
+    }
+    if hi != 0u {
+        atomicAdd(&push[at + 1u], hi);
+    }
+}
+
+// Driven part `who` (its number plus 1) takes `impulse` (drop masses times cells a second) at `q`
+// (grid units), into lane `lane`.
+fn push_part(who: u32, lane: u32, q: vec2<f32>, impulse: vec2<f32>) {
+    if who == 0u || who > fr.mv.y || !finite2(impulse) {
+        return;
+    }
+    let m = fr.movers[who - 1u];
+    let pose = mover_pose(m, st.t.x);
+    let scale = max(pose.w, 0.01);
+    let c = cos(pose.z);
+    let s = sin(pose.z);
+    let own = m.c.xy * scale;
+    let r = q - (pose.xy + vec2<f32>(own.x * c - own.y * s, own.x * s + own.y * c));
+    let at = ((lane % PUSH_LANES) * 64u + (who - 1u)) * PUSH_WORDS;
+    push_add(at, impulse.x * PUSH_SCALE);
+    push_add(at + 2u, impulse.y * PUSH_SCALE);
+    push_add(at + 4u, (r.x * impulse.y - r.y * impulse.x) * TURN_SCALE);
+}
+
+// Drop `i` of `kind` at `q` had its speed changed by `dv` (cells a second) by driven part `who`'s
+// face: the part takes the opposite, times the drop's mass.
+fn push_drop(i: u32, who: u32, q: vec2<f32>, dv: vec2<f32>, kind: u32) {
+    if who == 0u {
+        return;
+    }
+    push_part(who, i, q, -dv / inv_mass(kind));
+}
+
+// A drop at a driven part's face at the frame's end (how wet the part is to the water).
+fn push_touch(who: u32, lane: u32) {
+    if who == 0u || who > fr.mv.y {
+        return;
+    }
+    push_add(((lane % PUSH_LANES) * 64u + (who - 1u)) * PUSH_WORDS + 6u, 1.0);
+}
+
+// The deep water's pressure on the driven parts' faces: for each cell round them, the closed share of
+// its left face and of its top face pushed by the pressure either side (times the liquid's weight and
+// the cells' depth shares, as the drops take it), at the face's middle.
+@compute @workgroup_size(16, 16)
+fn cs_push_faces(@builtin(global_invocation_id) id: vec3<u32>) {
+    let x = fr.dbox.x + id.x;
+    let y = fr.dbox.y + id.y;
+    if x > fr.dbox.z || y > fr.dbox.w || x >= fr.grid.x - 1u || y >= fr.grid.y - 1u || x == 0u || y == 0u {
+        return;
+    }
+    let k = node(i32(x), i32(y));
+    let walls = wallc[k];
+    let here = face_pressure(k);
+    // (The left face: from node (x, y) to (x, y + 1); its solid's part is the nearer node's.)
+    let left = 1.0 - walls.x;
+    if left > 0.0 {
+        let who = face_driven(node(i32(x), i32(y)), node(i32(x), i32(y + 1u)));
+        if who != 0u {
+            let f = (face_pressure(k - 1u) - here) * left * 4.0;
+            push_part(who, k, vec2<f32>(f32(x), f32(y) + 0.5), vec2<f32>(f, 0.0));
+        }
+    }
+    let top = 1.0 - walls.y;
+    if top > 0.0 {
+        let who = face_driven(node(i32(x), i32(y)), node(i32(x + 1u), i32(y)));
+        if who != 0u {
+            let f = (face_pressure(k - fr.grid.x) - here) * top * 4.0;
+            push_part(who, k, vec2<f32>(f32(x) + 0.5, f32(y)), vec2<f32>(0.0, f));
+        }
+    }
+}
+
+// Cell `k`'s pressure as its drops feel it: its pressure times dt per unit weight (deep.wgsl's
+// `cellp`), times its depth share and the liquid's weight there (cells squared a second).
+fn face_pressure(k: u32) -> f32 {
+    let w = clamp(dfa[k], 0.0, 1.0);
+    if !(w > 0.0) {
+        return 0.0;
+    }
+    var weight = 1.0 / fr.feels[0].c.x;
+    if weighted() {
+        let m = dmass[k];
+        if m.y > 1e-6 {
+            weight = m.x / m.y;
+        }
+    }
+    let p = cellp[k].x * w * weight;
+    return select(0.0, p, p == p && abs(p) < 1e30);
+}
+
+// The driven part a face from node `a` to node `b` belongs to: the one of the nearer node (0 when
+// that is the rock's or a part the water doesn't drive).
+fn face_driven(a: u32, b: u32) -> u32 {
+    let k = select(b, a, solid[a] <= solid[b]);
+    let who = u32(solid[2u * fr.grid.x * fr.grid.y + k]);
+    if who == 0u || who > fr.mv.y || fr.movers[who - 1u].c.z < 0.5 {
+        return 0u;
+    }
+    return who;
+}

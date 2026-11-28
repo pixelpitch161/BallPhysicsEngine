@@ -234,6 +234,7 @@ impl Water {
     /// They come back through `capture` ([`Capture::take`]).
     pub fn frame_keeping(&mut self, keep: u32, capture: &mut Capture) {
         self.settle();
+        self.drive();
         let n = self.steps_now();
         self.play_frame(n, Some((capture, keep)));
     }

@@ -583,3 +583,33 @@ Built as planned (decisions 1 to 18; `docs/notes/water.md` "Part 5a" has the det
   and the shapes are bindings 32 and 33.
 - **Timing**: `water_moving_speed` makes the one-screen chamber twice with a paddle, still and Keyframed, and prints
   the moving paddle's share of a scene second (its lines start `water final:`, so the card job's summary keeps them).
+
+### 5b (Driven parts)
+
+Built as planned (decisions 19 to 28; `docs/notes/water.md` "Part 5b" has the detail). Where it differs:
+
+- **Added mass** is an ellipse with the body's own second moments (the long way and across), not `C_a = 0.5 ×
+  area`, times how wet the part is (the drops touching it over 3.5 × its perimeter in cells): a part half out of the
+  water carries less, and a long thin flap carries much more across than along. The late push is corrected by
+  `added × lag[1]` (the acceleration two frames back), as decision 22 says.
+- **The Motor's cap** is `2 × strength × |g|` over its turning reach (the radius of gyration about the pin; a Slide's
+  is in px/s²), not `strength × 50` rad/s²: at strength 1 a motor lifts about twice its own weight at any size.
+- **The push is summed as each drop's speed change times its mass** (in cells a frame), 64-bit whole numbers in carry
+  pairs per lane (x and y × 1024, the turn × 64), not 1/1024 cell displacements: the displacements of `fall()`'s
+  sub-moves and the sweeps are divided by the step's time first, so every source adds in the same unit.
+- **Touches** are counted at the frame's last step only, within one cell of a face (`s.z < 1`).
+- **The deep faces' pass** (`cs_push_faces`) takes the pressure difference across each closed face, `(p_neighbour −
+  p_here) × closed × 4`, over the box the driven parts reach (`Fr.dbox`), not `4 × cellp.x × dt × (1 − open) × w`
+  per cell: a face between two deep cells pushes by the difference, so a part in a still pool feels only its depth.
+- **Contacts** became a projected Gauss–Seidel solve with accumulated impulses (12 iterations, alternating order) and
+  a separate put-out pass: point-by-point pushes (the first build) flung the upper of two stacked crates.
+- **Joined steps are off** while a part is driven (the push needs Predict and Finish apart), as they are while a
+  part is keyed.
+- **Measured**: a held block reads its buoyancy within 2 % (the plan allowed 25 %); a float rides about half a cell
+  high, as the top drops' centres sit about a quarter cell under the water's open face (`a_float_floats` takes the
+  surface there).
+- **The kit**: Stop from / to are a Pin's (degrees); a Slide's stops are the new Travel from / to (px), and Motor
+  speed is the Slide's motor (Motor stays the Pin's, in turns a second). `SolidSetup::pose_at` is its place for a
+  Driven part, so its hidden Position, Turn and Scale are never read; `fast_notes` leaves Driven parts out.
+- **The stage** shows a picked Driven part's pin or slide line (`joint_guide`); its outline stays at its place, where
+  its handles are (the picture shows it where the draft has it).

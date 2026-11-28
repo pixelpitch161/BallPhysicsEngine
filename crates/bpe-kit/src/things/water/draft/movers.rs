@@ -3,48 +3,43 @@
 //! carved rock, each moving part's shape in its own frame, and where each is at a water time.
 
 use bpe_core::ThingId;
-use bpe_water::{MOST_MOVERS, Mover, MoverShape, Movers, Pose, SolidField, Water};
+use bpe_water::{DrivenSettings, MOST_MOVERS, Mover, MoverShape, Movers, Pose, SolidField, Water};
 
 use super::{SolidSetup, WaterSetup};
 use crate::modules::water::pieces::outlines;
 use crate::modules::water::{CarveMask, MovesKind};
 
-/// What the stage says about a Driven Piece or Wall (part 5b moves them).
-pub const DRIVEN_LATER: &str =
-    "Driven parts arrive in the next part of Water mode: this one stays where it is for now.";
-/// What the stage says about a Keyframed Piece or Wall with Cuts on.
+/// What the stage says about a moving Piece or Wall with Cuts on.
 pub const MOVING_CUTS: &str = "A moving part can't cut the course: it moves as a solid.";
-/// What the stage says about a Keyframed Piece or Wall too big for the card to move.
+/// What the stage says about a moving Piece or Wall too big for the card to move.
 pub const TOO_BIG_TO_MOVE: &str = "This part is too big for the water to move: it stays where it is.";
 /// What the stage says about a Keyframed Piece or Wall whose fastest point moves further in a step
 /// of the water than half its thinnest wall ([`fast_notes`]).
 pub const TOO_FAST: &str =
     "This part moves too fast for how thin it is: water may get through it. Make it thicker or slower.";
-/// What the stage says about a Keyframed Piece or Wall past the most the water moves.
+/// What the stage says about a moving Piece or Wall past the most the water moves.
 pub const TOO_MANY_MOVERS: &str = "The water moves at most 64 parts: this one stays where it is.";
 
 /// Which of `solids` move on `cell`-pixel cells (their places in the list, in order, at most
-/// [`MOST_MOVERS`]): each Keyframed one with something to it that the card can hold. What the stage
-/// says about those that can't is added to `notes`.
+/// [`MOST_MOVERS`]): each Keyframed or Driven one with something to it that the card can hold. What
+/// the stage says about those that can't is added to `notes`.
 pub(super) fn moving(solids: &[SolidSetup], cell: f32, notes: &mut Vec<(ThingId, &'static str)>) -> Vec<usize> {
     let least = bpe_water::drops::LEAST_WALL * cell;
     let mut out = Vec::new();
     for (k, s) in solids.iter().enumerate() {
-        let part = s.moving_part();
-        match s.motion() {
-            MovesKind::Fixed => {}
-            MovesKind::Driven => notes.push((s.id, DRIVEN_LATER)),
-            MovesKind::Keyframed if part.is_none() => {}
-            MovesKind::Keyframed if !part.as_deref().is_some_and(|p| MoverShape::fits(p, cell, least)) => {
-                notes.push((s.id, TOO_BIG_TO_MOVE));
+        if s.motion() == MovesKind::Fixed {
+            continue;
+        }
+        let Some(part) = s.moving_part() else { continue };
+        if !MoverShape::fits(&part, cell, least) {
+            notes.push((s.id, TOO_BIG_TO_MOVE));
+        } else if out.len() >= MOST_MOVERS {
+            notes.push((s.id, TOO_MANY_MOVERS));
+        } else {
+            if s.cuts() {
+                notes.push((s.id, MOVING_CUTS));
             }
-            MovesKind::Keyframed if out.len() >= MOST_MOVERS => notes.push((s.id, TOO_MANY_MOVERS)),
-            MovesKind::Keyframed => {
-                if s.cuts() {
-                    notes.push((s.id, MOVING_CUTS));
-                }
-                out.push(k);
-            }
+            out.push(k);
         }
     }
     out
@@ -133,8 +128,12 @@ impl WaterSetup {
         let samples = ((length * 60.0).ceil().max(1.0) as usize).min(MOST_SPEED_SAMPLES);
         let dt = length.max(0.0) / samples as f64;
         let mut out = Vec::new();
+        // (A Driven part's path is the water's to find: its speed isn't known here.)
         for &k in &self.movers {
             let s = &self.solids[k];
+            if s.motion() != MovesKind::Keyframed {
+                continue;
+            }
             let Some(own) = s.moving_part() else { continue };
             let reach = outlines(&own).iter().flatten().map(|p| p.length()).fold(0.0f32, f32::max);
             // (At any Scale the water takes its walls as at least the least thickness thick.)
@@ -156,18 +155,34 @@ impl WaterSetup {
         out
     }
 
-    /// Gives `water` (a new body on this setup's course) its moving parts where they start.
+    /// The moving parts the water drives (part 5b): each one's place among the moving parts and its
+    /// settings.
+    pub fn driven(&self) -> Vec<(usize, DrivenSettings)> {
+        let driven = self.movers.iter().enumerate().filter(|(_, k)| self.solids[**k].motion() == MovesKind::Driven);
+        driven.map(|(m, &k)| (m, self.solids[k].driven())).collect()
+    }
+
+    /// Each moving part's Motor speed at water time `time` (seconds), as the water takes it (0 for a
+    /// Keyframed part).
+    pub fn motors_at(&self, time: f64) -> Vec<f32> {
+        self.movers.iter().map(|&k| self.solids[k].motor_at(time)).collect()
+    }
+
+    /// Gives `water` (a new body on this setup's course) its moving parts where they start, the
+    /// Driven ones at rest.
     pub(super) fn give_movers(&self, water: &mut Water) {
         if let Some(movers) = self.movers() {
             water.set_movers(movers, &self.poses_at(0.0));
+            water.set_driven(&self.driven());
         }
     }
 
     /// Gives `water` (a body on this setup's course made from `state`) its moving parts as the state
-    /// says.
+    /// says, the Driven ones moving as they were.
     pub(super) fn give_movers_from(&self, water: &mut Water, state: &bpe_water::WaterState) {
         if let Some(movers) = self.movers() {
             water.resume_movers(movers, state);
+            water.set_driven(&self.driven());
         }
     }
 }

@@ -1584,7 +1584,7 @@ frame. **Driven** parts are part 5b; buckets are 5c.
 ### The kit (`bpe-kit things/water/draft/{movers,course}.rs`, `draft.rs`, `inputs.rs`, `make.rs`)
 
 - `WaterSetup.movers`: the course's Pieces and Walls that move (each Keyframed one with something to it, at most 64,
-  in order). A **Driven** one stays where it is and the stage says `DRIVEN_LATER`; a moving part with **Cuts** on
+  in order; part 5b adds the Driven ones, below). A moving part with **Cuts** on
   doesn't cut and says `MOVING_CUTS`; the 65th says `TOO_MANY_MOVERS`; one too big for its grid stays where it is,
   as rock, and says `TOO_BIG_TO_MOVE` (it is left out of `movers`, so the list and the card's parts stay in step).
 - **`TOO_FAST`** (`WaterSetup::fast_notes(length)`, at the end of `setup_of`): a moving part whose fastest point
@@ -1655,3 +1655,106 @@ frame. **Driven** parts are part 5b; buckets are 5c.
   (the water is never that near).
 - **A part keyed to a place that isn't a number** (`Pose::sane`) goes to the middle of the stage rather than staying
   where it was.
+
+## Part 5b: Driven parts (as built)
+
+Plan: `docs/superpowers/plans/water-mode/part5-moving-parts.md` (decisions 19 to 28 and "As built 5b"). A Piece or
+Wall whose Moves card says **Driven** is moved by the water, gravity and its joint: a float floats, a heavy block
+sinks, a wheel turns in a stream, a gate or a flap is pushed open. It is one of the course's moving parts (5a), so
+the card, the take and every drawing take it as they take a Keyframed one; only where it is comes from the water.
+
+### The solver (`bpe-water parts/solver.rs`)
+
+- Each Driven part is a rigid body on the processor, stepped **240 times a second** (`SUBSTEPS` 4 a frame) before
+  the frame is sent: its pose at the frame's end goes to the card as a Keyframed part's does (`Water::drive`, between
+  `settle` and `steps_now` in `frame()`; `frame_keeping` the same). Its ways are its joint's own: **Free** (across,
+  down and round its centre of mass), **Pin** (round `Joint::Pin(at)`, a point of its own frame) and **Slide**
+  (along its own down as it was turned at the start). `DrivenSettings { joint, weight, drag, spring, stops,
+  motor_strength }`; `DrivenState { pose, speed, spin, lag }`.
+- **Its body** (`Body::of(&MoverShape)`): area, centre of mass and turning moments from the shape's nodes (each node's
+  share `clamp(0.5 - d / cell)`), and its outline at the shape's zero line, thinned to `MOST_POINTS` 192. Mass is
+  Weight × area (water weighs 1 a square pixel); the water's push counts each drop at its liquid's own mass, so a
+  heavier liquid holds a part up more.
+- **Added mass** (what the water round it carries along): an ellipse with the body's second moments, the long way
+  and across, of the first liquid's mass (`Feel::mass`), times how wet it is (`wet`: the drops touching it over 3.5 × its perimeter in cells, at most 1). The
+  water's push arrives two frames late, so the added mass's share of the acceleration two frames back is put back
+  (`added × lag[1]`): without it a float rang.
+- **Forces** each substep: the water's push, the late added-mass term, gravity, the **Spring** (`-M ω² off`, `ω =
+  2π × 1.5 × Spring`, pulled back to its start), the **Motor** (Pin or Slide: `40/s × strength × (speed - now)`, at
+  most `2 × strength × |g|` over its turning reach, so at strength 1 a motor lifts about twice its own weight). Then
+  the meetings, **Drag** (`exp(-5 × Drag × h)`), the move, and the **Stops** (a Pin's turn, a Slide's travel, from its
+  start; no speed kept past one).
+- **Meetings**: each driven part's outline points against the still field (and the course's shut edges), every
+  Keyframed part (kinematic, at its pose then) and every other driven part (`face_at`: the nearest face and its slope
+  at half a cell). A projected Gauss–Seidel solve with accumulated impulses (`ITERATIONS` 12, alternating order),
+  restitution 0.2 above 40 px/s, friction 0.5, and a separate put-out pass (half the depth past `SLOP` 0.25 px) that
+  moves without adding speed. Two crates stack and lie flat; a crate dropped turned lands and settles.
+
+### The water's push (`shaders/movers.wgsl`, `sort.wgsl`, `sweep.wgsl`, `deep.wgsl`, `finish.wgsl`, `report.wgsl`)
+
+- Binding **34** `push`: 32 lanes (by drop number) × 64 parts × `PUSH_WORDS` 16 words, cleared each frame a part is
+  driven. Each sum is a 64-bit whole number in two words (`push_add`, a carry pair), so the total is the same in any
+  order: x and y × 1024, the turn about the part's centre of mass × 64 (words 0, 2, 4), and the drops touching it at
+  the frame's last step (word 6). Words 8 to 15 are free (5c's cup).
+- A drop adds the opposite of the speed change a driven part's face gave it, times its mass: `fall()`'s sub-moves
+  (`Kept.px`, `pv`, `who`), the sweeps' solids share and `keep_place_by`, the deep push, and `finish_at`'s Wetting
+  pull, grip and drag along the face. `driven_at(q)` names the part whose face is nearest (the field's third
+  section) when that part is driven. **`cs_push_faces`** adds the deep water's pressure on each closed face next to a
+  driven part: `(p_neighbour - p_here) × closed share × 4`, `p = cellp.x × dfa × the liquid's weight`.
+- `cs_report` adds the lanes into `Report.movers` (1024 words); the clock reads it back two frames late (as the steps
+  do) and `Pushes::push(k, cell)` turns it into a `Push { force, turn, touches }` (a drop weighs `cell² / 4`).
+- The **joined passes are off** while a part is driven. `Mover.c` carries each part's centre of mass and whether it
+  is driven; `Fr.dbox` the box the driven parts reach; `Fr.mv.z` how many are driven.
+- Measured: a held block under water reads its buoyancy within 2 %; a float rides about half a cell high (it feels
+  the depth under the top drops plus about 4.6 px, as the top drops' centres sit under the water's open face).
+
+### State and the take (`drops/state.rs`, `take/mod.rs`)
+
+- A restart point (`WaterState.driven`, magic **BPESTAT4**) keeps each driven part's pose, speed, spin and its last
+  two frames' accelerations; the clock's pushes in flight ride in its state as before. `resume_movers` keeps them for
+  `set_driven`, which gives them back. `TAKE_FORMAT` **5**. A take's moments keep driven parts' poses as they keep a
+  Keyframed one's (5a), so the Final view, the export and Preview final frame draw them where the water had them.
+
+### The kit (`bpe-kit modules/water/solids.rs`, `things/water/draft/{movers,course}.rs`, `draft.rs`, `inputs.rs`)
+
+- The Moves card's Driven settings: **Joint** (Free, Pin, Slide), **Weight**, **Drag**, **Spring**, **Pin at** (Pin:
+  px from its place, its own way up), **Stops** with **Stop from / to** (Pin, degrees from its start turn) or
+  **Travel from / to** (Slide, px along its own down from its start), **Motor** (Pin, turns a second, keyed) or
+  **Motor speed** (Slide, px a second, keyed), **Motor strength** (0 to 1, default 0.5).
+- `moving()` takes Driven parts as it takes Keyframed ones (`DRIVEN_LATER` is gone): too big, the 65th and Cuts say
+  so. `SolidSetup::pose_at` is its place for a Driven part (its Position, Turn and Scale aren't read), `least_scale`
+  1, and `fast_notes` leaves it out (its path is the water's).
+- `SolidSetup::driven()` (Weight kept to 0.01..1000, Drag to 20, Spring to 10, a Pin's stops in radians, either way
+  round), `motor_at(time)` (turns a second × 2π, or px a second), `WaterSetup::driven()` and `motors_at(time)`;
+  `give_movers` and `give_movers_from` call `Water::set_driven`, and `set_inputs` sets the Motors at the frame's
+  start (`Water::set_motors`).
+- The print hashes a Driven part's 13 Driven settings (`DRIVEN_KEYS`) instead of `MOVES_KEYS`; `WaterInputs`'
+  `mover:<k>` part describes them, so a moved Motor key remakes the final from the key before it and any other Driven
+  change from the start.
+
+### The editor (`bpe-studio water_mode/solid_edit.rs`)
+
+- A picked Driven part shows its **pin** (a ring with a dot, `PIN_DOT`) or its **slide's line** (with a tick at each
+  end of its Travel when Stops are on, else running off the course), from `SolidSetup::joint_guide()` (`joint_of`).
+  The stage picture draws it where the draft has it (the body's poses, as a Keyframed part's).
+
+### Tests
+
+- `bpe-water`: the solver's unit tests (a body's area, centre and moment; a part in air falls at g; a pinned bar
+  swings and settles; Stops hold; a Spring brings it back; a Motor reaches its speed; a Slide keeps to its line and
+  stops; a crate rests on a floor; two crates stack; a crate dropped turned lands flat; a Keyframed part pushes a
+  driven one); `tests/driven.rs` (a held block's buoyancy, a float floats, a heavy block sinks, a wheel turns in a
+  stream, a gate on a slide and a pinned flap are pushed open, driven parts repeat twice, from a copy and from a
+  restart point, and a state's bytes round-trip).
+- `bpe-kit`: `a_driven_part_is_given_to_the_water_as_its_card_says`, `the_driven_settings_restart_the_draft`,
+  `a_moved_motor_key_changes_the_water_from_the_key_before`; `tests/water_final.rs`
+  `a_final_with_driven_parts_remakes_from_the_motor_key_before`; the look check `water-driven`.
+- `bpe-studio`: `a_picked_driven_piece_shows_its_pin_or_its_slide`; the piece restart test covers Driven.
+
+### Known, left for later
+
+- **A float rides about half a cell high** (above): finer detail floats it truer.
+- **The added mass weighs the first liquid's mass** (two liquids of different weights: the first's; the push itself
+  counts each drop's own).
+- **A driven part never cuts** and is never under a still part, as a Keyframed one.
+

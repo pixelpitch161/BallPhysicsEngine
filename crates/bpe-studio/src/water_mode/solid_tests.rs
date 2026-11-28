@@ -380,6 +380,41 @@ fn a_picked_keyframed_piece_shows_its_path() {
     assert!((late - home - Vec2::new(50.0, 0.0)).length() < 1.0, "{home} then {late}");
 }
 
+/// A picked Driven piece shows its pin where its Pin at puts it, or its slide's line along its own
+/// up and down between its Travel's ends; a Free one and a Fixed one show neither.
+#[test]
+fn a_picked_driven_piece_shows_its_pin_or_its_slide() {
+    use bpe_kit::things::water::draft::JointGuide;
+    let mut studio = water_studio();
+    let piece = add_piece(&mut studio, &pillar(), Vec2::new(0.0, -100.0), 0.0);
+    let joint = |studio: &Studio| super::solid_edit::joint_of(studio, piece);
+    assert_eq!(joint(&studio), None, "a Fixed piece has none");
+    let moves = |studio: &mut Studio, key: &str, v: bpe_core::Value| {
+        let card = studio.scene.things.get_mut(&piece).unwrap().slots.get_mut(&SlotId::Moves).unwrap();
+        card.params.set(key, v);
+        studio.scene_changed();
+    };
+    moves(&mut studio, "moves", bpe_core::Value::Choice("driven".into()));
+    assert_eq!(joint(&studio), None, "a Free one has none");
+    moves(&mut studio, "joint", bpe_core::Value::Choice("pin".into()));
+    moves(&mut studio, "pin_at", bpe_core::Value::Vec2([0.0, 30.0]));
+    let Some(JointGuide::Pin(at)) = joint(&studio) else { panic!("{:?}", joint(&studio)) };
+    assert!((at - Vec2::new(0.0, -70.0)).length() < 1e-3, "{at}");
+    studio.scene.things.get_mut(&piece).unwrap().transform.rotation = std::f32::consts::FRAC_PI_2;
+    moves(&mut studio, "joint", bpe_core::Value::Choice("slide".into()));
+    moves(&mut studio, "stops", bpe_core::Value::Bool(true));
+    moves(&mut studio, "travel_from", bpe_core::Value::Number(-20.0));
+    moves(&mut studio, "travel_to", bpe_core::Value::Number(50.0));
+    let Some(JointGuide::Slide { from, to, ends }) = joint(&studio) else { panic!("{:?}", joint(&studio)) };
+    assert!(ends);
+    // (Turned a quarter clockwise, its own down points left.)
+    assert!((from - Vec2::new(20.0, -100.0)).length() < 1e-3 && (to - Vec2::new(-50.0, -100.0)).length() < 1e-3);
+    // Painting it picked doesn't fail.
+    studio.selection.set(piece);
+    let mut h = harness(studio);
+    h.run();
+}
+
 #[test]
 fn dragging_a_piece_moves_it_with_snapping() {
     let mut studio = snapping_studio(25.0);

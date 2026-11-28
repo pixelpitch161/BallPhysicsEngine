@@ -4,15 +4,22 @@
 
 use bpe_core::{Scene, SlotId, ThingId, Value};
 use bpe_water::parts::SCALE_RANGE;
-use bpe_water::{Part, Pose, Solid};
+use bpe_water::{DrivenSettings, Joint as Held, Part, Pose, Solid};
 use glam::Vec2;
 
 use bpe_core::maths::Maths;
 
 use super::Keyed;
 use crate::modules::water::pieces::{corners, outlines, placed};
-use crate::modules::water::{MaterialCard, MovesCard, MovesKind, PieceShape, WallLine};
+use crate::modules::water::{Joint, MaterialCard, MovesCard, MovesKind, PieceShape, WallLine};
 use crate::things::water::{PIECE, WALL};
+
+/// The lightest and the heaviest a Driven part can be next to water (its Weight).
+const MOST_LIGHT: f32 = 0.01;
+const MOST_HEAVY: f32 = 1000.0;
+/// The most Drag and Spring the water takes (more would need smaller steps than 240 a second).
+const MOST_DRAG: f32 = 20.0;
+const MOST_SPRING: f32 = 10.0;
 
 /// One Piece or Wall as the water sees it.
 #[derive(Clone, Debug)]
@@ -27,6 +34,19 @@ pub struct SolidSetup {
     pub(super) material: Keyed,
     pub(super) moves: Keyed,
 }
+
+/// What holds a Driven part, as the stage shows it (world pixels, where it starts).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JointGuide {
+    /// The point it turns round.
+    Pin(Vec2),
+    /// The line it slides along: from `from` to `to`, its Travel's ends with Stops on (`ends`), else
+    /// far past the course both ways.
+    Slide { from: Vec2, to: Vec2, ends: bool },
+}
+
+/// How far a Slide with no Stops is drawn each way from its place (pixels).
+const SLIDE_REACH: f32 = 20_000.0;
 
 /// What a solid thing is: a Piece's Shape or a Wall's Line.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,8 +105,12 @@ impl SolidSetup {
     }
 
     /// Where a Keyframed part is at water time `time` (seconds): its place plus its Position, its
-    /// turn plus its Turn, and its Scale (decision 5 of the part 5 plan).
+    /// turn plus its Turn, and its Scale (decision 5 of the part 5 plan). Any other part is at its
+    /// place (a Driven one starts there; the water moves it from there).
     pub fn pose_at(&self, time: f64) -> Pose {
+        if self.motion() != MovesKind::Keyframed {
+            return Pose::new(self.place(), self.turn(), 1.0);
+        }
         let c: MovesCard = self.moves.card(time);
         let offset = if c.offset.is_finite() { c.offset } else { Vec2::ZERO };
         let turn = if c.turn.is_finite() { c.turn.to_radians() } else { 0.0 };
@@ -108,6 +132,9 @@ impl SolidSetup {
     /// The smallest Scale its Moves card takes, its base value's and every key's, at most 1 (a part
     /// keyed small has its thin walls taken as thicker in its own frame, so they stay thick enough).
     pub fn least_scale(&self) -> f32 {
+        if self.motion() != MovesKind::Keyframed {
+            return 1.0;
+        }
         let base = self.moves.card::<MovesCard>(0.0).scale;
         let keys = self.moves.tracks.iter().filter(|(k, _)| k == "scale").flat_map(|(_, t)| &t.keys);
         let keyed = keys.filter_map(|k| match k.value {
@@ -115,6 +142,66 @@ impl SolidSetup {
             _ => None,
         });
         std::iter::once(base).chain(keyed).filter(|v| v.is_finite()).fold(1.0f32, f32::min).clamp(SCALE_RANGE.0, 1.0)
+    }
+
+    /// How the water drives it, when its Moves card says Driven (part 5b): its Joint (a Pin at its
+    /// Pin at), Weight, Drag and Spring, its Stops (a Pin's in radians from its start turn, a
+    /// Slide's Travel in pixels) and its Motor strength, each kept to what the water can take.
+    pub fn driven(&self) -> DrivenSettings {
+        let c: MovesCard = self.moves.card(0.0);
+        let or = |v: f32, d: f32| if v.is_finite() { v } else { d };
+        let joint = match c.joint {
+            Joint::Free => Held::Free,
+            Joint::Pin => Held::Pin(if c.pin_at.is_finite() { c.pin_at } else { Vec2::ZERO }),
+            Joint::Slide => Held::Slide,
+        };
+        let pair = |a: f32, b: f32| (a.min(b), a.max(b));
+        let stops = match c.joint {
+            _ if !c.stops => None,
+            Joint::Free => None,
+            Joint::Pin => Some(pair(or(c.stop_low, 0.0).to_radians(), or(c.stop_high, 0.0).to_radians())),
+            Joint::Slide => Some(pair(or(c.travel_from, 0.0), or(c.travel_to, 0.0))),
+        };
+        DrivenSettings {
+            joint,
+            weight: or(c.weight, 1.0).clamp(MOST_LIGHT, MOST_HEAVY),
+            drag: or(c.drag, 0.0).clamp(0.0, MOST_DRAG),
+            spring: or(c.spring, 0.0).clamp(0.0, MOST_SPRING),
+            stops,
+            motor_strength: or(c.motor_strength, 0.0).clamp(0.0, 1.0),
+        }
+    }
+
+    /// Where its Pin or Slide is, when it is Driven by one.
+    pub fn joint_guide(&self) -> Option<JointGuide> {
+        if self.motion() != MovesKind::Driven {
+            return None;
+        }
+        let d = self.driven();
+        match d.joint {
+            Held::Free => None,
+            Held::Pin(at) => Some(JointGuide::Pin(self.to_world(at))),
+            Held::Slide => {
+                let (lo, hi) = d.stops.unwrap_or((-SLIDE_REACH, SLIDE_REACH));
+                let (from, to) = (self.to_world(Vec2::new(0.0, lo)), self.to_world(Vec2::new(0.0, hi)));
+                Some(JointGuide::Slide { from, to, ends: d.stops.is_some() })
+            }
+        }
+    }
+
+    /// Its Motor's speed at water time `time` (seconds), as the water takes it: a Pin's turns a
+    /// second as radians, a Slide's pixels a second; 0 for any other part.
+    pub fn motor_at(&self, time: f64) -> f32 {
+        if self.motion() != MovesKind::Driven {
+            return 0.0;
+        }
+        let c: MovesCard = self.moves.card(time);
+        let v = match c.joint {
+            Joint::Free => 0.0,
+            Joint::Pin => c.motor * std::f32::consts::TAU,
+            Joint::Slide => c.motor_speed,
+        };
+        if v.is_finite() { v } else { 0.0 }
     }
 
     /// What it adds and what it cuts, in its own frame: `(solids, cut)`.

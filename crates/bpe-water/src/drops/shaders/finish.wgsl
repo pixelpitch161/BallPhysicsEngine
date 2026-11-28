@@ -2,9 +2,15 @@
 // ---- speeds, the skin, grip and drag ----------------------------------------------------------
 
 // A drop as a step leaves it: its place and speed, and its kind.
+// A drop's place and speed at the step's end, its kind, and what a driven part's face did to its
+// speed (cells a second: its Wetting's pull, the grip and the drag; part 5b), which part (its number
+// plus 1; 0 for none), and whether the drop lies at its face.
 struct Finished {
     p: vec4<f32>,
     kind: u32,
+    face: vec2<f32>,
+    who: u32,
+    touch: bool,
 };
 
 // Works out sorted drop `i`'s speed at the step's end (the evening of speeds, the skin, grip and
@@ -15,7 +21,7 @@ fn finish_at(i: u32, step: u32) -> Finished {
     let mv = velb[i];
     if !alive(xi) {
         nf[i] = vec4<f32>(0.0);
-        return Finished(vec4<f32>(xi, 0.0, 0.0), u32(mv.z));
+        return Finished(vec4<f32>(xi, 0.0, 0.0), u32(mv.z), vec2<f32>(0.0), 0u, false);
     }
     let kind = u32(mv.z);
     // (Air has no skin of its own, and the liquid's skin leaves it out: to the skin a pocket's wall
@@ -29,9 +35,9 @@ fn finish_at(i: u32, step: u32) -> Finished {
     if d >= 0 {
         nf[i] = vec4<f32>(0.0);
         if air {
-            return Finished(vec4<f32>(-1e6, -1e6, 0.0, 0.0), kind);
+            return Finished(vec4<f32>(-1e6, -1e6, 0.0, 0.0), kind, vec2<f32>(0.0), 0u, false);
         }
-        return Finished(vec4<f32>(-2e6 - f32(d), drained_y(), 0.0, 0.0), kind);
+        return Finished(vec4<f32>(-2e6 - f32(d), drained_y(), 0.0, 0.0), kind, vec2<f32>(0.0), 0u, false);
     }
     let feel = fr.feels[kind & 15u];
     let dt = fr.time.x;
@@ -134,7 +140,7 @@ fn finish_at(i: u32, step: u32) -> Finished {
         // Air with open air beside it, or under the water's open top, bursts: it leaves the course
         // (and is let go with the drops that left).
         nf[i] = vec4<f32>(0.0);
-        return Finished(vec4<f32>(-1e6, -1e6, 0.0, 0.0), kind);
+        return Finished(vec4<f32>(-1e6, -1e6, 0.0, 0.0), kind, vec2<f32>(0.0), 0u, false);
     }
     let s = solid_at(xi);
     // Wetting: a wetted face is liquid to the liquid's skin, as much as it is wet. It pulls the
@@ -143,12 +149,15 @@ fn finish_at(i: u32, step: u32) -> Finished {
     // surface of its own: else the bend, which the face would not match, holds a soaked floor's
     // edge up (part 3, item 0).
     var wet = 0.0;
+    // (What the face adds to the drop's change of speed: its Wetting's pull and the grip, part 5b.)
+    var face_a = vec2<f32>(0.0);
     if s.z < h && !air {
         wet = wet_at(xi);
         if wet > 0.0 {
             let t = wet_table(s.z / h);
             let thin_w = 2.0 / max(li.z + 1.0, 0.5);
             pull = pull + (wet * thin_w * t.x) * s.xy;
+            face_a = -feel.a.y * (wet * thin_w * t.x) * s.xy;
             lies = lies - (wet * t.y) * s.xy;
             // (The lattice's drops within reach: the disc's part past the face, over a spacing
             // squared, a quarter of a cell. Each adds the pair's bend with a neighbour whose own
@@ -169,13 +178,16 @@ fn finish_at(i: u32, step: u32) -> Finished {
         let off = fr.w.y;
         let t = clamp((s.z - off) / max(h - off, 1e-3), 0.0, 1.0);
         a = a - feel.a.w * 4.0 * t * (1.0 - t) * s.xy;
+        face_a = face_a - feel.a.w * 4.0 * t * (1.0 - t) * s.xy;
     }
     // The skin's and the grip's change of speed in a step is held to a share of the cap.
     var dv = a * dt;
+    var face = face_a * dt;
     let most = 0.25 * fr.time.w;
     let big = length(dv);
     if big > most {
         dv = dv * (most / big);
+        face = face * (most / big);
     }
     v = v + dv;
     if s.z < fr.s.y {
@@ -185,13 +197,21 @@ fn finish_at(i: u32, step: u32) -> Finished {
         let along = rel - dot(rel, s.xy) * s.xy;
         // (A waxy face keeps only a share of the drag every liquid has.)
         let drag = feel.b.y - fr.s.w * (1.0 - wet) * (1.0 - fr.w.x);
-        v = v - along * (1.0 - exp(-max(drag, 0.0) * near * dt));
+        let lost = along * (1.0 - exp(-max(drag, 0.0) * near * dt));
+        v = v - lost;
+        face = face - lost;
     }
     if !finite2(v) {
         v = vec2<f32>(0.0);
     }
     nf[i] = vec4<f32>(lies * (h / 4.0), li.z, 0.0);
-    return Finished(vec4<f32>(xi, v), kind);
+    // (A driven part's face within reach: it takes what it did, and counts the drop as at it when
+    // it lies within a cell of it.)
+    var who = 0u;
+    if s.z < max(h, fr.s.y) {
+        who = driven_at(xi);
+    }
+    return Finished(vec4<f32>(xi, v), kind, face, who, s.z < 1.0);
 }
 
 // The last step of a frame: its drops kept.
@@ -201,7 +221,15 @@ fn cs_finish(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i >= st.n.x {
         return;
     }
-    xv[i] = finish_at(i, st.n.w >> 8u).p;
+    let f = finish_at(i, st.n.w >> 8u);
+    xv[i] = f.p;
+    if f.who != 0u {
+        push_drop(i, f.who, f.p.xy, f.face, f.kind);
+        // (How wet the part is, by the drops at its faces at the frame's end.)
+        if (st.n.w & 1u) != 0u && f.touch {
+            push_touch(f.who, i);
+        }
+    }
 }
 
 // A step's end joined with the next step's fall (its `st`: the step's drops are the first
@@ -215,7 +243,9 @@ fn cs_finish_predict(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     // (`st` is the next step's: the step finished is the one before it.)
     let f = finish_at(i, (st.n.w >> 8u) - 1u);
-    fall(i, f.p, f.kind);
+    // (Never while the water drives a part: its step's end and the next one's fall are then not
+    // joined, so each adds its push, `cs_finish` and `cs_predict`.)
+    _ = fall(i, f.p, f.kind);
 }
 
 // The drops `st.n.x` on, `st.n.y` of them, in `Drop`'s layout (its `c` holds how full the

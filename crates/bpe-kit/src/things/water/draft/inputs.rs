@@ -14,7 +14,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Keyed, MOVES_KEYS, PourKind, WaterSetup, world_keys};
+use super::{Keyed, PourKind, WaterSetup, world_keys};
 use crate::modules::water::PourCard;
 
 /// A tap takes part from this long before it starts (three frames).
@@ -106,9 +106,11 @@ impl WaterSetup {
                 Vec::new()
             }),
         ];
-        // (Each moving part's keys: a moved key remakes from the key before it.)
+        // (Each moving part's keys: a moved key remakes from the key before it, a Driven part's
+        // Motor's too; any other Driven setting from the start.)
         for (k, &i) in self.movers.iter().enumerate() {
-            parts.push(part(format!("mover:{k}"), 0.0, |h| self.solids[i].moves.describe(Some(&MOVES_KEYS), h)));
+            let s = &self.solids[i];
+            parts.push(part(format!("mover:{k}"), 0.0, |h| s.moves.describe(Some(s.moves_keys()), h)));
         }
         for (k, l) in self.liquids.iter().enumerate() {
             parts.push(part(format!("liquid:{k}"), 0.0, |h| {

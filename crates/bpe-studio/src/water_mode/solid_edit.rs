@@ -7,7 +7,7 @@
 use bpe_core::{SlotId, ThingId, Value};
 use bpe_kit::modules::water::{MovesKind, PieceKind, PieceShape, WallLine};
 use bpe_kit::things::water;
-use bpe_kit::things::water::draft::{Form, SolidSetup};
+use bpe_kit::things::water::draft::{Form, JointGuide, SolidSetup};
 use eframe::egui::{self, Pos2, Rect, Stroke, Ui, vec2};
 use glam::Vec2;
 
@@ -21,6 +21,10 @@ const HANDLE: f32 = 4.0;
 const HANDLE_REACH: f32 = 7.0;
 /// A Position key's dot on a moving part's path (its radius, screen points).
 const KEY_DOT: f32 = 3.5;
+/// A Driven part's pin (its ring's radius, screen points), and the ticks at its slide's ends (half
+/// their length).
+const PIN_DOT: f32 = 5.0;
+const SLIDE_TICK: f32 = 6.0;
 /// How far above a piece's box its turn dot sits (screen points).
 const TURN_OFF: f32 = 24.0;
 /// How near (screen points) a click must come to a piece's body to pick it.
@@ -352,6 +356,9 @@ pub fn paint(ui: &Ui, studio: &Studio, view: &CourseView, room: Rect, with_handl
             }
             None => draw_outlines(&painter, view, &solid.outline(), style::TEXT_STRONG),
         }
+        if let Some(guide) = joint_of(studio, id) {
+            draw_joint(&painter, view, guide);
+        }
     }
     if !with_handles {
         return;
@@ -373,6 +380,41 @@ pub fn paint(ui: &Ui, studio: &Studio, view: &CourseView, room: Rect, with_handl
     }
 }
 
+/// Piece or Wall `id`'s Pin or Slide, when the water drives it (Driven, among the draft's moving
+/// parts), where it starts.
+pub fn joint_of(studio: &Studio, id: ThingId) -> Option<JointGuide> {
+    let setup = studio.water_draft.setup.as_deref()?;
+    let k = setup.solids.iter().position(|s| s.id == id)?;
+    if !setup.movers.contains(&k) {
+        return None;
+    }
+    setup.solids[k].joint_guide()
+}
+
+/// A Driven part's pin (a ring with a dot in it) or its slide's line (with a tick across each end
+/// of its Travel).
+fn draw_joint(painter: &egui::Painter, view: &CourseView, guide: JointGuide) {
+    match guide {
+        JointGuide::Pin(at) => {
+            let at = view.to_screen(at);
+            painter.circle(at, PIN_DOT, style::PANEL, Stroke::new(1.5, style::TEXT_STRONG));
+            painter.circle_filled(at, 1.5, style::TEXT_STRONG);
+        }
+        JointGuide::Slide { from, to, ends } => {
+            let (a, b) = (view.to_screen(from), view.to_screen(to));
+            painter.line_segment([a, b], Stroke::new(3.0, style::OUTLINE));
+            painter.line_segment([a, b], Stroke::new(1.0, style::TEXT_STRONG));
+            let way = b - a;
+            if ends && way.length() > 0.0 {
+                let across = vec2(-way.y, way.x).normalized() * SLIDE_TICK;
+                for p in [a, b] {
+                    painter.line_segment([p - across, p + across], Stroke::new(1.5, style::TEXT_STRONG));
+                }
+            }
+        }
+    }
+}
+
 /// The water time between two points of a moving part's path (seconds).
 const PATH_STEP: f64 = 1.0 / 30.0;
 
@@ -380,7 +422,8 @@ const PATH_STEP: f64 = 1.0 / 30.0;
 /// where it is every [`PATH_STEP`] of water time over the scene's Length (more coarsely past
 /// [`MOST_PATH_STEPS`]), and where its Position keys put it (world pixels).
 pub fn path_of(studio: &Studio, id: ThingId) -> Option<(Vec<Vec2>, Vec<Vec2>)> {
-    // (Only a part the water moves: not a Driven one yet, nor one past the most it moves.)
+    // (Only a Keyframed part the water moves: not one past the most it moves; a Driven one's path
+    // is the water's.)
     let setup = studio.water_draft.setup.as_deref()?;
     let k = setup.solids.iter().position(|s| s.id == id)?;
     if !setup.movers.contains(&k) {

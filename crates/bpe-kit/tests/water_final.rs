@@ -182,6 +182,55 @@ fn a_final_with_a_moving_paddle_remakes_from_the_key_before() {
     std::fs::remove_dir_all(fresh.dir()).ok();
 }
 
+/// A final with a Driven wheel (its Motor keyed) and a Driven float in its pool: the wheel turns and
+/// the float moves, a moved Motor key remakes from the key before it, and the remade final is the
+/// same byte for byte as one made in one go (the restart point kept how the driven parts moved).
+#[test]
+fn a_final_with_driven_parts_remakes_from_the_motor_key_before() {
+    let Some(gpu) = card() else { return };
+    let reg = bpe_kit::registry();
+    let (mut scene, _) = small(&reg, 9.0);
+    let wheel = add(&mut scene, &reg, PIECE, Vec2::new(0.0, 110.0));
+    set(&mut scene, wheel, SlotId::Form, "piece", Value::Choice("pillar".into()));
+    set(&mut scene, wheel, SlotId::Form, "size", Value::Vec2([20.0, 120.0]));
+    set(&mut scene, wheel, SlotId::Moves, "moves", Value::Choice("driven".into()));
+    set(&mut scene, wheel, SlotId::Moves, "joint", Value::Choice("pin".into()));
+    let motor = Address { thing: wheel, slot: Some(SlotId::Moves), key: "motor".into() };
+    for (t, v) in [(0.0, 0.0), (1.0, 0.5), (2.5, 1.0), (3.5, 0.25)] {
+        scene.set_key(&reg, &motor, t, Value::Number(v)).unwrap();
+    }
+    let float = add(&mut scene, &reg, PIECE, Vec2::new(-50.0, 0.0));
+    set(&mut scene, float, SlotId::Form, "piece", Value::Choice("pillar".into()));
+    set(&mut scene, float, SlotId::Form, "size", Value::Vec2([40.0, 24.0]));
+    set(&mut scene, float, SlotId::Moves, "moves", Value::Choice("driven".into()));
+    set(&mut scene, float, SlotId::Moves, "weight", Value::Number(0.5));
+    let finals = folder("driven");
+    let stop = AtomicBool::new(false);
+    let first = final_of(&scene, &reg, 4.0).make(&gpu, &finals, &MakeProgress::default(), &stop).unwrap();
+    assert_eq!(first.points, vec![120]);
+    let dir = finals.take_dir(first.print);
+    let mut c = Chunk::open(&dir, 1).unwrap();
+    let frame = FrameCodec::new().decode(&c.bytes(30).unwrap(), &first.layout()).unwrap();
+    assert_eq!(frame.poses.len(), 2);
+    let (w, f) = (frame.poses[0].0, frame.poses[1].0);
+    assert!(w.turn.abs() > 0.2 && frame.poses[0].1.turn > 0.5, "the wheel turns by its motor: {w:?}");
+    assert!((w.at - Vec2::new(0.0, 110.0)).length() < 1e-3, "round its place: {w:?}");
+    assert!(f.at.y > 10.0, "the float fell into the pool: {f:?}");
+    scene.set_key(&reg, &motor, 3.5, Value::Number(-0.5)).unwrap();
+    let changed = final_of(&scene, &reg, 4.0);
+    let status = changed.status(&finals, this_card());
+    assert!(!status.own && status.restart == 120, "{status:?}");
+    let second = changed.make(&gpu, &finals, &MakeProgress::default(), &stop).unwrap();
+    let fresh = folder("driven-fresh");
+    let whole = changed.make(&gpu, &fresh, &MakeProgress::default(), &stop).unwrap();
+    let (a, b) = (finals.take_dir(second.print), fresh.take_dir(whole.print));
+    for s in 0..=4 {
+        assert!(chunk_bytes(&a, s) == chunk_bytes(&b, s), "chunk {s} is the same");
+    }
+    std::fs::remove_dir_all(finals.dir()).ok();
+    std::fs::remove_dir_all(fresh.dir()).ok();
+}
+
 /// A make stopped part way keeps every whole chunk, and the next make goes on from there.
 #[test]
 fn a_stopped_make_keeps_its_whole_chunks() {
@@ -363,9 +412,10 @@ fn water_final_speed() {
 
 /// Times moving parts (by hand, and in the card job's timing step): the one-screen chamber of
 /// [`water_final_speed`] with a paddle 40 x 600 standing in its pool, made at Normal final detail
-/// (2 px) for `WATER_SECONDS` (3) seconds twice, the paddle Fixed and then Keyframed across the pool
-/// and back, and the extra the moving paddle costs a scene second (the card laying it over the course
-/// each step, the deep water's solids where it moved, and the finer steps it asks for).
+/// (2 px) for `WATER_SECONDS` (3) seconds three times, the paddle Fixed, then Keyframed across the
+/// pool and back, then Driven (pinned at its middle, its Motor half a turn a second), and the extra
+/// the moving paddle costs a scene second (the card laying it over the course each step, the deep
+/// water's solids where it moved, and the finer steps it asks for; driven, the water's push on it too).
 #[test]
 #[ignore]
 fn water_moving_speed() {
@@ -375,26 +425,33 @@ fn water_moving_speed() {
     let reg = bpe_kit::registry();
     let gpu = WaterGpu::new(&device, &queue);
     let mut walls = Vec::new();
-    for moving in [false, true] {
+    // (Still, Keyframed across the chamber and back, and Driven: pinned at its middle and turned by
+    // its Motor half a turn a second, part 5b.)
+    for moves in ["fixed", "keyframed", "driven"] {
         let mut scene = screen_chamber(&reg, &detail);
         let paddle = add(&mut scene, &reg, PIECE, Vec2::new(-300.0, 600.0));
         set(&mut scene, paddle, SlotId::Form, "piece", Value::Choice("pillar".into()));
         set(&mut scene, paddle, SlotId::Form, "size", Value::Vec2([40.0, 600.0]));
-        if moving {
-            set(&mut scene, paddle, SlotId::Moves, "moves", Value::Choice("keyframed".into()));
+        set(&mut scene, paddle, SlotId::Moves, "moves", Value::Choice(moves.into()));
+        if moves == "keyframed" {
             let offset = Address { thing: paddle, slot: Some(SlotId::Moves), key: "offset".into() };
             for (t, x) in [(0.0, 0.0), (0.5 * seconds, 600.0), (seconds, 0.0)] {
                 scene.set_key(&reg, &offset, t, Value::Vec2([x, 0.0])).unwrap();
             }
         }
+        if moves == "driven" {
+            set(&mut scene, paddle, SlotId::Moves, "joint", Value::Choice("pin".into()));
+            set(&mut scene, paddle, SlotId::Moves, "motor", Value::Number(0.5));
+            set(&mut scene, paddle, SlotId::Moves, "motor_strength", Value::Number(1.0));
+        }
         let resolved = bpe_core::resolve(&scene, &reg);
         let make = MakeFinal::of(&scene, &resolved, seconds);
-        let finals = folder(if moving { "moving-speed" } else { "still-speed" });
+        let finals = folder(&format!("{moves}-speed"));
         let started = std::time::Instant::now();
         let head = make.make(&gpu, &finals, &MakeProgress::default(), &AtomicBool::new(false)).unwrap();
         walls.push(started.elapsed().as_secs_f64() / seconds);
         std::fs::remove_dir_all(finals.dir()).ok();
-        if moving {
+        if moves == "keyframed" {
             println!(
                 "# scene\tone screen two thirds full and a tap, a paddle across it and back, {detail} final detail ({} px), {seconds} s, {} drops",
                 make.setup.cell, head.drops
@@ -404,4 +461,6 @@ fn water_moving_speed() {
     println!("water final: wall seconds a scene second, the paddle still\t{:.1}", walls[0]);
     println!("water final: wall seconds a scene second, the paddle moving\t{:.1}", walls[1]);
     println!("water final: the moving paddle's share\t{:.0}%", 100.0 * (walls[1] - walls[0]) / walls[1].max(1e-9));
+    println!("water final: wall seconds a scene second, the paddle driven round\t{:.1}", walls[2]);
+    println!("water final: the driven paddle's share\t{:.0}%", 100.0 * (walls[2] - walls[0]) / walls[2].max(1e-9));
 }

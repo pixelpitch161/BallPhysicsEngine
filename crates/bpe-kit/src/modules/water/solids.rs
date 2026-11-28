@@ -240,16 +240,69 @@ pub struct MovesCard {
     /// How strongly it is pulled back to where it started (0: not at all).
     #[setting(label = "Spring", when = "moves=driven", range(0, 1e9), span(0, 1), group = "Joint")]
     pub spring: f32,
+    /// Where it turns round, from its place (its own way up, as it was turned).
+    #[setting(label = "Pin at", when = "moves=driven and joint=pin", unit = "px", group = "Joint")]
+    pub pin_at: Vec2,
     /// Stops it going past two limits.
     #[setting(label = "Stops", when = "moves=driven and joint!=free", group = "Joint")]
     pub stops: bool,
-    #[setting(label = "Stop from", when = "moves=driven and joint!=free and stops", span(-360, 360), group = "Joint")]
+    /// How far it turns each way from how it starts.
+    #[setting(
+        label = "Stop from",
+        when = "moves=driven and joint=pin and stops",
+        span(-360, 360),
+        unit = "°",
+        group = "Joint"
+    )]
     pub stop_low: f32,
-    #[setting(label = "Stop to", when = "moves=driven and joint!=free and stops", span(-360, 360), group = "Joint")]
+    #[setting(label = "Stop to", when = "moves=driven and joint=pin and stops", span(-360, 360), unit = "°", group = "Joint")]
     pub stop_high: f32,
-    /// Drives it round or along by itself (0: no motor).
-    #[setting(label = "Motor", when = "moves=driven and joint!=free", span(-4, 4), keyframe, group = "Joint")]
+    /// How far it slides each way from where it starts, along its own up and down (down is more).
+    #[setting(
+        label = "Travel from",
+        when = "moves=driven and joint=slide and stops",
+        span(-1000, 1000),
+        unit = "px",
+        group = "Joint"
+    )]
+    pub travel_from: f32,
+    #[setting(
+        label = "Travel to",
+        when = "moves=driven and joint=slide and stops",
+        span(-1000, 1000),
+        unit = "px",
+        group = "Joint"
+    )]
+    pub travel_to: f32,
+    /// Turns it by itself (0: no motor): clockwise is more.
+    #[setting(
+        label = "Motor",
+        when = "moves=driven and joint=pin",
+        span(-4, 4),
+        unit = "turns/s",
+        keyframe,
+        group = "Joint"
+    )]
     pub motor: f32,
+    /// Slides it by itself (0: no motor): down its own way is more.
+    #[setting(
+        label = "Motor speed",
+        when = "moves=driven and joint=slide",
+        span(-1000, 1000),
+        unit = "px/s",
+        keyframe,
+        group = "Joint"
+    )]
+    pub motor_speed: f32,
+    /// How hard its motor drives it toward its speed (against the water and its weight).
+    #[setting(
+        label = "Motor strength",
+        when = "moves=driven and joint!=free",
+        range(0, 1),
+        span(0, 1),
+        group = "Joint"
+    )]
+    pub motor_strength: f32,
     /// It holds the liquid that falls into it, like a bucket.
     #[setting(label = "Catches liquid", when = "moves=driven", group = "Joint")]
     pub catches: bool,
@@ -269,10 +322,15 @@ impl Default for MovesCard {
             weight: 1.0,
             drag: 0.1,
             spring: 0.0,
+            pin_at: Vec2::ZERO,
             stops: false,
             stop_low: -90.0,
             stop_high: 90.0,
+            travel_from: -100.0,
+            travel_to: 100.0,
             motor: 0.0,
+            motor_speed: 0.0,
+            motor_strength: 0.5,
             catches: false,
             tips_when: 0.8,
         }

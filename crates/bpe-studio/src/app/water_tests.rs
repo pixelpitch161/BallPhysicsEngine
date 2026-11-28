@@ -398,6 +398,13 @@ fn a_piece_edit_restarts_the_draft_and_a_colour_edit_does_not() {
     studio.scene.things.get_mut(&piece).unwrap().transform.position.x += 30.0;
     studio.scene_changed();
     assert_ne!(print(&studio), keyed, "so does a move");
+    // (Part 5b: a piece the water drives, and its Weight, start the water over.)
+    let moved = print(&studio);
+    set(&mut studio, SlotId::Moves, "moves", Value::Choice("driven".into()));
+    let driven = print(&studio);
+    assert_ne!(driven, moved, "a piece the water drives starts the water over");
+    set(&mut studio, SlotId::Moves, "weight", Value::Number(0.5));
+    assert_ne!(print(&studio), driven, "so does its Weight");
 }
 
 #[test]
