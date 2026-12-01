@@ -1,0 +1,16 @@
+[package]
+name = "bpe-army"
+description = "Army mode's own engine: squads of spearmen, archers and riders that fight on their own, on the processor, the same on every computer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bpe-core.workspace = true
+
+[features]
+# The eight test setups (`setups`): only tests turn this on.
+test-setups = []
+
+[dev-dependencies]
+bpe-army = { path = ".", features = ["test-setups"] }
