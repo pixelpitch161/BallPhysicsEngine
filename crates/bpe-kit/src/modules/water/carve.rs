@@ -3,8 +3,10 @@
 //! A Course starts as solid rock; the Carve tool's brush strokes dig it away (or, with Fill, put it
 //! back). The card keeps the strokes, in world pixels with the course centred on the world's middle
 //! (`Stroke.size` is the brush's radius, `softness` is 1 - Hardness, `erase` means Fill, `square` a
-//! square tip). [`CarveMask`] turns them into the rock's signed distance on a grid of one sample every
-//! [`STEP`] pixels (above 0 open, below 0 rock), which the water's physics and its drawing both read.
+//! square tip). A `closed` stroke (R2's shapes, Fill area, Smooth all) is the inside of its outlines
+//! grown by `size` instead. [`CarveMask`] turns them into the rock's signed distance on a grid of one
+//! sample every [`STEP`] pixels (above 0 open, below 0 rock), which the water's physics and its drawing
+//! both read.
 
 use std::sync::{Arc, Mutex};
 
@@ -62,10 +64,24 @@ impl CarveMask {
     /// Carves one more stroke in.
     pub fn apply(&mut self, stroke: &Stroke) {
         let Some(brush) = Brush::of(stroke) else { return };
-        let Some(area) = self.area(stroke.points.iter().map(|p| Vec2::from(*p)), brush.reach()) else { return };
+        let Some((area, g)) = self.shape_of(stroke, &brush) else { return };
+        for (x, y) in area.samples() {
+            let i = (y * self.cols + x) as usize;
+            self.open[i] = brush.combine(self.open[i], g[area.index(x, y)]);
+        }
+    }
+
+    /// A stroke's own shape over the samples it can change (above 0 inside it): a brush swept along its
+    /// points, or for a closed stroke the inside of its outlines grown by its size.
+    fn shape_of(&self, stroke: &Stroke, brush: &Brush) -> Option<(Area, Vec<f32>)> {
+        let area = self.area(stroke.points.iter().map(|p| Vec2::from(*p)), brush.reach())?;
+        if stroke.closed {
+            let g = self.closed_shape(&rings_of(&stroke.points), brush, &area);
+            return Some((area, g));
+        }
         let mut g = vec![f32::NEG_INFINITY; area.len()];
         for (a, b) in segments(&stroke.points) {
-            let seg = Segment::new(a, b, &brush);
+            let seg = Segment::new(a, b, brush);
             if let Some(part) = self.area([a, b].into_iter(), brush.reach()) {
                 for (x, y) in part.samples() {
                     let i = area.index(x, y);
@@ -73,10 +89,48 @@ impl CarveMask {
                 }
             }
         }
-        for (x, y) in area.samples() {
-            let i = (y * self.cols + x) as usize;
-            self.open[i] = brush.combine(self.open[i], g[area.index(x, y)]);
+        Some((area, g))
+    }
+
+    /// The inside of `rings` (even-odd) grown by the brush's radius, over `area`: `radius + distance` to
+    /// the nearest ring edge inside, `radius - distance` outside, the distance held at the brush's reach
+    /// (past it the stroke changes nothing). Each edge visits only the samples within the reach of it;
+    /// the inside is counted by crossings along each row of samples.
+    fn closed_shape(&self, rings: &[Vec<Vec2>], brush: &Brush, area: &Area) -> Vec<f32> {
+        let reach = brush.reach();
+        let mut dist = vec![reach; area.len()];
+        for (a, b) in rings.iter().flat_map(|r| ring_edges(r)) {
+            let Some(part) = self.area([a, b].into_iter(), reach) else { continue };
+            for (x, y) in part.samples() {
+                if !area.holds(x, y) {
+                    continue;
+                }
+                let i = area.index(x, y);
+                dist[i] = dist[i].min(segment_distance(a, b, self.sample(x, y)));
+            }
         }
+        let mut g = vec![0.0; area.len()];
+        let mut crossings: Vec<f32> = Vec::new();
+        for y in area.y0..=area.y1 {
+            let row = self.lo.y + y as f32 * STEP;
+            crossings.clear();
+            for (a, b) in rings.iter().flat_map(|r| ring_edges(r)) {
+                if (a.y > row) != (b.y > row) {
+                    crossings.push(a.x + (row - a.y) * (b.x - a.x) / (b.y - a.y));
+                }
+            }
+            crossings.sort_by(f32::total_cmp);
+            let mut left = 0;
+            for x in area.x0..=area.x1 {
+                let at = self.lo.x + x as f32 * STEP;
+                while left < crossings.len() && crossings[left] < at {
+                    left += 1;
+                }
+                let i = area.index(x, y);
+                g[i] = brush.radius + if left % 2 == 1 { dist[i] } else { -dist[i] };
+            }
+        }
+        g
     }
 
     /// The signed distance at world point `p`: above 0 open, below 0 rock, and rock past the
@@ -133,63 +187,136 @@ pub fn layout_for(size: Vec2, cell: f32) -> bpe_water::Layout {
     bpe_water::Layout::cover(-size / 2.0, size / 2.0, cell)
 }
 
-/// One stroke being painted: the mask with the stroke so far carved in, kept up to date a segment at
-/// a time, so painting shows exactly what letting go will give.
+/// One stroke being painted (and with Mirror its mirrored twin): the mask with the strokes so far carved
+/// in, kept up to date a segment at a time (a closed stroke whole each time it changes), so painting
+/// shows exactly what letting go will give.
 #[derive(Clone, Debug)]
 pub struct CarvePaint {
     before: Arc<CarveMask>,
-    stroke: Stroke,
-    /// The stroke's own shape over the whole course (above 0 inside it).
-    g: Vec<f32>,
+    /// The stroke, then its twin mirrored about `x = mirror`.
+    strokes: Vec<Stroke>,
+    /// Each stroke's own shape over the whole course (above 0 inside it).
+    gs: Vec<Vec<f32>>,
+    mirror: Option<f32>,
     mask: CarveMask,
 }
 
 impl CarvePaint {
     /// Starts painting `stroke` (its points so far) onto `base`.
     pub fn start(base: Arc<CarveMask>, stroke: Stroke) -> CarvePaint {
+        CarvePaint::start_mirrored(base, stroke, None)
+    }
+
+    /// Starts painting `stroke` onto `base`, with a twin mirrored about the line `x = mirror` when
+    /// there is one. The twin carves after the stroke, as it does on the card.
+    pub fn start_mirrored(base: Arc<CarveMask>, stroke: Stroke, mirror: Option<f32>) -> CarvePaint {
+        let twins = if mirror.is_some() { 2 } else { 1 };
+        let empty = Stroke { points: Vec::new(), ..stroke.clone() };
         let mut paint = CarvePaint {
-            g: vec![f32::NEG_INFINITY; base.open.len()],
+            gs: vec![vec![f32::NEG_INFINITY; base.open.len()]; twins],
             mask: (*base).clone(),
             before: base,
-            stroke: Stroke { points: Vec::new(), ..stroke.clone() },
+            strokes: vec![empty; twins],
+            mirror,
         };
-        for p in stroke.points {
-            paint.push(p);
+        if stroke.closed {
+            if let Some(x) = mirror {
+                paint.strokes[1] = super::carve_shapes::mirrored(&stroke, x);
+            }
+            paint.strokes[0] = stroke;
+            paint.whole();
+        } else {
+            for p in stroke.points {
+                paint.push(p);
+            }
         }
         paint
     }
 
-    /// The stroke goes on to `p`.
+    /// The stroke goes on to `p` (and its twin to `p` mirrored).
     pub fn push(&mut self, p: [f32; 2]) {
         if !(p[0].is_finite() && p[1].is_finite()) {
             return;
         }
-        let a = self.stroke.points.last().copied().unwrap_or(p);
-        self.stroke.points.push(p);
-        let Some(brush) = Brush::of(&self.stroke) else { return };
-        let (a, b) = (Vec2::from(a), Vec2::from(p));
-        let seg = Segment::new(a, b, &brush);
-        let Some(area) = self.mask.area([a, b].into_iter(), brush.reach()) else { return };
-        for (x, y) in area.samples() {
-            let i = (y * self.mask.cols + x) as usize;
-            self.g[i] = self.g[i].max(seg.inside(self.mask.sample(x, y)));
-            self.mask.open[i] = brush.combine(self.before.open[i], self.g[i]);
+        if self.strokes[0].closed {
+            let mut stroke = self.strokes[0].clone();
+            stroke.points.push(p);
+            self.reset(stroke);
+            return;
+        }
+        let mut areas = Vec::with_capacity(2);
+        for k in 0..self.strokes.len() {
+            let q = match (k, self.mirror) {
+                (1, Some(x)) => [2.0 * x - p[0], p[1]],
+                _ => p,
+            };
+            let a = self.strokes[k].points.last().copied().unwrap_or(q);
+            self.strokes[k].points.push(q);
+            let Some(brush) = Brush::of(&self.strokes[k]) else { continue };
+            let (a, b) = (Vec2::from(a), Vec2::from(q));
+            let seg = Segment::new(a, b, &brush);
+            let Some(area) = self.mask.area([a, b].into_iter(), brush.reach()) else { continue };
+            for (x, y) in area.samples() {
+                let i = (y * self.mask.cols + x) as usize;
+                self.gs[k][i] = self.gs[k][i].max(seg.inside(self.mask.sample(x, y)));
+            }
+            areas.push(area);
+        }
+        for area in &areas {
+            self.combine(area);
         }
     }
 
-    /// Starts the stroke over with `stroke` (a straight line's new end, a lazy brush's new path).
-    pub fn reset(&mut self, stroke: Stroke) {
-        *self = CarvePaint::start(self.before.clone(), stroke);
+    /// Works every stroke's shape out whole (a closed stroke's).
+    fn whole(&mut self) {
+        let mut areas = Vec::with_capacity(2);
+        for k in 0..self.strokes.len() {
+            let Some(brush) = Brush::of(&self.strokes[k]) else { continue };
+            let Some((area, g)) = self.before.shape_of(&self.strokes[k], &brush) else { continue };
+            for (x, y) in area.samples() {
+                self.gs[k][(y * self.mask.cols + x) as usize] = g[area.index(x, y)];
+            }
+            areas.push(area);
+        }
+        for area in &areas {
+            self.combine(area);
+        }
     }
 
-    /// The course with the stroke so far carved in.
+    /// The course over `area` with each stroke's shape carved in, in order (as the card carves them).
+    fn combine(&mut self, area: &Area) {
+        let brushes: Vec<Option<Brush>> = self.strokes.iter().map(Brush::of).collect();
+        for (x, y) in area.samples() {
+            let i = (y * self.mask.cols + x) as usize;
+            let mut d = self.before.open[i];
+            for (brush, g) in brushes.iter().zip(&self.gs) {
+                if let Some(brush) = brush {
+                    d = brush.combine(d, g[i]);
+                }
+            }
+            self.mask.open[i] = d;
+        }
+    }
+
+    /// Starts the stroke over with `stroke` (a straight line's new end, a lazy brush's new path, a
+    /// shape's new outline), mirrored as before.
+    pub fn reset(&mut self, stroke: Stroke) {
+        *self = CarvePaint::start_mirrored(self.before.clone(), stroke, self.mirror);
+    }
+
+    /// The course with the strokes so far carved in.
     pub fn mask(&self) -> &CarveMask {
         &self.mask
     }
 
     /// The stroke so far.
     pub fn stroke(&self) -> &Stroke {
-        &self.stroke
+        &self.strokes[0]
+    }
+
+    /// The stroke and its mirrored twin, in the order they go on the card.
+    pub fn strokes(&self) -> &[Stroke] {
+        &self.strokes
     }
 
     /// The course as it was before the stroke.
@@ -253,6 +380,41 @@ fn segments(points: &[[f32; 2]]) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
     first.into_iter().chain(points.windows(2).map(|w| (Vec2::from(w[0]), Vec2::from(w[1]))))
 }
 
+/// A closed stroke's rings: each ends where its points come back to its first one (which is not kept),
+/// and a last ring left open closes by itself.
+pub(super) fn rings_of(points: &[[f32; 2]]) -> Vec<Vec<Vec2>> {
+    let mut rings = Vec::new();
+    let mut ring: Vec<Vec2> = Vec::new();
+    for p in points {
+        let p = Vec2::from(*p);
+        if !p.is_finite() {
+            continue;
+        }
+        if ring.first() == Some(&p) {
+            rings.push(std::mem::take(&mut ring));
+        } else {
+            ring.push(p);
+        }
+    }
+    if !ring.is_empty() {
+        rings.push(ring);
+    }
+    rings
+}
+
+/// A ring's edges, the last back to the first (a ring of one point is one edge of no length).
+fn ring_edges(ring: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
+    (0..ring.len()).map(move |i| (ring[i], ring[(i + 1) % ring.len()]))
+}
+
+/// How far `p` is from the segment `a` to `b`.
+fn segment_distance(a: Vec2, b: Vec2, p: Vec2) -> f32 {
+    let ab = b - a;
+    let len = ab.length_squared();
+    let t = if len > 0.0 { ((p - a).dot(ab) / len).clamp(0.0, 1.0) } else { 0.0 };
+    (p - (a + ab * t)).length()
+}
+
 /// The brush a stroke was painted with.
 struct Brush {
     radius: f32,
@@ -264,11 +426,14 @@ struct Brush {
 
 impl Brush {
     fn of(s: &Stroke) -> Option<Brush> {
-        if !(s.size.is_finite() && s.size > 0.0) {
+        // (A closed stroke's size is how far its outline grows, and 0 is the outline itself.)
+        let big_enough = if s.closed { s.size >= 0.0 } else { s.size > 0.0 };
+        if !(s.size.is_finite() && big_enough) {
             return None;
         }
         let k = s.softness.clamp(0.0, 1.0) * s.size;
-        Some(Brush { radius: s.size, k: if k.is_finite() { k } else { 0.0 }, fill: s.erase, square: s.square })
+        let square = s.square && !s.closed;
+        Some(Brush { radius: s.size, k: if k.is_finite() { k } else { 0.0 }, fill: s.erase, square })
     }
 
     /// How far past its path a stroke can change the mask.
@@ -398,6 +563,10 @@ impl Area {
         ((y - self.y0) * (self.x1 - self.x0 + 1) + (x - self.x0)) as usize
     }
 
+    fn holds(&self, x: u32, y: u32) -> bool {
+        (self.x0..=self.x1).contains(&x) && (self.y0..=self.y1).contains(&y)
+    }
+
     fn samples(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
         (self.y0..=self.y1).flat_map(move |y| (self.x0..=self.x1).map(move |x| (x, y)))
     }
@@ -519,6 +688,50 @@ mod tests {
             assert_eq!(paint.stroke(), &stroke);
             for (a, b) in paint.mask().open.iter().zip(&whole.open) {
                 assert!((a - b).abs() <= 1e-4, "{a} {b} ({square} {erase} {softness})");
+            }
+        }
+    }
+
+    #[test]
+    fn painting_a_shape_or_with_a_mirror_is_the_same_as_building_its_strokes() {
+        use crate::modules::water::carve_shapes::mirrored;
+        let base = carved(vec![dot([0.0, 0.0], 100.0), Stroke { erase: true, ..dot([30.0, 40.0], 30.0) }]);
+        let wave: Vec<[f32; 2]> =
+            (0..24).map(|i| [-250.0 + i as f32 * 25.0, 150.0 * (i as f32 * 0.4).det_sin()]).collect();
+        let lasso: Vec<[f32; 2]> = (0..40)
+            .map(|i| {
+                let (sin, cos) = (std::f32::consts::TAU * i as f32 / 40.0).det_sin_cos();
+                [120.0 + 180.0 * cos, 300.0 + 120.0 * sin * (1.0 + 0.3 * cos)]
+            })
+            .collect();
+        let strokes = [
+            line(wave.clone(), 35.0),
+            Stroke { erase: true, softness: 0.6, square: true, ..line(wave, 25.0) },
+            Stroke { closed: true, ..line(lasso.clone(), 3.0) },
+            Stroke { closed: true, erase: true, softness: 1.0, ..line(lasso, 10.0) },
+        ];
+        for mirror in [None, Some(0.0), Some(-70.0)] {
+            for stroke in &strokes {
+                let empty = Stroke { points: vec![], ..stroke.clone() };
+                let mut paint = CarvePaint::start_mirrored(Arc::new(base.clone()), empty, mirror);
+                for p in &stroke.points {
+                    paint.push(*p);
+                }
+                assert_eq!(paint.stroke(), stroke);
+                assert_eq!(paint.strokes().len(), 1 + usize::from(mirror.is_some()));
+                if let Some(x) = mirror {
+                    assert_eq!(paint.strokes()[1], mirrored(stroke, x));
+                }
+                let mut whole = base.clone();
+                for s in paint.strokes() {
+                    whole.apply(s);
+                }
+                for (a, b) in paint.mask().open.iter().zip(&whole.open) {
+                    assert!((a - b).abs() <= 1e-4, "{a} {b} ({mirror:?} {})", stroke.closed);
+                }
+                // Starting with every point at once is the same again.
+                let at_once = CarvePaint::start_mirrored(Arc::new(base.clone()), stroke.clone(), mirror);
+                assert_eq!(at_once.mask(), paint.mask());
             }
         }
     }
