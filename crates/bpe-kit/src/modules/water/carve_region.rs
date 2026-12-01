@@ -27,13 +27,17 @@ pub struct Region {
     pub open: bool,
     /// Its outline and its holes' outlines, world pixels (inside by the even-odd rule).
     pub rings: Vec<Vec<Vec2>>,
+    /// The outline of what it joins once it is the other kind: itself and everything of the other kind
+    /// touching it (for rock, the rooms round it; for a room, the rock round it and its islands).
+    pub joined: Vec<Vec<Vec2>>,
 }
 
 impl Region {
-    /// The stroke that turns the region into the other kind: dig rock, fill open room. It grows half a
-    /// sample past the region's faces, into what is already the other kind, so no hairline is left.
+    /// The stroke that turns the region into the other kind: dig rock, fill open room. It is the whole
+    /// of what the region joins, so where its faces were the distance is the joined area's own (no
+    /// seam is left where the old face was), and the faces it keeps stay where they are.
     pub fn flipped(&self) -> bpe_core::Stroke {
-        rings_stroke(&self.rings, STEP / 2.0, self.open)
+        rings_stroke(&self.joined, 0.0, self.open)
     }
 }
 
@@ -87,7 +91,39 @@ impl CarveMask {
             }
         }
         let rings = self.contours(&member, &v);
-        Some(Region { open, rings })
+        // What it joins: the other kind's samples joined to it (each of its neighbours is), signed for
+        // that kind, with its own samples deep inside.
+        let other: Vec<f32> = v.iter().zip(&member).map(|(d, m)| if *m { BAND } else { -*d }).collect();
+        let mut joined = member.clone();
+        let mut stack: Vec<(u32, u32)> = (0..self.rows)
+            .flat_map(|y| (0..self.cols).map(move |x| (x, y)))
+            .filter(|(x, y)| member[(y * self.cols + x) as usize])
+            .collect();
+        while let Some((x, y)) = stack.pop() {
+            let mut visit = |x: u32, y: u32| {
+                let i = (y * self.cols + x) as usize;
+                // (Rock is 0 or below, open room above 0.)
+                let of_the_other_kind = if open { other[i] >= 0.0 } else { other[i] > 0.0 };
+                if !joined[i] && of_the_other_kind {
+                    joined[i] = true;
+                    stack.push((x, y));
+                }
+            };
+            if x > 0 {
+                visit(x - 1, y);
+            }
+            if x + 1 < self.cols {
+                visit(x + 1, y);
+            }
+            if y > 0 {
+                visit(x, y - 1);
+            }
+            if y + 1 < self.rows {
+                visit(x, y + 1);
+            }
+        }
+        let joined = self.contours(&joined, &other);
+        Some(Region { open, rings, joined })
     }
 
     /// Every face of the course blurred by `by` world pixels (a Gaussian's spread, kept to
@@ -300,6 +336,10 @@ mod tests {
         for p in [Vec2::ZERO, Vec2::new(150.0, 0.0), Vec2::new(0.0, -186.0), Vec2::new(-200.0, 0.0)] {
             assert!(dug.at(p) > 0.0, "{p} {}", dug.at(p));
         }
+        // No seam where the island's face was: the distance there is the whole disc's (24 px to its
+        // outer face), not a dip.
+        near(dug.at(Vec2::new(188.0, 0.0)), 24.0, 1.0);
+        near(dug.at(Vec2::new(0.0, -170.0)), 42.0, 1.0);
         // Only what the ring held: outside it stays rock, and the outer face is where it was.
         near(dug.at(Vec2::new(212.0, 0.0)), mask.at(Vec2::new(212.0, 0.0)), 0.3);
         assert!(dug.at(Vec2::new(260.0, 0.0)) < 0.0);
@@ -335,6 +375,15 @@ mod tests {
         assert!(filled.at(Vec2::new(300.0, 0.0)) < 0.0 && filled.at(Vec2::new(-200.0, -300.0)) < 0.0);
         assert!(filled.at(Vec2::ZERO) > 0.0, "the chamber stays open");
         near(filled.at(Vec2::new(50.0, 0.0)), mask.at(Vec2::new(50.0, 0.0)), 0.3);
+        // Where the pillar's face was is deep in rock now, not a seam.
+        assert!(filled.at(Vec2::new(150.0, 0.0)) < -40.0, "{}", filled.at(Vec2::new(150.0, 0.0)));
+        // Digging the pillar back out joins the room and the chamber into one room, with no seam.
+        let pillar = mask.region_at(Vec2::new(100.0, 0.0)).unwrap();
+        assert!(!pillar.open);
+        let dug = with(&mask, pillar.flipped());
+        for p in [Vec2::ZERO, Vec2::new(60.0, 0.0), Vec2::new(150.0, 0.0), Vec2::new(0.0, -150.0)] {
+            assert!(dug.at(p) > 40.0, "{p} {}", dug.at(p));
+        }
         // Its rings stay on the faces.
         for p in around.rings.iter().flatten() {
             assert!(mask.at(*p).abs() < 0.5, "{p} {}", mask.at(*p));
