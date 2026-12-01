@@ -21,9 +21,16 @@ const CELL: f32 = 8.0;
 
 /// A closed box of rock 600 x 400 (its wall 3 px, taken as a cell and a half), open inside.
 fn course() -> SolidField {
+    course_with(&[])
+}
+
+/// The box with `more` rock in it.
+fn course_with(more: &[Solid]) -> SolidField {
     let half = Vec2::new(300.0, 200.0);
     let layout = Layout::cover(-half - Vec2::splat(40.0), half + Vec2::splat(40.0), CELL);
-    SolidField::build_least(layout, &[Solid::rect(-half, half, false, 3.0)], LEAST_WALL * CELL)
+    let mut solids = vec![Solid::rect(-half, half, false, 3.0)];
+    solids.extend_from_slice(more);
+    SolidField::build_least(layout, &solids, LEAST_WALL * CELL)
 }
 
 /// The box's floor's and walls' faces (the rock is 12 px thick to the physics).
@@ -377,6 +384,27 @@ fn a_cup_counts_its_liquid_as_its_own() {
             assert!((push.force.y - weight * g).abs() < 0.25 * weight * g, "{}", push.force.y / (weight * g));
         }
     }
+}
+
+/// A stake of rock dipped into a held bucket's water: the water round it, nearer the stake than the
+/// bucket's walls, still counts as the bucket's.
+#[test]
+fn a_cup_counts_its_liquid_round_a_stake_in_it() {
+    let Some(gpu) = card() else { return };
+    let stake = Solid::rect(Vec2::new(-8.0, -10.0), Vec2::new(8.0, 80.0), true, 0.0);
+    let still = course_with(std::slice::from_ref(&stake));
+    let (walls, cup) = bucket();
+    let place = Vec2::new(0.0, 40.0);
+    let movers = movers_of(&still, &[(walls, place)]);
+    let (lo, hi) = (place + Vec2::new(-36.0, 0.0), place + Vec2::new(36.0, 76.0));
+    let settings = DrivenSettings { cup: Some(cup), ..held() };
+    let mut water = body(&gpu, &movers, &[(0, settings)], lo, hi);
+    let drops = water.read().iter().filter(|d| !d.is_air()).count() as f32;
+    let weight = drops * CELL * CELL / 4.0;
+    play(&mut water, 90);
+    let push = water.pushes()[0];
+    eprintln!("round a stake: {drops} drops, caught {:?}", push.caught);
+    assert!((push.caught.mass - weight).abs() < 0.1 * weight, "it holds {} of {weight}", push.caught.mass);
 }
 
 /// A bucket pinned where it tips when four fifths full (of all it holds as it rests), under a tap:

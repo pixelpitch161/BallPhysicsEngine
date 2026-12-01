@@ -210,12 +210,15 @@ fn cs_thick_stage(@builtin(global_invocation_id) gid: vec3<u32>) {
             total = total + w;
         }
     }
-    // (A solid face within reach holds the drop still, as the liquid would that lay behind it: its
-    // share of the neighbourhood, at rest. So a thick liquid clings where it touches a solid, and
-    // sags off a ledge instead of sliding off it.)
+    // (A solid face within reach holds the drop to its own speed, as the liquid would that lay behind
+    // it: its share of the neighbourhood, at rest, or moving with a moving part (part 5). So a thick
+    // liquid clings where it touches a solid, sags off a ledge instead of sliding off it, and rides
+    // in a tipping bucket.)
     let s = solid_at(p.xy);
     if s.z < h {
-        total = total + wall_table(max(s.z, 0.0) / h).x * fr.k.y;
+        let held = wall_table(max(s.z, 0.0) / h).x * fr.k.y;
+        sum = sum + held * solid_speed(p.xy);
+        total = total + held;
     }
     let swept = vi + share * (sum / total - vi);
     var v = swept;

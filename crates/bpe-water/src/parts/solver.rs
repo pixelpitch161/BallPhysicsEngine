@@ -176,6 +176,26 @@ pub struct Body {
     pub(super) perimeter: f32,
 }
 
+/// About a point a cell along an outline of `crossings` (each with the way its face looks), at
+/// most [`MOST_POINTS`]: a long one keeps one point of each way in each square of `every` cells, so
+/// every side, and both faces of a thin wall, keep their share. (Taking every n-th in the order the
+/// crossings were found would keep one side of each row and lose the other.)
+fn thinned(crossings: &[(Vec2, u8)], cell: f32) -> Vec<Vec2> {
+    let mut kept: Vec<Vec2> = crossings.iter().map(|c| c.0).collect();
+    let mut every = 1.0f32;
+    while kept.len() > MOST_POINTS {
+        every += 1.0;
+        let size = every * cell;
+        let mut seen = std::collections::HashSet::new();
+        kept = crossings
+            .iter()
+            .filter(|(p, way)| seen.insert(((p.x / size).floor() as i32, (p.y / size).floor() as i32, *way)))
+            .map(|c| c.0)
+            .collect();
+    }
+    kept
+}
+
 impl Body {
     /// The body of `shape`: each node a share of a cell's square by how far inside it is.
     pub fn of(shape: &MoverShape) -> Body {
@@ -205,8 +225,8 @@ impl Body {
         let own = area * f64::from(c * c) / 12.0;
         let moments = [(m[0] + own) as f32, (m[1] + own) as f32, m[2] as f32];
         // The outline: where the distance crosses 0 between two nodes side by side or one over the
-        // other.
-        let mut outline = Vec::new();
+        // other, with the way its face looks (0 right, 1 left, 2 down, 3 up).
+        let mut crossings: Vec<(Vec2, u8)> = Vec::new();
         for y in 0..shape.rows {
             for x in 0..shape.cols {
                 for (nx, ny) in [(x + 1, y), (x, y + 1)] {
@@ -216,18 +236,14 @@ impl Body {
                     let (a, b) = (d(x, y), d(nx, ny));
                     if (a < 0.0) != (b < 0.0) {
                         let t = a / (a - b);
-                        outline.push(node(x, y) + (node(nx, ny) - node(x, y)) * t);
+                        let way = u8::from(a >= 0.0) + if ny > y { 2 } else { 0 };
+                        crossings.push((node(x, y) + (node(nx, ny) - node(x, y)) * t, way));
                     }
                 }
             }
         }
-        // (About a point a cell along it; a long outline is thinned evenly.)
-        let perimeter = outline.len() as f32 * c;
-        if outline.len() > MOST_POINTS {
-            let every = outline.len().div_ceil(MOST_POINTS);
-            outline = outline.into_iter().step_by(every).collect();
-        }
-        Body { area: (area as f32).max(c * c * 0.25), centre, moments, outline, perimeter }
+        let perimeter = crossings.len() as f32 * c;
+        Body { area: (area as f32).max(c * c * 0.25), centre, moments, outline: thinned(&crossings, c), perimeter }
     }
 
     /// Its turning moment about its centre of mass per unit weight (`∫ r² dA`) at Scale 1.
@@ -316,6 +332,24 @@ fn mul(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+/// A 3 × 3's inverse (by its cofactors; a nearly flat one as if its determinant were tiny).
+fn inverse3(m: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    let c = |i: usize, j: usize| {
+        let (r0, r1) = ((i + 1) % 3, (i + 2) % 3);
+        let (c0, c1) = ((j + 1) % 3, (j + 2) % 3);
+        m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0]
+    };
+    let det = m[0][0] * c(0, 0) + m[0][1] * c(0, 1) + m[0][2] * c(0, 2);
+    let det = if det.abs() > 1e-12 { det } else { 1e-12 };
+    let mut inv = [[0.0f32; 3]; 3];
+    for (i, row) in inv.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = c(j, i) / det;
+        }
+    }
+    inv
+}
+
 fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -383,8 +417,9 @@ impl DrivenPart {
         let (pin, axis) = (self.pin(), self.axis());
         let mut mass = [[0.0f32; 3]; 3];
         let mut added = [[0.0f32; 3]; 3];
-        // (The liquid in its cup is its own while it is there: as heavy, and as hard to turn, part 5c.)
-        let held = self.caught.mass * s * s;
+        // (The liquid in its cup is its own while it is there: as heavy, and as hard to turn, part 5c.
+        // Its mass is the drops' own; its place and spread are in the own frame at Scale 1.)
+        let held = self.caught.mass;
         let n = match self.settings.joint {
             Joint::Free => {
                 for i in 0..2 {
@@ -394,7 +429,14 @@ impl DrivenPart {
                     }
                 }
                 added[2][2] = turn_added;
-                mass[2][2] = w * inertia + turn_added + self.caught.about(self.body.centre) * s * s * s * s;
+                mass[2][2] = w * inertia + turn_added + self.caught.about(self.body.centre) * s * s;
+                // (The liquid is to one side of the part's own centre: moving it and turning it are
+                // tied, so the two fall together without turning.)
+                if held > 0.0 {
+                    let tied = perp(self.state.pose.to_world(self.caught.at) - self.centre()) * held;
+                    (mass[0][2], mass[1][2]) = (tied.x, tied.y);
+                    (mass[2][0], mass[2][1]) = (tied.x, tied.y);
+                }
                 3
             }
             Joint::Pin(own) => {
@@ -402,8 +444,7 @@ impl DrivenPart {
                 let u = perp(d);
                 let along = u.x * (tw[0][0] * u.x + tw[0][1] * u.y) + u.y * (tw[1][0] * u.x + tw[1][1] * u.y);
                 added[0][0] = turn_added + along;
-                mass[0][0] =
-                    w * (inertia + area * d.length_squared()) + added[0][0] + self.caught.about(own) * s * s * s * s;
+                mass[0][0] = w * (inertia + area * d.length_squared()) + added[0][0] + self.caught.about(own) * s * s;
                 1
             }
             Joint::Slide => {
@@ -414,7 +455,9 @@ impl DrivenPart {
             }
         };
         let mut inv = [[0.0f32; 3]; 3];
-        if n == 3 {
+        if n == 3 && (mass[0][2] != 0.0 || mass[1][2] != 0.0) {
+            inv = inverse3(&mass);
+        } else if n == 3 {
             let det = mass[0][0] * mass[1][1] - mass[0][1] * mass[1][0];
             let det = if det.abs() > 1e-12 { det } else { 1e-12 };
             inv[0][0] = mass[1][1] / det;
@@ -627,7 +670,7 @@ impl Solver {
                 if p.caught.mass > 0.0 {
                     // (Its liquid's weight, where the liquid is.)
                     let at = p.state.pose.to_world(p.caught.at);
-                    let fg = world.gravity * (p.caught.mass * s * s);
+                    let fg = world.gravity * p.caught.mass;
                     let held = p.along(&w, fg, cross(at - p.centre(), fg));
                     for d in 0..w.n {
                         g[d] += held[d];
@@ -995,6 +1038,29 @@ mod tests {
     }
 
     #[test]
+    fn a_long_outline_keeps_every_side() {
+        // (On fine cells a big crate's and a tall gate's outlines are thinned: each side keeps its share.)
+        for (w, h) in [(200.0, 200.0), (100.0, 300.0)] {
+            let l = Layout::cover(Vec2::new(-400.0, -400.0), Vec2::new(400.0, 400.0), 3.0);
+            let shape = MoverShape::of(&block(w, h), 3.0, 4.5, l.origin).unwrap();
+            let b = Body::of(&shape);
+            assert!(b.outline.len() <= MOST_POINTS, "{}", b.outline.len());
+            let near = |p: &Vec2, side: u8| match side {
+                0 => p.x > 0.5 * w - 3.0,
+                1 => p.x < -0.5 * w + 3.0,
+                2 => p.y > 0.5 * h - 3.0,
+                _ => p.y < -0.5 * h + 3.0,
+            };
+            for side in 0..4u8 {
+                let long = if side < 2 { h } else { w };
+                let n = b.outline.iter().filter(|p| near(p, side)).count();
+                let want = (long / (w + h) * 0.5 * MOST_POINTS as f32 * 0.5) as usize;
+                assert!(n >= want, "{w} x {h}: side {side} has {n} points, wanted {want}");
+            }
+        }
+    }
+
+    #[test]
     fn a_part_in_air_falls_at_gravity() {
         let m = movers(field(&[]), &[(block(40.0, 40.0), Vec2::new(0.0, -300.0))]);
         let mut s = one(&m, DrivenSettings { drag: 0.0, ..Default::default() });
@@ -1056,6 +1122,28 @@ mod tests {
         let t = 6.0 / 60.0;
         let want = 0.5 * 500.0 * G.y * 30.0 / (block + 500.0 * 900.0) * t * t;
         assert!((light - want).abs() < 0.15 * want, "{light} is not about {want}");
+    }
+
+    #[test]
+    fn a_free_part_with_liquid_to_one_side_falls_without_turning() {
+        let m = movers(field(&[]), &[(block(80.0, 40.0), Vec2::new(0.0, -300.0))]);
+        let cup =
+            Cup::new([Vec2::new(-40.0, -20.0), Vec2::new(-40.0, 20.0), Vec2::new(40.0, 20.0), Vec2::new(40.0, -20.0)]);
+        let mut s = one(&m, DrivenSettings { drag: 0.0, cup, ..Default::default() });
+        let caught = Caught { mass: 2000.0, at: Vec2::new(30.0, 0.0), spread: 2000.0 * 900.0 };
+        let pushes = [Push { caught, ..Push::default() }];
+        let start = s.parts[0].state.pose.at;
+        for _ in 0..10 {
+            let poses = [s.parts[0].state.pose];
+            let world =
+                World { movers: &m, from: &poses, to: &poses, gravity: G, density: 1.0, edges: None, motors: &[] };
+            s.frame(&world, &pushes);
+        }
+        let p = s.parts[0].state.pose;
+        assert!(p.turn.abs() < 1e-3, "it turned {}", p.turn);
+        let t = 10.0 / 60.0;
+        let want = 0.5 * G.y * t * t;
+        assert!(((p.at - start).y - want).abs() < 0.05 * want, "fell {} not {want}", (p.at - start).y);
     }
 
     #[test]

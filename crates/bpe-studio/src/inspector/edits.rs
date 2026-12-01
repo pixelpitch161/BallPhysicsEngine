@@ -238,8 +238,13 @@ pub(super) fn apply(
                     if no_vary_here(scene, &a) {
                         continue;
                     }
+                    let driven = Value::Choice("driven".into());
+                    let made = slot == SlotId::Moves && key == "moves" && value == driven && {
+                        let card = scene.things.get(&t).and_then(|th| th.slots.get(&SlotId::Moves));
+                        card.and_then(|c| c.params.get("moves")) != Some(&driven)
+                    };
                     let set = set_or_key(scene, reg, &a, value.clone(), time, &mut inspector.keyed_edit);
-                    if set && slot == SlotId::Moves && key == "moves" && value == Value::Choice("driven".into()) {
+                    if set && made {
                         made_driven(scene, t);
                     }
                     any |= set;
@@ -400,11 +405,9 @@ pub(super) fn apply_layer_edit(
     }
 }
 
-/// Writes `value` to `a`: as a key at `time` when the setting has keys (and notes so in
-/// `keyed`), else as its plain value.
-/// A Water Piece just made Driven takes its kind's ready Moves settings (Water mode part 5c
-/// decision 31, [`bpe_kit::modules::water::pieces::driven_defaults`]), each only where its card
-/// doesn't hold its own, in the same step.
+/// A Water Piece just made Driven (it wasn't before) takes its kind's ready Moves settings (Water
+/// mode part 5c decision 31, [`bpe_kit::modules::water::pieces::driven_defaults`]), each only where
+/// its card doesn't hold its own, in the same step.
 fn made_driven(scene: &mut Scene, t: ThingId) {
     let Some(thing) = scene.things.get(&t).filter(|th| th.kind == bpe_kit::things::water::PIECE) else { return };
     let Some(form) = thing.slots.get(&SlotId::Form) else { return };
@@ -417,6 +420,8 @@ fn made_driven(scene: &mut Scene, t: ThingId) {
     }
 }
 
+/// Writes `value` to `a`: as a key at `time` when the setting has keys (and notes so in
+/// `keyed`), else as its plain value.
 pub(crate) fn set_or_key(
     scene: &mut Scene,
     reg: &bpe_core::Registry,

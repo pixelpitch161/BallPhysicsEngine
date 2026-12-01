@@ -1913,7 +1913,9 @@ the card, the take and every drawing take it as they take a Keyframed one; only 
   (along its own down as it was turned at the start). `DrivenSettings { joint, weight, drag, spring, stops,
   motor_strength }`; `DrivenState { pose, speed, spin, lag }`.
 - **Its body** (`Body::of(&MoverShape)`): area, centre of mass and turning moments from the shape's nodes (each node's
-  share `clamp(0.5 - d / cell)`), and its outline at the shape's zero line, thinned to `MOST_POINTS` 192. Mass is
+  share `clamp(0.5 - d / cell)`), and its outline at the shape's zero line, thinned to `MOST_POINTS` 192 (`thinned`:
+  one point of each way a face looks in each square of a few cells, so every side and both faces of a thin wall keep
+  their share). Mass is
   Weight × area (water weighs 1 a square pixel); the water's push counts each drop at its liquid's own mass, so a
   heavier liquid holds a part up more.
 - **Added mass** (what the water round it carries along): an ellipse with the body's second moments, the long way
@@ -2024,7 +2026,9 @@ when full, pours, and rights itself by its own weight.
 
 - `Mover.u`, `Mover.v` carry the cup's corners in own-frame cells; `Mover.c.w` is 1 for a part with a cup.
   `in_cup(who, q)` / `in_cup_by(who, q, margin)` test a grid point in its own frame (convex, either way round).
-- At a frame's last step, `cs_finish` adds each live liquid drop **held** in a cup (of the driven part under it) to
+- At a frame's last step, `cs_finish` adds each live liquid drop **held** in a cup (`cup_holding`: the driven part
+  nearest it if its cup holds it, else the first cup that does, so water nearer a ledge, a spout or another part than
+  the cup's walls still counts) to
   push words 8, 10, 12 and 14: its mass × 64, mass × place × 64 and mass × distance² × 64 (`push_caught`).
   `Pushes::push` turns them into `Push.caught: Caught { mass, at, spread }` (water weighing 1 a square pixel,
   own-frame pixels). Held is in the cup and slower than `CAUGHT_SPEED` (600 px/s) against the part there
@@ -2044,8 +2048,10 @@ when full, pours, and rights itself by its own weight.
 - `DrivenSettings.cup` and `.tip: Option<Tip { when, lean, liquid }>`. `Solver::new` puts a tipping Pin part's pin
   at `tipping_pin` for its own body (`DrivenSettings::tipped`), so the draft's and the final's parts tip by their
   own bodies.
-- Each frame `p.caught` is the frame's count; the caught mass is added to the part's mass, its moment about the
-  pin (or the centre for Free) to the turn's, and its weight pulls at `pose.to_world(caught.at)`.
+- Each frame `p.caught` is the frame's count; the caught mass (the drops' own) is added to the part's mass, its
+  moment about the pin (or the centre for Free; own-frame at Scale 1, so times Scale²) to the turn's, and its weight
+  pulls at `pose.to_world(caught.at)`. On a Free part the liquid's place ties moving and turning (the 3 × 3 mass's
+  `held × perp(r)` terms), so a part and its liquid fall together without turning.
 - A stream falling into a cup isn't counted while it falls; where it lands on the floor its hits push, where it
   lands in the water it has caught its push goes into that water (not counted: a little early on the side it lands).
 
@@ -2060,7 +2066,8 @@ when full, pours, and rights itself by its own weight.
   4 px cells, `joint_guide(liquid)`), `driven(liquid)`. Catches liquid on a piece with no room says
   `CATCHES_ONLY_BOWLS` on the stage. `DRIVEN_KEYS` add catches, tips_when and tips_to.
 - **Ready settings**: a Water Piece made Driven in the inspector takes its kind's (`pieces::driven_defaults`, applied
-  in `inspector/edits.rs::made_driven` in the same step, each only where the card holds nothing of its own): a
+  in `inspector/edits.rs::made_driven` in the same step, only when it wasn't Driven already, each only where the
+  card holds nothing of its own): a
   Bucket Pin and Catches liquid, a Float Free at Weight 0.5, a Wheel Pin, a Gate a Slide with Stops, Travel -200 to 0.
 
 ### Tests
@@ -2071,7 +2078,11 @@ when full, pours, and rights itself by its own weight.
   when 0.8, pours over a third, rights itself, tips again, its pin stays; it starts to tip at 0.82 and 0.83 held,
   pours 0.57).
 - `bpe-kit`: `a_bucket_that_catches_on_a_pin_tips`, the restart test covers catches, tips_when and tips_to.
-- `bpe-studio`: `a_piece_made_driven_takes_its_kinds_ready_settings`.
+- `bpe-studio`: `a_piece_made_driven_takes_its_kinds_ready_settings` (and a piece already Driven, made Driven again
+  with another, keeps its own).
+- From the review: the solver's `a_long_outline_keeps_every_side` and
+  `a_free_part_with_liquid_to_one_side_falls_without_turning`, `tests/driven.rs`
+  `a_cup_counts_its_liquid_round_a_stake_in_it`, `tests/thick.rs` `a_thick_liquid_goes_with_a_moving_wall`.
 - Look check `water-buckets` (`full_size_look.rs`, Coarse final, 4.5 s): a Bucket made Driven with its ready settings
   under a 50 px tap falling about 450 px; pictures as it goes over full, at its furthest tip and at the end (righted
   and filling again). At 3 px it rocks to about 30° within the first second (below), tips fully (61°) at 2.8 s, pours
@@ -2091,3 +2102,8 @@ when full, pours, and rights itself by its own weight.
   rest empty is only the weight it tips at, so a tap high above it (the look check's, falling 450 px) rocks a nearly
   empty bucket partway over before it settles and fills. A tap nearer the rim, or a slower one, lands softer; the
   push is a larger share the faster it lands and the slower it fills.
+- **Ready settings come back for a setting at its default**: a setting set to its default is stored as not set, so a
+  Bucket set to Free and made Keyframed, then Driven again, is a Pin again.
+- **Thick liquid at a moving face** is held to the face's own speed (`cs_thick_stage` adds the share at
+  `solid_speed`), but the thick stages' hold isn't passed to a Driven part (its drops' own pushes are), so honey
+  drags a wheel's paddles a little less than it should.

@@ -8,7 +8,9 @@ use std::sync::Arc;
 use bpe_water::drops::LEAST_WALL;
 use bpe_water::probe;
 use bpe_water::scenes;
-use bpe_water::{Drop, Feel, Layout, Numbers, STOPS, Solid, SolidField, Water, WaterGpu, fill};
+use bpe_water::{
+    Drop, Feel, Layout, Mover, MoverShape, Movers, Numbers, Pose, STOPS, Solid, SolidField, Water, WaterGpu, fill,
+};
 use glam::Vec2;
 
 fn card() -> Arc<WaterGpu> {
@@ -179,4 +181,46 @@ fn a_thick_liquid_clings_to_a_wall() {
     eprintln!("down the wall in a quarter second: water {water} px, honey {honey} px");
     assert!(water > 100.0, "water falls freely: {water}");
     assert!(honey < 0.65 * water, "honey {honey}, water {water}");
+}
+
+/// How far (px) a 60 x 120 px block of liquid of `thickness` against a wall 50 px thick falls, on
+/// average, against the wall, in a quarter of a second at 6 px, the wall a moving part (part 5)
+/// going up at `speed` px a second: (the block's fall, the wall's).
+fn slide_by_moving(gpu: &Arc<WaterGpu>, thickness: f32, speed: f32) -> (f32, f32) {
+    let cell = 6.0;
+    let layout = Layout::cover(Vec2::new(-200.0, -600.0), Vec2::new(200.0, 600.0), cell);
+    let field = SolidField::build_least(layout, &[], LEAST_WALL * cell);
+    let place = Vec2::new(-175.0, -200.0);
+    let wall = [Solid::rect(Vec2::new(-25.0, -300.0), Vec2::new(25.0, 300.0), true, 0.0)];
+    let shape = MoverShape::of(&wall, cell, LEAST_WALL * cell, layout.origin - place).expect("a shape");
+    let start = Pose::new(place, 0.0, 1.0);
+    let mover = Mover { shape: Arc::new(shape), wetting: 0.5, owner: 3, start, thinnest: LEAST_WALL * cell };
+    let movers = Movers { still: Arc::new(field.clone()), movers: vec![mover] };
+    let mut water = Water::new(gpu.clone(), &field, scenes::GRAVITY, Numbers::for_cell(cell), &[thick(thickness)]);
+    water.set_movers(movers.clone(), &[start]);
+    let lo = Vec2::new(-150.0 + 0.5 * cell, -300.0);
+    water.add(&fill(&layout, &movers.field_at(&[start]), lo, lo + Vec2::new(60.0, 120.0), STOPS, 0));
+    let mean = |water: &Water| {
+        let all = water.read();
+        let drops = probe::liquid(&all);
+        drops.iter().map(|d| layout.to_world(Vec2::from(d.x)).y).sum::<f32>() / drops.len() as f32
+    };
+    let was = mean(&water);
+    for _ in 0..15 {
+        let t = (water.frames() + 1) as f32 / 60.0;
+        water.move_to(&[Pose::new(place - Vec2::new(0.0, speed * t), 0.0, 1.0)]);
+        water.frame();
+    }
+    (mean(&water) - was, -speed * 0.25)
+}
+
+/// Honey by a moving part's face is held to the face's own speed (part 5), not to rest: by a wall
+/// going up it falls less than by a still one.
+#[test]
+fn a_thick_liquid_goes_with_a_moving_wall() {
+    let gpu = card();
+    let (still, _) = slide_by_moving(&gpu, 0.6, 0.0);
+    let (moving, wall) = slide_by_moving(&gpu, 0.6, 160.0);
+    eprintln!("honey down a still wall {still} px; by a wall going {wall} px, {moving} px");
+    assert!(moving < still - 0.25 * wall.abs(), "by a wall going up it falls {moving} px, by a still one {still}");
 }

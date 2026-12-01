@@ -637,4 +637,9 @@ Built as planned (decisions 29 to 31; `docs/notes/water.md` "Part 5c" has the de
   and the full-size look's bucket under a high tap tipped nearly empty.
 - **Measured** (8 px cells, a tap 30 px wide at 150 px/s): it starts to tip at 0.82 and 0.83 held, pours 0.57 of what
   it holds, rights itself and tips again. Still-filled at its rest it stands at 0.8 and tips at 0.85.
+- **From the review** (one review of 5b and 5c): a long outline is thinned by face way and square, not every n-th
+  point (that kept one side of each row: a big crate on 3 px cells had one point on a side); thick liquid is held to
+  a moving face's speed, not to rest; ready settings apply only when a piece first becomes Driven; a cup's water
+  counts where another face is nearer than the cup's walls; the caught mass isn't scaled again by Scale; a Free part
+  with liquid to one side falls without turning.
 

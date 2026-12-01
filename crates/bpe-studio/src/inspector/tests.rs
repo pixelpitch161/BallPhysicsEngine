@@ -1817,4 +1817,8 @@ fn a_piece_made_driven_takes_its_kinds_ready_settings() {
     assert_eq!(g.get("joint"), Some(&Value::Choice("slide".into())));
     assert_eq!(g.get("travel_from"), Some(&Value::Number(-200.0)));
     assert_eq!(g.get("travel_to"), Some(&Value::Number(40.0)), "its own Travel stays");
+    // (A piece already Driven, picked with another and made Driven again, keeps what it was set to.)
+    scene.card_mut(bucket, SlotId::Moves).unwrap().params.remove("catches");
+    assert!(edits::apply(&mut scene, &reg, &mut inspector, (gate, &[gate, bucket]), (0.0, None), driven()));
+    assert_eq!(scene.things[&bucket].slots[&SlotId::Moves].params.get("catches"), None, "Catches stays off");
 }

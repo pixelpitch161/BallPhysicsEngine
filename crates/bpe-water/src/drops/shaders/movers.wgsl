@@ -182,6 +182,23 @@ fn held_in_cup(who: u32, q: vec2<f32>, v: vec2<f32>) -> bool {
     return in_cup(who, q) && length(v - part_speed(who, q)) * fr.s.x < CAUGHT_SPEED;
 }
 
+// Which driven part's cup holds a drop at `q` moving at `v` (its number plus 1; 0 for none): the
+// part nearest it if that one's cup holds it, else the first that does, so water in a cup still
+// counts where a ledge, a spout or another part is nearer to it than the cup's own walls.
+fn cup_holding(q: vec2<f32>, v: vec2<f32>) -> u32 {
+    let near = driven_at(q);
+    if held_in_cup(near, q, v) {
+        return near;
+    }
+    for (var k = 1u; k <= fr.mv.y; k = k + 1u) {
+        let m = fr.movers[k - 1u];
+        if k != near && m.c.z >= 0.5 && m.c.w >= 0.5 && held_in_cup(k, q, v) {
+            return k;
+        }
+    }
+    return 0u;
+}
+
 // A drop at a driven part's face at the frame's end (how wet the part is to the water).
 fn push_touch(who: u32, lane: u32) {
     if who == 0u || who > fr.mv.y {
