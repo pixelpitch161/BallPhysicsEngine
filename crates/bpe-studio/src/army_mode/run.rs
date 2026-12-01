@@ -33,7 +33,8 @@ pub struct BattleJob {
 impl BattleJob {
     /// Starts working out the battle `setup` gives, from step 0.
     pub fn start(setup: Setup) -> BattleJob {
-        let shared = Arc::new(Shared { target: AtomicU32::new(0), stop: AtomicBool::new(false), latest: Mutex::new(None) });
+        let shared =
+            Arc::new(Shared { target: AtomicU32::new(0), stop: AtomicBool::new(false), latest: Mutex::new(None) });
         let theirs = shared.clone();
         let handle = std::thread::Builder::new()
             .name("battle".into())

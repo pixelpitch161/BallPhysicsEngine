@@ -1055,7 +1055,8 @@ mod tests {
         assert!(check_exportable(&bpe_kit::new_studio_scene(&kit.registry)).is_ok());
         let mut video = bpe_core::Video::new();
         assert!(check_video_exportable(&video).is_ok());
-        let kept = bpe_core::video::KeptScene { name: "Battle".into(), colour: bpe_core::TrackColour::TEAL, scene: army };
+        let kept =
+            bpe_core::video::KeptScene { name: "Battle".into(), colour: bpe_core::TrackColour::TEAL, scene: army };
         video.scenes.insert(bpe_core::video::KeptId(1), kept);
         assert_eq!(check_video_exportable(&video).unwrap_err().to_string(), NO_ARMY_EXPORT);
     }

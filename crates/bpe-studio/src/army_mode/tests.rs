@@ -105,7 +105,10 @@ fn a_click_drops_one_fighter() {
     let found = squads(s);
     assert_eq!(found.len(), 1);
     let card = army::squad_card(&s.scene, found[0]);
-    assert_eq!((card.side.to_engine(), card.kind.to_engine(), card.wide, card.deep), (Side::Blue, Kind::Spearmen, 1, 1));
+    assert_eq!(
+        (card.side.to_engine(), card.kind.to_engine(), card.wide, card.deep),
+        (Side::Blue, Kind::Spearmen, 1, 1)
+    );
     assert_eq!(s.scene.things[&found[0]].name, "Blue spearmen");
     assert!(
         field_place(s, found[0]).distance(Vec2::new(135.0, 240.0)) < 1.0,
@@ -236,7 +239,8 @@ fn the_strip_counts_each_side_and_back_to_setup_returns() {
     let kit = h.state().kit.clone();
     let s = h.state_mut();
     let before = s.scene.clone();
-    add_squad(&mut s.scene, &kit.registry, Side::Blue, Kind::Spearmen, 9, 3, to_world(Vec2::new(135.0, 400.0))).unwrap();
+    add_squad(&mut s.scene, &kit.registry, Side::Blue, Kind::Spearmen, 9, 3, to_world(Vec2::new(135.0, 400.0)))
+        .unwrap();
     add_squad(&mut s.scene, &kit.registry, Side::Red, Kind::Riders, 3, 3, to_world(Vec2::new(135.0, 80.0))).unwrap();
     s.after_edit(before);
     h.run_ok();

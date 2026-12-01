@@ -633,3 +633,26 @@ count, outcome, squads, Squad::{middle, alive, state, side}, SquadState::word, O
   activity. When every check is green, mark it ready and merge it. Message the coordinator; tell Aedan in plain
   words that Army scenes are ready to try and are installed when he asks in the project chat. Save to project
   memory (`army-basic-first`).
+
+---
+
+## As built
+
+Built as planned, with these differences (each found while building, none changes what Aedan sees except where
+said):
+
+- **The lead** (decisions 33 and 34): the playhead runs at most `LEAD` = 6 steps (a tenth of a second) past the
+  last battle the thread has shown, not 2, so an ordinary battle never stutters on a slow frame; the "Working out
+  the battle…" pill shows past the same lead.
+- **Squads are fitted on every edit** (Review focus 3): `things::army::fit_squads` moves every squad in so its whole
+  block is on the field, and `Studio::record_frame` runs it on each recorded edit of an Army scene (Wide or Deep
+  typed, a Position typed past the edge, a paste). So a squad is never kept at a place the battle doesn't show,
+  rather than only being fitted when the setup is made.
+- **The strip** (decision 28): the buttons wrap onto more rows only when the stage is narrow; what is happening sits
+  on one line of its own under them, cut short rather than wrapped, so a longer sentence never moves the field.
+- **No Grade card in an Army scene's settings** (decision 21): the inspector's Grade summary is left out there too,
+  not only Grade mode.
+- **The chooser's picture** (decision 19) reuses the stage's colours (`style::army`), not new ones in
+  `style/chooser.rs`.
+- **Tests that needed the real engine**: with the stub, `army_mode::tests::the_winner_is_named` failed (the stub
+  never ends a battle); every other test passed on the stub and ran again on part A's engine (Task 8).

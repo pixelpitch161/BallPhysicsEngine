@@ -49,10 +49,9 @@ mod tests {
     fn a_scene_becomes_the_engines_setup() {
         let reg = crate::registry();
         let mut scene = new_army_scene(&reg, "");
-        let blue = add_squad(&mut scene, &reg, Side::Blue, Kind::Spearmen, 9, 3, to_world(Vec2::new(135.0, 400.0)))
-            .unwrap();
-        let red =
-            add_squad(&mut scene, &reg, Side::Red, Kind::Riders, 3, 3, to_world(Vec2::new(100.0, 90.0))).unwrap();
+        let blue =
+            add_squad(&mut scene, &reg, Side::Blue, Kind::Spearmen, 9, 3, to_world(Vec2::new(135.0, 400.0))).unwrap();
+        let red = add_squad(&mut scene, &reg, Side::Red, Kind::Riders, 3, 3, to_world(Vec2::new(100.0, 90.0))).unwrap();
         let card = scene.card_mut(ThingId::ROOT, SlotId::Battle).unwrap();
         card.params.set("luck", Value::Int(7));
         card.params.set("can_run_away", Value::Bool(true));

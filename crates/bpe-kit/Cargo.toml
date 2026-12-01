@@ -45,3 +45,5 @@ test-scenes = []
 bpe-kit = { path = ".", features = ["test-scenes"] }
 # Water mode part 2a: the water core's test scenes (tests/water_core.rs).
 bpe-water = { workspace = true, features = ["test-scenes"] }
+# Army mode: the engine's example setups (tests/full_size_look.rs).
+bpe-army = { workspace = true, features = ["test-setups"] }

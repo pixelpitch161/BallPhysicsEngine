@@ -171,7 +171,8 @@ mod tests {
     fn a_squad_made_too_wide_for_where_it_stands_is_moved_in() {
         let reg = crate::registry();
         let mut scene = new_army_scene(&reg, "");
-        let id = add_squad(&mut scene, &reg, Side::Blue, Kind::Spearmen, 1, 1, to_world(Vec2::new(260.0, 240.0))).unwrap();
+        let id =
+            add_squad(&mut scene, &reg, Side::Blue, Kind::Spearmen, 1, 1, to_world(Vec2::new(260.0, 240.0))).unwrap();
         assert!(!fit_squads(&mut scene), "it fits as it is");
         scene.card_mut(id, SlotId::Squad).unwrap().params.set("wide", bpe_core::Value::Int(30));
         assert!(fit_squads(&mut scene));

@@ -184,7 +184,10 @@ pub fn paint(ui: &Ui, studio: &Studio, view: &FieldView, room: Rect) {
     }
     let picked = studio.selection.primary.and_then(|id| studio.army_run.bounds(id));
     if let Some(b) = picked {
-        let r = Rect::from_min_max(view.to_screen(Vec2::new(b.min.x, b.min.y)), view.to_screen(Vec2::new(b.max.x, b.max.y)));
+        let r = Rect::from_min_max(
+            view.to_screen(Vec2::new(b.min.x, b.min.y)),
+            view.to_screen(Vec2::new(b.max.x, b.max.y)),
+        );
         dashed_rect(&painter, r, Stroke::new(1.5, style::army::SELECTED));
     }
 }

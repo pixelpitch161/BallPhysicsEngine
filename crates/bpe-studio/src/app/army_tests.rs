@@ -40,7 +40,8 @@ pub(crate) fn army_with_squads() -> (Studio, ThingId, ThingId) {
     let kit = studio.kit.clone();
     let before = studio.scene.clone();
     let reg = &kit.registry;
-    let blue = add_squad(&mut studio.scene, reg, Side::Blue, Kind::Spearmen, 9, 3, glam::Vec2::new(0.0, 600.0)).unwrap();
+    let blue =
+        add_squad(&mut studio.scene, reg, Side::Blue, Kind::Spearmen, 9, 3, glam::Vec2::new(0.0, 600.0)).unwrap();
     let red = add_squad(&mut studio.scene, reg, Side::Red, Kind::Riders, 6, 3, glam::Vec2::new(0.0, -600.0)).unwrap();
     studio.after_edit(before);
     // (Each edit a test makes after this is an undo step of its own.)

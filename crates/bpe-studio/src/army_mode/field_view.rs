@@ -26,19 +26,19 @@ impl FieldView {
     }
 
     /// A field point on the screen.
-    pub fn to_screen(&self, at: Vec2) -> Pos2 {
+    pub fn to_screen(self, at: Vec2) -> Pos2 {
         let f = self.field;
         pos2(f.left() + at.x / FIELD.x * f.width(), f.top() + at.y / FIELD.y * f.height())
     }
 
     /// A screen point in field units (outside the field too).
-    pub fn to_field(&self, at: Pos2) -> Vec2 {
+    pub fn to_field(self, at: Pos2) -> Vec2 {
         let f = self.field;
         Vec2::new((at.x - f.left()) / f.width() * FIELD.x, (at.y - f.top()) / f.height() * FIELD.y)
     }
 
     /// How many screen points one field unit is.
-    pub fn unit(&self) -> f32 {
+    pub fn unit(self) -> f32 {
         self.field.width() / FIELD.x
     }
 }
