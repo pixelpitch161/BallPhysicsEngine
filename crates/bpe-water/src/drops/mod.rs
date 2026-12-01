@@ -18,6 +18,7 @@ pub mod capture;
 mod clock;
 pub mod deep;
 pub mod drains;
+pub mod forces;
 mod movers;
 pub mod numbers;
 mod passes;
@@ -34,6 +35,8 @@ use clock::Clock;
 pub use clock::{MOST_POURS, Report};
 use deep::{Deep, MOST_LEVELS, TICKS};
 pub use drains::{Drain, MOST_DRAINS};
+use forces::ForceGpu;
+pub use forces::{Force, MOST_FORCES, Push};
 use movers::{MoverGpu, Moving};
 use numbers::{FRAME, Feel, FeelGpu, HEAVIEST, HIT, MOST_LIQUIDS, Numbers, STIR, mix_root};
 use passes::{ENTRIES, P, Pipelines, STEP_ROOM};
@@ -98,6 +101,8 @@ struct FrameGpu {
     mbox: [u32; 4],
     dbox: [u32; 4],
     movers: [MoverGpu; MOST_MOVERS],
+    forces_n: [u32; 4],
+    forces: [ForceGpu; MOST_FORCES],
 }
 
 /// Where the deep water's pressure passes' numbers start among the step numbers' slots (after
@@ -156,6 +161,8 @@ pub struct Water {
     /// The drains, and the liquid drops they have taken that fed pours have not poured yet.
     drains: Vec<Drain>,
     tank: u64,
+    /// The forces (at most [`MOST_FORCES`], each [`Force::is_felt`]).
+    forces: Vec<Force>,
     count: u32,
     room: u32,
     /// The serial the next drop added is given.
@@ -268,6 +275,7 @@ impl Water {
             timed: Vec::new(),
             drains: Vec::new(),
             tank: 0,
+            forces: Vec::new(),
             count: 0,
             room,
             serial: 0,
@@ -587,6 +595,17 @@ impl Water {
         self.clock.lock().expect("the clock").drained
     }
 
+    /// The forces, from the next frame: the first [`MOST_FORCES`] that can be felt
+    /// ([`Force::is_felt`]), the rest left out.
+    pub fn set_forces(&mut self, forces: &[Force]) {
+        self.forces = forces.iter().filter(|f| f.is_felt()).take(MOST_FORCES).copied().collect();
+    }
+
+    /// The forces it feels each frame until they are set again.
+    pub fn forces(&self) -> &[Force] {
+        &self.forces
+    }
+
     /// Where the drops are on the card, for the drawing.
     pub fn drop_buffers(&self) -> DropBuffers<'_> {
         DropBuffers { xv: &self.by.xv, nf: &self.by.nf, id: &self.by.id[self.now], count: self.count }
@@ -677,6 +696,10 @@ impl Water {
         let (drains, dedges, dmeta) = drains::on_card(&self.drains, &self.layout, dt, self.frames);
         let movers::Numbered { mv, mbox, dbox, movers } =
             self.moving.as_ref().map_or_else(movers::Numbered::default, |m| m.numbers(&self.layout));
+        let mut forces = [ForceGpu::default(); MOST_FORCES];
+        for (k, f) in self.forces.iter().take(MOST_FORCES).enumerate() {
+            forces[k] = f.gpu(&self.layout);
+        }
         FrameGpu {
             grid: [self.layout.cols, self.layout.rows, self.pours.len() as u32, u32::from(self.edges_shut)],
             cells: [self.cells.0, self.cells.1, self.cells.0 * self.cells.1, self.bins().div_ceil(BLOCK)],
@@ -717,6 +740,8 @@ impl Water {
             mbox,
             dbox,
             movers,
+            forces_n: [self.forces.len().min(MOST_FORCES) as u32, 0, 0, 0],
+            forces,
         }
     }
 
@@ -768,7 +793,9 @@ impl Water {
         }
         // (The strongest of the liquids' Gravity, and never less than the course's.)
         let pull = self.feels.iter().map(|f| f.gravity.abs()).filter(|g| g.is_finite()).fold(1.0f32, f32::max);
-        let fastest = fastest + self.gravity.length() * pull * 2.0 * FRAME;
+        // (And the forces' pushes, as for gravity.)
+        let pushed: f32 = self.forces.iter().map(Force::headroom).sum();
+        let fastest = fastest + (self.gravity.length() * pull + pushed) * 2.0 * FRAME;
         // (No point of a moving part goes further in a step than the water's fastest drop may.)
         let fastest = fastest.max(self.moving.as_ref().map_or(0.0, Moving::fastest));
         self.numbers.steps_for(fastest, &self.feels, self.layout.cell).min(MOST_STEPS)
@@ -1264,6 +1291,7 @@ impl Water {
         new.timed = self.timed.clone();
         new.drains = self.drains.clone();
         new.tank = self.tank;
+        new.forces = self.forces.clone();
         new.deep_last = self.deep_last;
         new.deep_dt = self.deep_dt;
         new.prime_next = self.prime_next;

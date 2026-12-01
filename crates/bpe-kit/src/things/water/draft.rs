@@ -1,6 +1,7 @@
 //! A Water scene as the water engine's inputs (Water mode part 2b): the carved course and its
 //! Rock's Wetting, the Pieces and Walls laid over it (part 3, [`course`]), the Liquids' Feel, the
-//! Pours, Trapped air, gravity and Bubbles rise read once a frame from their keyframes, and a
+//! Pours, the Forces (part 4b, [`forces`]), Trapped air, gravity and Bubbles rise read once a frame
+//! from their keyframes, and a
 //! fingerprint of
 //! everything the physics reads ([`WaterSetup::print`]), so the editor's draft starts over for a
 //! physics edit and never for a look, a lamp or the camera.
@@ -14,8 +15,8 @@ use std::sync::Arc;
 
 use bpe_core::{Params, Resolved, Scene, Settings, SlotId, Strokes, Target, ThingId, Track};
 use bpe_water::{
-    Drain, Drop, Feel, Layout, LumpKind, Lumps, MOST_DRAINS, MixWhen, Numbers, Pour, STOPS, SolidField, Throw, Timed,
-    WATER, Water, WaterGpu,
+    Drain, Drop, Feel, Force, Layout, LumpKind, Lumps, MOST_DRAINS, MixWhen, Numbers, Pour, STOPS, SolidField, Throw,
+    Timed, WATER, Water, WaterGpu,
 };
 use glam::Vec2;
 
@@ -26,11 +27,13 @@ use crate::modules::water::{
 };
 
 pub mod course;
+pub mod forces;
 pub mod inputs;
 pub mod movers;
 pub mod slow;
 
 pub use course::{CATCHES_ONLY_BOWLS, Form, JointGuide, SolidSetup, TIP_LEAN};
+pub use forces::{ForceSetup, force_card_at};
 pub use inputs::{InputPart, WaterInputs};
 pub use movers::{MOVING_CUTS, TOO_BIG_TO_MOVE, TOO_FAST, TOO_MANY_MOVERS};
 pub use slow::Speeds;
@@ -169,6 +172,8 @@ pub struct FrameInputs {
     pub timed: Vec<Timed>,
     /// Every drain, in the setup's order.
     pub drains: Vec<Drain>,
+    /// Every force felt this frame, in the setup's order.
+    pub forces: Vec<Force>,
 }
 
 /// A Water scene as the water engine's inputs, at draft detail.
@@ -188,7 +193,10 @@ pub struct WaterSetup {
     /// Which of `solids` move (their places in the list, at most [`bpe_water::MOST_MOVERS`]): laid
     /// over the still field after everything that stays where it is (part 5).
     pub movers: Vec<usize>,
-    /// What the stage says about a pour that can't pour, or a piece or wall that is not as it will be.
+    /// The enabled Forces and spinning Drains the water feels, in the scene's order.
+    pub forces: Vec<ForceSetup>,
+    /// What the stage says about a pour that can't pour, a piece or wall that is not as it will be, or
+    /// a force that isn't felt.
     pub notes: Vec<(ThingId, &'static str)>,
     /// Changes exactly when what the physics reads changes.
     pub print: u64,
@@ -295,6 +303,7 @@ impl WaterSetup {
                 notes.push((s.id, THIN));
             }
         }
+        let forces = ForceSetup::all_of(scene, resolved, &liquid_ids, &mut notes);
         let mut h = DefaultHasher::new();
         let detail_key = match detail {
             Detail::Draft => "draft_detail",
@@ -327,6 +336,9 @@ impl WaterSetup {
                 s.moves.hash_into(Some(s.moves_keys()), &mut h);
             }
         }
+        for f in &forces {
+            f.hash_into(&mut h);
+        }
         let print = h.finish();
         let mut setup = WaterSetup {
             size,
@@ -337,6 +349,7 @@ impl WaterSetup {
             drains,
             solids,
             movers,
+            forces,
             notes,
             print,
             detail,
@@ -403,7 +416,7 @@ impl WaterSetup {
         Numbers { air: u32::from(w.trapped_air), ..Numbers::for_cell(self.cell) }
     }
 
-    /// What the stage says about pour, piece or wall `id`, if anything.
+    /// What the stage says about pour, piece, wall or force `id`, if anything.
     pub fn note_for(&self, id: ThingId) -> Option<&'static str> {
         self.notes.iter().find(|(i, _)| *i == id).map(|(_, n)| *n)
     }
@@ -461,7 +474,8 @@ impl WaterSetup {
             })
             .collect();
         let drains = self.drains.iter().map(|d| drain_of(d, d.card.card(time))).collect();
-        FrameInputs { gravity: w.gravity, air_lift: w.bubble_rise, feels, pours, timed: Vec::new(), drains }
+        let forces = self.forces.iter().filter_map(|f| f.force_at(time)).collect();
+        FrameInputs { gravity: w.gravity, air_lift: w.bubble_rise, feels, pours, timed: Vec::new(), drains, forces }
     }
 
     /// Pour `p`'s lumps as they are at `time` seconds, if it is a Rain, Drip or Burst with a Liquid
@@ -526,8 +540,8 @@ impl WaterSetup {
     }
 
     /// Sets `water`'s inputs for its next frame on `field` (this setup's): gravity, Bubbles rise,
-    /// the liquids' feel, the drains, and the taps and the rain, drips and bursts, none of those
-    /// while the body holds `most` liquid drops or more (by the liquid: trapped air comes and goes,
+    /// the liquids' feel, the drains, the forces, and the taps and the rain, drips and bursts, none of
+    /// those while the body holds `most` liquid drops or more (by the liquid: trapped air comes and goes,
     /// and would stop and start the pours). The draft, the final and a draft's export all play a
     /// frame this way.
     pub fn set_inputs(&self, water: &mut Water, field: &SolidField, most: u32) {
@@ -541,6 +555,7 @@ impl WaterSetup {
         if !inputs.feels.is_empty() {
             water.set_feels(&inputs.feels);
         }
+        water.set_forces(&inputs.forces);
         let full = water.liquid() >= most;
         water.set_pours(if full { &[] } else { &inputs.pours });
         water.set_timed(if full { &[] } else { &inputs.timed });
@@ -560,6 +575,7 @@ impl WaterSetup {
         let numbers = Numbers { air_lift: inputs.air_lift, ..self.numbers() };
         let mut water = Water::from_state(gpu, field, inputs.gravity, numbers, &feels, state)?;
         self.give_movers_from(&mut water, state);
+        water.set_forces(&inputs.forces);
         Ok(water)
     }
 
@@ -647,6 +663,7 @@ impl WaterSetup {
         water.set_pours(&inputs.pours);
         water.set_timed(&inputs.timed);
         water.set_drains(&inputs.drains);
+        water.set_forces(&inputs.forces);
         water
     }
 }
