@@ -55,6 +55,7 @@ impl Painting {
             erase: brush.erase,
             density: 1.0,
             square: false,
+            closed: false,
         });
         out
     }

@@ -132,11 +132,26 @@ pub struct Stroke {
     /// A square brush tip instead of a round one (Water mode's carving). Saved and hashed only when on.
     #[serde(default, skip_serializing_if = "is_false")]
     pub square: bool,
+    /// Water mode's carving: the points are closed outlines (each ring ends with its own first point
+    /// again; a last ring left open closes by itself) and the stroke is what is inside them by the
+    /// nonzero winding rule (a ring running the other way round inside another is a hole), grown by
+    /// `size`, instead of a brush dragged along them. Saved and hashed only when on.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub closed: bool,
 }
 
 impl Default for Stroke {
     fn default() -> Self {
-        Self { points: Vec::new(), size: 0.0, softness: 0.0, strength: 0.0, erase: false, density: 1.0, square: false }
+        Self {
+            points: Vec::new(),
+            size: 0.0,
+            softness: 0.0,
+            strength: 0.0,
+            erase: false,
+            density: 1.0,
+            square: false,
+            closed: false,
+        }
     }
 }
 
@@ -187,6 +202,10 @@ impl std::hash::Hash for Strokes {
             // The same for the square tip: off, a stroke hashes as it always did.
             if s.square {
                 true.hash(h);
+            }
+            // And for a closed outline (kept apart from the square tip's mark).
+            if s.closed {
+                2u8.hash(h);
             }
         }
     }
@@ -345,6 +364,26 @@ mod tests {
         assert!(text.contains("square"), "{text}");
         assert_eq!(ron::from_str::<Value>(&text).unwrap(), Value::Strokes(square.clone()));
         assert_ne!(square.hash64(), round.hash64());
+    }
+
+    #[test]
+    fn a_closed_outline_is_saved_and_hashed_only_when_on() {
+        let one = Stroke {
+            points: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 0.0]],
+            size: 2.0,
+            strength: 1.0,
+            ..Default::default()
+        };
+        let open = Strokes { list: vec![one.clone()] };
+        let text = ron::to_string(&Value::Strokes(open.clone())).unwrap();
+        assert!(!text.contains("closed"), "{text}");
+        let closed = Strokes { list: vec![Stroke { closed: true, ..one.clone() }] };
+        let text = ron::to_string(&Value::Strokes(closed.clone())).unwrap();
+        assert!(text.contains("closed"), "{text}");
+        assert_eq!(ron::from_str::<Value>(&text).unwrap(), Value::Strokes(closed.clone()));
+        assert_ne!(closed.hash64(), open.hash64());
+        let square = Strokes { list: vec![Stroke { square: true, ..one }] };
+        assert_ne!(closed.hash64(), square.hash64(), "a closed outline is not a square tip");
     }
 
     #[test]

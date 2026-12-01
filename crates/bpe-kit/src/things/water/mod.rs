@@ -220,7 +220,26 @@ pub fn new_water_scene(reg: &Registry, name: &str) -> Scene {
 /// A new Water scene started with `look` (decision 39): [`new_water_scene`], a Liquid named for
 /// the look (so the first Pour pours it), and the look's row with its lamps.
 pub fn start_water_scene(reg: &Registry, look: ReadyLook, name: &str) -> Scene {
+    start_water_scene_in(reg, look, crate::modules::water::StartingRoom::AllRock, name)
+}
+
+/// [`start_water_scene`] with `room` carved into the Course first (water fixes R2), so the look finds
+/// the room when it is applied. The room is plain carving on the Carving card; nothing else of it is
+/// kept.
+pub fn start_water_scene_in(
+    reg: &Registry,
+    look: ReadyLook,
+    room: crate::modules::water::StartingRoom,
+    name: &str,
+) -> Scene {
     let mut scene = new_water_scene(reg, name);
+    let strokes = room.strokes(crate::modules::water::SCREEN);
+    if !strokes.list.is_empty()
+        && let Some(card) =
+            course_of(&scene).and_then(|id| scene.things.get_mut(&id)).and_then(|t| t.slots.get_mut(&SlotId::Form))
+    {
+        card.params.set("carved", Value::Strokes(strokes));
+    }
     let liquid = crate::add_thing(&mut scene, reg, LIQUID, ThingId::ROOT).expect("the kit has the Liquid");
     scene.things.get_mut(&liquid).expect("just added").name = look.liquid_name().into();
     apply_look(&mut scene, reg, look, Keep::default());
@@ -252,6 +271,25 @@ mod tests {
         assert_eq!(new_water_scene(&reg, " ").name, "Water course");
         assert_eq!(course_of(&scene).map(|id| scene.things[&id].name.as_str()), Some("Course"));
         assert!(carving_of(&scene).list.is_empty(), "a new course is all rock");
+    }
+
+    #[test]
+    fn a_starting_room_is_carved_before_the_look() {
+        use crate::modules::water::StartingRoom;
+        let reg = crate::registry();
+        let scene = start_water_scene_in(&reg, ReadyLook::Neon, StartingRoom::TallJar, "Jar");
+        assert_eq!(carving_of(&scene), StartingRoom::TallJar.strokes(crate::modules::water::SCREEN));
+        assert_eq!(scene.name, "Jar");
+        let resolved = bpe_core::resolve(&scene, &reg);
+        assert!(resolved.problems.is_empty(), "{:?}", resolved.problems);
+        let text = bpe_core::save(&scene);
+        assert_eq!(bpe_core::load(&text, &reg).unwrap(), scene, "it saves and loads");
+        // All rock is the scene as it always was: nothing carved, the same things.
+        let plain = start_water_scene_in(&reg, ReadyLook::Neon, StartingRoom::AllRock, "Jar");
+        let kinds = |s: &Scene| s.order.iter().map(|id| s.things[id].kind.clone()).collect::<Vec<_>>();
+        assert_eq!(kinds(&plain), kinds(&start_water_scene(&reg, ReadyLook::Neon, "Jar")));
+        assert_eq!(kinds(&plain), kinds(&scene));
+        assert!(carving_of(&plain).list.is_empty());
     }
 
     #[test]

@@ -5,12 +5,15 @@
 //! No setting here pulses (a Water scene has no sound to follow) and none varies across balls.
 
 pub mod carve;
+pub mod carve_region;
+pub mod carve_shapes;
 pub mod liquid;
 pub mod liquids;
 pub mod look;
 pub mod looks;
 pub mod pieces;
 pub mod places;
+pub mod rooms;
 pub mod scene;
 pub mod solids;
 
@@ -23,6 +26,7 @@ pub use look::{
 pub use looks::{Keep, ReadyLook, apply_look};
 pub use pieces::{PALETTE, default_size, placed};
 pub use places::{CourseEdge, DrainCard, DrainKind, ForceCard, ForceKind, PourCard, PourKind};
+pub use rooms::StartingRoom;
 pub use scene::{DraftDetail, FinalDetail, SCREEN, WaterWorld};
 pub use solids::{Joint, LineEnds, MaterialCard, MaterialKind, MovesCard, MovesKind, PieceKind, PieceShape, WallLine};
 
