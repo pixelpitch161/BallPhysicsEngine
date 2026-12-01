@@ -221,6 +221,13 @@ impl Studio {
     /// Video mode's part of the frame's tick: the take, the playhead, the picture.
     pub(crate) fn video_tick(&mut self, now: Instant) {
         let (revision, dragging) = (self.video.revision, self.video.drag.is_some());
+        // (Water clips' finals are found in the editor's finals folder: Water mode part 10.)
+        let session = &mut self.video;
+        let finals = &self.water_final.finals;
+        session.finals.refresh(&session.video, revision, &self.kit, finals, now);
+        if session.still.finals.as_deref() != Some(finals.dir()) {
+            session.still.finals = Some(finals.dir().to_path_buf());
+        }
         let rested = self.video.playing.rested(revision, dragging, now);
         // While stopped the take is made only when playing starts; playing, once the video rests.
         if rested

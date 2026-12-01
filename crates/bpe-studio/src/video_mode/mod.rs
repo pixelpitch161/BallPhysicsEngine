@@ -7,7 +7,8 @@
 //! - `files.rs`: new, open and save of the video; `scenes.rs`: the kept scenes on the left;
 //! - `inspect.rs`: the Video, Clip, Transition and Scene inspectors on the right;
 //! - `lanes.rs`: the arrangement at the bottom (ruler, Scenes lane, Song lane, drags);
-//! - `still.rs`: the still frame at the playhead in the middle, drawn on a thread of its own.
+//! - `still.rs`: the still frame at the playhead in the middle, drawn on a thread of its own;
+//! - `finals.rs`: which Water clips play their scenes' finals (Water mode part 10).
 
 use crate::app::Studio;
 use bpe_core::video::{ClipId, KeptId, Video};
@@ -17,6 +18,7 @@ use std::path::PathBuf;
 pub mod arrange;
 pub mod edit;
 pub mod files;
+pub mod finals;
 pub mod hits;
 pub mod inspect;
 pub mod lanes;
@@ -147,6 +149,8 @@ pub struct VideoSession {
     pub resume_after_scrub: bool,
     /// The Scene sound lane's hits (part 3).
     pub hits: hits::Hits,
+    /// Which Water clips play their scenes' finals (Water mode part 10).
+    pub finals: finals::VideoFinals,
     /// Whether the video differs from the saved one, as worked out at a revision.
     unsaved_at: std::cell::Cell<Option<(u64, bool)>>,
 }
@@ -175,6 +179,7 @@ impl VideoSession {
             playing: play::Playing::default(),
             resume_after_scrub: false,
             hits: hits::Hits::default(),
+            finals: finals::VideoFinals::default(),
             unsaved_at: std::cell::Cell::new(None),
         }
     }

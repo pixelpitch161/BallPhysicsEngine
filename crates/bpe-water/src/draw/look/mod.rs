@@ -777,6 +777,12 @@ impl LookDraw {
         self.renderer.as_ref().filter(|_| self.pictures.is_some()).map(|r| r.output_texture())
     }
 
+    /// The renderer that finished the last picture (its output is [`LookDraw::output`]): a video's
+    /// Water clip is read back or composed from it as a Balls clip is from its own (part 10).
+    pub fn renderer(&self) -> Option<&Renderer> {
+        self.renderer.as_ref().filter(|_| self.pictures.is_some())
+    }
+
     /// The last picture's own view (rgba8 holding sRGB), for a readback.
     pub fn output_view(&self) -> Option<&wgpu::TextureView> {
         self.renderer.as_ref().filter(|_| self.pictures.is_some()).map(|r| r.output_view())

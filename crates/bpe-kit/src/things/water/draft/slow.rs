@@ -173,6 +173,20 @@ impl Speeds {
         self.slow_water_time(slow)
     }
 
+    /// The latest water time (seconds) the video frames `first..first + frames` show at `fps` frames
+    /// a second (Water mode part 10: what of the final a video's clip needs). Un-mix goes back and
+    /// forth, so it is the most of them, not the last; with no frames, the first's.
+    pub fn reach(&self, fps: u32, first: u32, frames: u32) -> f64 {
+        let fps = f64::from(fps.max(1));
+        let at = |k: u32| self.water_time(f64::from(k) / fps);
+        let last = first + frames.max(1) - 1;
+        if self.unmix.is_none() {
+            // (Forwards only: the last frame shows the latest.)
+            return at(last);
+        }
+        (first..=last).map(at).fold(0.0, f64::max)
+    }
+
     /// The water time (seconds) at video time `t`, slow motion's alone.
     fn slow_water_time(&self, t: f64) -> f64 {
         let t = t.max(0.0);

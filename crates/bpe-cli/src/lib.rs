@@ -18,7 +18,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub mod arranged;
 pub mod water;
-pub use arranged::{arranged_frames, export_arranged};
+pub mod water_clip;
+pub use arranged::{arranged_frames, export_arranged, export_arranged_making};
 
 #[derive(Clone, Debug)]
 pub struct ExportOptions {
@@ -244,22 +245,10 @@ pub fn resolve_encoder(choice: Encoder, ffmpeg: &Path) -> Encoder {
     }
 }
 
-/// What a video holding a Water scene says (Video mode takes Water scenes in a later part).
-pub const NO_WATER_VIDEO_EXPORT: &str = "Water scenes can't go in a video yet.";
-/// What a Scenes-window clip of a Water scene says.
-pub const NO_WATER_CLIP: &str = "Water scenes have no preview clip.";
-
-/// Whether `scene` is a Water scene (its pictures come from its final: [`water`]).
+/// Whether `scene` is a Water scene (its pictures come from its final or its draft: [`water`],
+/// [`water_clip`]).
 pub fn is_water(scene: &Scene) -> bool {
     scene.sim == bpe_core::SimKind::Water
-}
-
-/// Whether a video's scene can be drawn in it: not a Water scene yet (Video mode part 10).
-pub fn check_exportable(scene: &Scene) -> anyhow::Result<()> {
-    if is_water(scene) {
-        anyhow::bail!(NO_WATER_VIDEO_EXPORT);
-    }
-    Ok(())
 }
 
 /// The root settings that size and time the video.
@@ -873,7 +862,7 @@ pub fn preview_clip(
     mut each: impl FnMut(u32, Vec<u8>, (u32, u32)),
 ) -> anyhow::Result<u32> {
     if is_water(scene) {
-        bail!(NO_WATER_CLIP);
+        return water_preview_clip(device, queue, scene, kit, seconds, fps, scale, stop, &mut each);
     }
     // Huge swarms step on the card the picture is drawn with.
     let _card = bpe_gfx::swarm::use_for_now(Some(bpe_gfx::swarm::SwarmGpu::for_device(device, queue)));
@@ -901,6 +890,62 @@ pub fn preview_clip(
         each(index, renderer.read_output(device, queue)?, size);
     }
     Ok(total)
+}
+
+/// [`preview_clip`] of a Water scene (part 10): its first seconds from its final when the final
+/// covers them, else from its draft.
+#[allow(clippy::too_many_arguments)]
+fn water_preview_clip(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    scene: &Scene,
+    kit: &Kit,
+    seconds: f64,
+    fps: u32,
+    scale: f32,
+    stop: &AtomicBool,
+    each: &mut dyn FnMut(u32, Vec<u8>, (u32, u32)),
+) -> anyhow::Result<u32> {
+    use water_clip::{ClipFrom, WaterClip, WaterStore, covers, kept_final};
+    let (_, video) = video_of(scene, kit)?;
+    let size = output_size(video.width, video.height, scale);
+    let fps = fps.max(1);
+    let total = (seconds.max(0.0) * fps as f64).ceil() as u32;
+    let mut store = WaterStore::new(bpe_kit::things::water::finals::Finals::at(
+        bpe_kit::things::water::finals::Finals::default_dir(),
+    ));
+    let fin = kept_final(scene, kit, store.finals())?;
+    let from = if covers(&fin.status, &fin.speeds, fps, 0, total) { ClipFrom::Final } else { ClipFrom::Draft };
+    let mut clip = WaterClip::new(device, queue, scene, kit, size, fps, from, &mut store)?;
+    for index in 0..total {
+        if stop.load(Ordering::Relaxed) {
+            bail!("stopped");
+        }
+        clip.draw(device, queue, index, Some(stop))?;
+        each(index, clip.read(), size);
+    }
+    Ok(total)
+}
+
+/// A scene's poster at video time `time`, at `scale` of its size, unbaked (the Scenes window's
+/// tiles): a Balls scene's frame as [`final_frame`] draws it, a Water scene's moment from its final
+/// when made, else from its draft (part 10). Its RGBA pixels, size and how long it took.
+#[allow(clippy::too_many_arguments)]
+pub fn poster(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    scene: &Scene,
+    kit: &Kit,
+    time: f64,
+    scale: f32,
+    stop: &AtomicBool,
+) -> anyhow::Result<(Vec<u8>, (u32, u32), f32)> {
+    if is_water(scene) {
+        let finals = bpe_kit::things::water::finals::Finals::at(bpe_kit::things::water::finals::Finals::default_dir());
+        let mut store = water_clip::WaterStore::new(finals);
+        return water_clip::still(device, queue, scene, kit, time, scale, &mut store, stop);
+    }
+    final_frame(device, queue, scene, kit, time, scale, Some(false), stop)
 }
 
 /// Looks for ffmpeg on PATH, next to this program, and where common Windows installers put
@@ -980,20 +1025,6 @@ pub(crate) fn collect_stderr(child: &mut Child) -> std::thread::JoinHandle<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_video_with_a_water_scene_is_still_refused() {
-        let kit = bpe_kit::kit();
-        assert!(check_exportable(&bpe_kit::new_studio_scene(&kit.registry)).is_ok());
-        let water = bpe_kit::things::water::new_water_scene(&kit.registry, "");
-        assert!(video_of(&water, &kit).is_ok(), "a Water scene exports on its own");
-        // A video that kept one (a hand-edited file: the editor doesn't keep them) is refused.
-        let mut video = bpe_core::Video::new();
-        let kept = bpe_core::video::KeptScene { scene: water, ..Default::default() };
-        video.scenes.insert(bpe_core::video::KeptId(1), kept);
-        assert_eq!(crate::arranged::check_scenes(&video).unwrap_err().to_string(), NO_WATER_VIDEO_EXPORT);
-        assert!(crate::arranged::check_scenes(&bpe_core::Video::new()).is_ok());
-    }
 
     #[test]
     fn encoder_keys_read_back() {

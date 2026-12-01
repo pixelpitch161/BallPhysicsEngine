@@ -8,6 +8,7 @@
 //! scenes, cards or the editor: a later part turns a Water scene into a [`SolidField`], pours,
 //! [`Feel`]s and a [`draw::PlainLook`].
 
+pub mod copies;
 pub mod draw;
 pub mod drop;
 pub mod drops;

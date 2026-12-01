@@ -114,10 +114,6 @@ pub struct Offer {
     pub video: Option<bpe_core::video::Video>,
 }
 
-/// Why a Water scene can't be exported yet.
-/// Why a Water scene can't go in a video yet.
-pub(crate) const NO_WATER_VIDEO: &str = "Water scenes can't go in a video yet.";
-
 /// What a picture, song or font dropped on a Water scene is told.
 pub(crate) const NO_WATER_DROPS: &str = "Water scenes don't use pictures, songs or fonts yet.";
 
@@ -844,7 +840,10 @@ impl eframe::App for Studio {
         let base_dir = self.base_dir();
         let settings = self.settings();
         if video_mode {
-            let subject = crate::export_window::Subject::Video { video: &self.video.video, name: self.video.name() };
+            let water = self.video.finals.rows(&self.video.video);
+            let finals = self.water_final.finals.dir().to_path_buf();
+            let video = &self.video.video;
+            let subject = crate::export_window::Subject::Video { video, name: self.video.name(), water, finals };
             let base_dir = self.video_dir().or(base_dir);
             self.panels.export.show_subject(&ctx, &subject, base_dir.as_deref(), &self.kit);
         } else {

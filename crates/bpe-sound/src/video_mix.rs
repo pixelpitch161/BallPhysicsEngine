@@ -609,6 +609,25 @@ mod tests {
         assert!(video_has_sound(&v3, &kit2));
     }
 
+    /// A Water scene has no sound (Water mode part 10): its clip is silent beside a sounding one,
+    /// whatever its things hold.
+    #[test]
+    fn a_water_clip_is_silent() {
+        let kit = crate::kit();
+        let mut water = bpe_kit::things::water::new_water_scene(&kit.registry, "");
+        water.things.get_mut(&ThingId::ROOT).unwrap().params.set("duration", Value::Number(2.0));
+        // (Even with a song kept in it.)
+        water.audio.insert("tone".into(), SceneAudio::new(crate::audio::sine_wav(440.0, 3.0, 48_000, 2)));
+        assert!(!has_sound(&water));
+        let alone = video(vec![water.clone()], &[(0, 0.0, 1.0, 0.0)]);
+        assert!(!video_has_sound(&alone, &kit));
+        let v = video(vec![tone_scene(&kit, 440.0, 2.0), water], &[(0, 0.0, 1.0, 0.0), (1, 1.0, 1.0, 0.0)]);
+        assert!(video_has_sound(&v, &kit));
+        let mix = video_samples(&v, &kit);
+        assert!(rms(window(&mix, 0.1, 0.9)) > 0.1, "the Balls clip sounds");
+        assert!(rms(window(&mix, 1.05, 1.95)) < 1e-6, "the water clip is silent");
+    }
+
     /// `v` with an On top clip of kept scene `scene` (start, length, offset, fade in, fade out).
     fn with_top(mut v: Video, scene: u32, at: (f64, f64, f64), fades: (f64, f64), pan: f32) -> Video {
         use bpe_core::video::{OnTopClip, Placement};

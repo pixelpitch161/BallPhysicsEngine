@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use bpe_gfx::yuv::PixelLayout;
+use bpe_water::copies::Copies;
+
 use anyhow::Context;
 use bpe_core::{Registry, Resolved, Scene, Settings, ThingId};
 use bpe_gfx::{Readback, wgpu};
@@ -21,7 +24,7 @@ use bpe_water::draw::wet::HeldWet;
 use bpe_water::draw::{LookDraw, LookGpu, StoredDrops, View, WetField};
 use bpe_water::follow::{FollowFrame, FollowGrid, Summary};
 use bpe_water::take::{Chunk, FrameCodec, TakeFrame, chunk};
-use bpe_water::{Movers, Pose, SolidField, WaterGpu};
+use bpe_water::{Movers, Pose, SolidField, Water, WaterGpu};
 use glam::Vec2;
 
 use crate::{CANCELLED, ExportOptions, FRAMES_IN_FLIGHT, Picture, output_size};
@@ -33,7 +36,7 @@ pub const FRAME_NOT_MADE: &str =
     "This moment of the final isn't made yet: press Make final, or see the draft on the stage.";
 
 /// Where a Water scene's pictures come from.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WaterSource {
     /// The final (made first when `make`, else refused when it doesn't cover the video).
     #[default]
@@ -236,8 +239,8 @@ impl TakeReader {
 
 /// The look drawing of a course, at the export's size, with its moving parts (part 5) and where
 /// they were last drawn.
-struct Drawing {
-    look: LookDraw,
+pub(crate) struct Drawing {
+    pub(crate) look: LookDraw,
     stored: StoredDrops,
     wet: HeldWet,
     movers: Option<Movers>,
@@ -245,8 +248,7 @@ struct Drawing {
 }
 
 impl Drawing {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue, setup: &WaterSetup) -> Drawing {
-        let gpu = LookGpu::new(device, queue);
+    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, gpu: Arc<LookGpu>, setup: &WaterSetup) -> Drawing {
         let movers = setup.movers();
         let mut look = LookDraw::new(gpu, &setup.field(), setup.numbers().wall_off);
         let posed = movers.as_ref().map(|m| {
@@ -268,26 +270,114 @@ impl Drawing {
 }
 
 /// A moment's picture: the take's moment (or a draft body's frame) as the camera shows it then.
-enum Source {
-    Final {
-        reader: TakeReader,
-        shots: Shots,
-        parts: Vec<ThingId>,
-    },
-    Draft {
-        setup: Arc<WaterSetup>,
-        water: Box<bpe_water::Water>,
-        field: SolidField,
-        wet: WetField,
-        /// What the camera follows, as the body plays (part 9c), and the shots.
-        follow: Summary,
-        shots: Shots,
-        parts: Vec<ThingId>,
-    },
+pub(crate) enum Source {
+    Final { reader: TakeReader, shots: Shots, parts: Vec<ThingId> },
+    Draft { run: Box<DraftRun>, shots: Shots, parts: Vec<ThingId> },
+}
+
+impl Source {
+    /// The draft's run (the editor keeps it between pictures, part 10).
+    pub(crate) fn into_run(self) -> Option<Box<DraftRun>> {
+        match self {
+            Source::Draft { run, .. } => Some(run),
+            Source::Final { .. } => None,
+        }
+    }
+}
+
+/// Frames between two of a draft run's restart copies (2 s, as the editor's own draft keeps them).
+pub const COPY_EVERY: u32 = 120;
+
+/// A Water scene's draft as an export or a video's clip plays it: the body, its course, its wet
+/// marks and what the camera follows (part 9c), played forwards from the start; keeping restart
+/// copies (Video mode's still frame and player, part 10), it also goes back from the newest copy at
+/// or before the frame asked for, which repeats exactly.
+pub(crate) struct DraftRun {
+    pub(crate) setup: Arc<WaterSetup>,
+    gpu: Arc<WaterGpu>,
+    pub(crate) water: Box<Water>,
+    field: SolidField,
+    pub(crate) wet: WetField,
+    pub(crate) follow: Summary,
+    /// The restart copies, and the most room they may take on the card (`None`: none kept).
+    copies: Option<(Copies<Water>, u64)>,
+}
+
+impl DraftRun {
+    /// `setup`'s draft from the start, on `gpu`; with `copies`, keeping restart copies in at most
+    /// that much room. A course too big for the card at its draft's detail is refused.
+    pub(crate) fn new(gpu: Arc<WaterGpu>, setup: Arc<WaterSetup>, copies: Option<u64>) -> anyhow::Result<DraftRun> {
+        let field = setup.field();
+        if bpe_water::too_big(&gpu.device().limits(), &field.layout).is_some() {
+            anyhow::bail!(DRAFT_TOO_BIG);
+        }
+        let water = Box::new(setup.start(gpu.clone(), &field, DRAFT_MOST));
+        let wet = WetField::new(gpu.device(), gpu.queue(), field.layout);
+        wet.mark(&water.drop_buffers(), water.frames());
+        let follow = Summary::new(water.follow_grid());
+        let copies = copies.map(|most| {
+            let mut list = Copies::default();
+            list.keep(0, water.card_bytes(), water.copy());
+            (list, most)
+        });
+        Ok(DraftRun { setup, gpu, water, field, wet, follow, copies })
+    }
+
+    /// The physics' print (which draft this is).
+    pub(crate) fn print(&self) -> u64 {
+        self.setup.print
+    }
+
+    /// Plays to water frame `k`: on from where the body is, or, when it is past `k`, again from the
+    /// newest copy at or before `k` (else from the start). Gives up with "stopped" between frames
+    /// once `stop` is set.
+    pub(crate) fn to_frame(&mut self, k: u32, stop: Option<&AtomicBool>) -> anyhow::Result<()> {
+        self.toward(k, stop, None).map(|_| ())
+    }
+
+    /// [`DraftRun::to_frame`] until `until`: false when the time ran out first (it is somewhere
+    /// on the way, and a later call carries on).
+    pub(crate) fn toward(
+        &mut self,
+        k: u32,
+        stop: Option<&AtomicBool>,
+        until: Option<std::time::Instant>,
+    ) -> anyhow::Result<bool> {
+        if self.water.frames() > k {
+            let copy = self.copies.as_ref().and_then(|(c, _)| c.newest_at_or_before(k)).map(Water::copy);
+            *self.water = match copy {
+                Some(copy) => copy,
+                None => self.setup.start(self.gpu.clone(), &self.field, DRAFT_MOST),
+            };
+        }
+        while self.water.frames() < k {
+            if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+                anyhow::bail!("stopped");
+            }
+            if until.is_some_and(|u| std::time::Instant::now() >= u) {
+                return Ok(false);
+            }
+            self.setup.set_inputs(&mut self.water, &self.field, DRAFT_MOST);
+            self.water.frame();
+            let now = self.water.frames();
+            self.wet.mark(&self.water.drop_buffers(), now);
+            for m in self.water.follow_maps() {
+                self.follow.push(&m);
+            }
+            if let Some((copies, most)) = &mut self.copies
+                && now.is_multiple_of(COPY_EVERY)
+                && !copies.has(now)
+            {
+                copies.keep(now, self.water.card_bytes(), self.water.copy());
+                copies.prune(*most);
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// The final's status for `video`'s scene in `finals`, made first when `make`.
-fn final_status(
+pub(crate) fn final_status(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     scene: &Scene,
@@ -361,60 +451,111 @@ fn export_water(
     making: &mut dyn FnMut(f32) -> bool,
     progress: &mut dyn FnMut(u32, u32) -> bool,
 ) -> anyhow::Result<()> {
-    let mut video = WaterVideo::of(scene, kit)?;
-    if options.water == WaterSource::Draft {
-        // (The draft plays forwards only: an exported draft leaves Un-mix out.)
-        video.speeds = video.speeds.without_unmix();
-    }
-    let (width, height) = output_size(video.settings.width, video.settings.height, options.scale);
-    let fps = video.settings.fps.max(1);
-    let total = options.max_frames.map_or(video.frames(), |m| m.min(video.frames())).max(1);
-    let finals = finals_for(options);
-    let mut source = match options.water {
-        WaterSource::Draft => {
-            let setup = Arc::new(WaterSetup::of(scene, &video.resolved));
-            let field = setup.field();
-            if bpe_water::too_big(&device.limits(), &field.layout).is_some() {
-                anyhow::bail!(DRAFT_TOO_BIG);
-            }
-            let gpu = WaterGpu::new(device, queue);
-            let water = Box::new(setup.start(gpu, &field, DRAFT_MOST));
-            let wet = WetField::new(device, queue, field.layout);
-            wet.mark(&water.drop_buffers(), water.frames());
-            let follow = Summary::new(water.follow_grid());
-            let parts = setup.mover_things();
-            Source::Draft { setup, water, field, wet, follow, shots: Shots::new(), parts }
-        }
-        WaterSource::Final | WaterSource::MakeFinal => {
-            let make = options.water == WaterSource::MakeFinal;
-            let status = final_status(device, queue, scene, &video, &finals, make, making)?;
-            // (The latest water time any frame shows: the last frame's, or Un-mix's To when the video
-            // stops inside its stretch.)
-            let last =
-                (0..total).map(|i| video.speeds.water_time(f64::from(i) / f64::from(fps))).fold(0.0f64, f64::max);
-            if !status.good_at((last * 60.0).floor() as u32) {
-                anyhow::bail!(FINAL_MISSING);
-            }
-            if let Some(take) = &status.take {
-                finals.touch(take.print);
-            }
-            let reader = TakeReader::open(&finals, &status).context(FINAL_MISSING)?;
-            Source::Final { reader, shots: Shots::new(), parts: video.final_of(scene).setup.mover_things() }
-        }
-    };
-    let fin = video.final_of(scene);
-    let mut drawing = match &source {
-        Source::Final { .. } => Drawing::new(device, queue, &fin.setup),
-        Source::Draft { setup, .. } => Drawing::new(device, queue, setup),
-    };
-    let picture = Picture { width, height, fps, total, encoder };
+    let mut frames = WaterFrames::prepare(device, queue, scene, kit, options, making)?;
+    let (width, height) = frames.size();
+    let picture = Picture { width, height, fps: frames.fps, total: frames.total, encoder };
     let output = output_path(options);
     let made = crate::encode_frames(options, &picture, &output, true, |layout, send| {
+        frames.run(device, queue, scene, kit, layout, send, progress)
+    });
+    if made.is_err() {
+        let _ = std::fs::remove_file(&output);
+    }
+    made
+}
+
+/// A Water scene's video frames, as its export draws them: in order from the first, from its final
+/// (made first when the options ask) or its draft (`options.water`).
+pub struct WaterFrames {
+    video: WaterVideo,
+    source: Source,
+    drawing: Drawing,
+    size: (u32, u32),
+    fps: u32,
+    total: u32,
+}
+
+impl WaterFrames {
+    /// Everything the frames need: the final found (or made first, `making` told how far: 0 to 1,
+    /// `false` stops it), or the draft started; refused when the final doesn't cover the video.
+    pub fn prepare(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        kit: &Kit,
+        options: &ExportOptions,
+        making: &mut dyn FnMut(f32) -> bool,
+    ) -> anyhow::Result<WaterFrames> {
+        let mut video = WaterVideo::of(scene, kit)?;
+        if options.water == WaterSource::Draft {
+            // (The draft plays forwards only: an exported draft leaves Un-mix out.)
+            video.speeds = video.speeds.without_unmix();
+        }
+        let size = output_size(video.settings.width, video.settings.height, options.scale);
+        let fps = video.settings.fps.max(1);
+        let total = options.max_frames.map_or(video.frames(), |m| m.min(video.frames())).max(1);
+        let finals = finals_for(options);
+        let source = match options.water {
+            WaterSource::Draft => {
+                let setup = Arc::new(WaterSetup::of(scene, &video.resolved));
+                let parts = setup.mover_things();
+                let run = DraftRun::new(WaterGpu::new(device, queue), setup, None)?;
+                Source::Draft { run: Box::new(run), shots: Shots::new(), parts }
+            }
+            WaterSource::Final | WaterSource::MakeFinal => {
+                let make = options.water == WaterSource::MakeFinal;
+                let status = final_status(device, queue, scene, &video, &finals, make, making)?;
+                // (The latest water time any frame shows: the last frame's, or Un-mix's To when the video
+                // stops inside its stretch.)
+                let last = video.speeds.reach(fps, 0, total);
+                if !status.good_at((last * 60.0).floor() as u32) {
+                    anyhow::bail!(FINAL_MISSING);
+                }
+                if let Some(take) = &status.take {
+                    finals.touch(take.print);
+                }
+                let reader = TakeReader::open(&finals, &status).context(FINAL_MISSING)?;
+                Source::Final { reader, shots: Shots::new(), parts: video.final_of(scene).setup.mover_things() }
+            }
+        };
+        let look = LookGpu::new(device, queue);
+        let drawing = match &source {
+            Source::Final { .. } => Drawing::new(device, queue, look, &video.final_of(scene).setup),
+            Source::Draft { run, .. } => Drawing::new(device, queue, look, &run.setup),
+        };
+        Ok(WaterFrames { video, source, drawing, size, fps, total })
+    }
+
+    /// The frames' size.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// How many frames there are.
+    pub fn total(&self) -> u32 {
+        self.total
+    }
+
+    /// Draws every frame in order, read back in `layout`, handing each to `send` (`false` stops),
+    /// and tells `progress` the frames drawn (`false` stops too: then this gives back `false`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn run(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        kit: &Kit,
+        layout: PixelLayout,
+        send: &mut dyn FnMut(Vec<u8>) -> bool,
+        progress: &mut dyn FnMut(u32, u32) -> bool,
+    ) -> anyhow::Result<bool> {
+        let (width, height) = self.size;
         let mut readback = Readback::with_layout(device, width, height, FRAMES_IN_FLIGHT, layout);
-        for index in 0..total {
-            let tau = video.speeds.water_time(f64::from(index) / f64::from(fps));
-            draw_moment(device, queue, scene, kit, &video.resolved, &mut source, &mut drawing, tau, (width, height))?;
-            let (Some(texture), Some(view)) = (drawing.look.output(), drawing.look.output_view()) else {
+        for index in 0..self.total {
+            let tau = self.video.speeds.water_time(f64::from(index) / f64::from(self.fps));
+            let (source, drawing) = (&mut self.source, &mut self.drawing);
+            draw_moment(device, queue, scene, kit, &self.video.resolved, source, drawing, tau, self.size, None)?;
+            let (Some(texture), Some(view)) = (self.drawing.look.output(), self.drawing.look.output_view()) else {
                 anyhow::bail!("the water was not drawn");
             };
             if let Some(pixels) = readback.push_texture(device, queue, texture, view)?
@@ -422,7 +563,7 @@ fn export_water(
             {
                 return Ok(true);
             }
-            if !progress(index + 1, total) {
+            if !progress(index + 1, self.total) {
                 return Ok(false);
             }
         }
@@ -432,11 +573,7 @@ fn export_water(
             }
         }
         Ok(true)
-    });
-    if made.is_err() {
-        let _ = std::fs::remove_file(&output);
     }
-    made
 }
 
 fn output_path(options: &ExportOptions) -> PathBuf {
@@ -447,9 +584,10 @@ fn output_path(options: &ExportOptions) -> PathBuf {
     output
 }
 
-/// Draws water time `tau` from `source` into `drawing` at `size`.
+/// Draws water time `tau` from `source` into `drawing` at `size`. A draft gives up with "stopped"
+/// between frames once `stop` is set.
 #[allow(clippy::too_many_arguments)]
-fn draw_moment(
+pub(crate) fn draw_moment(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     scene: &Scene,
@@ -459,6 +597,7 @@ fn draw_moment(
     drawing: &mut Drawing,
     tau: f64,
     (width, height): (u32, u32),
+    stop: Option<&AtomicBool>,
 ) -> anyhow::Result<()> {
     let look = look_of(scene, resolved, tau);
     let reg = &kit.registry;
@@ -474,26 +613,20 @@ fn draw_moment(
             drawing.wet.give(device, queue, reader.layout(), wet.as_ref(), &mut drawing.look);
             drawing.look.draw_at(&drawing.stored.buffers(), &view, &look, ahead as f32);
         }
-        Source::Draft { setup, water, field, wet, follow, shots, parts } => {
+        Source::Draft { run, shots, parts } => {
             let k = (tau.max(0.0) * 60.0).round() as u32;
-            while water.frames() < k {
-                setup.set_inputs(water, field, DRAFT_MOST);
-                water.frame();
-                wet.mark(&water.drop_buffers(), water.frames());
-                for m in water.follow_maps() {
-                    follow.push(&m);
-                }
-            }
+            run.to_frame(k, stop)?;
             // (The shot reads the map of the frame before the moment: wait for the last ones.)
-            for m in water.finish_reports() {
-                follow.push(&m);
+            for m in run.water.finish_reports() {
+                run.follow.push(&m);
             }
-            let data = FollowData { frames: follow.frames(), parts, id: 0 };
+            let data = FollowData { frames: run.follow.frames(), parts, id: 0 };
             let view = shot_view_following(scene, reg, tau, (width, height), shots, Some(data));
+            let water = &run.water;
             let ahead = tau - f64::from(water.frames()) / 60.0;
             let poses = water.poses().iter().zip(water.move_speeds()).map(|(p, v)| p.moved_on(*v, ahead as f32));
             drawing.pose(poses.collect());
-            drawing.look.set_wet(Some(wet), water.frames());
+            drawing.look.set_wet(Some(&run.wet), water.frames());
             drawing.look.draw_at(&water.drop_buffers(), &view, &look, ahead as f32);
         }
     }
@@ -520,8 +653,9 @@ pub fn final_frame(
     let reader = TakeReader::open(&finals, &status).context(FRAME_NOT_MADE)?;
     let parts = fin.setup.mover_things();
     let mut source = Source::Final { reader, shots: Shots::new(), parts };
-    let mut drawing = Drawing::new(device, queue, &fin.setup);
-    draw_moment(device, queue, scene, kit, &video.resolved, &mut source, &mut drawing, time, (width, height))?;
+    let mut drawing = Drawing::new(device, queue, LookGpu::new(device, queue), &fin.setup);
+    let resolved = &video.resolved;
+    draw_moment(device, queue, scene, kit, resolved, &mut source, &mut drawing, time, (width, height), None)?;
     let pixels = drawing.look.read();
     Ok((pixels, (width, height), started.elapsed().as_secs_f32()))
 }

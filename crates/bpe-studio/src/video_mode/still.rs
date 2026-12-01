@@ -8,9 +8,12 @@
 
 use crate::app::Studio;
 use crate::style;
+use bpe_cli::water_clip::WaterStore;
 use bpe_core::video::Video;
 use bpe_kit::Kit;
+use bpe_kit::things::water::finals::Finals;
 use eframe::egui::{self, RichText, Ui};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError, TrySendError, channel, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -42,6 +45,8 @@ struct Job {
     work: Work,
     asked: u64,
     stop: Arc<AtomicBool>,
+    /// The finals folder its Water clips' finals are found in.
+    finals: PathBuf,
 }
 
 /// What [`Still::play`] gives the editor: the frames as they are drawn, and the playhead's frame
@@ -81,6 +86,9 @@ pub struct Still {
     /// The frame on show and the ask it answered.
     shown: Option<(egui::TextureHandle, u64)>,
     problem: Option<String>,
+    /// The editor's finals folder, where Water clips' finals are found (Water mode part 10;
+    /// `None`: the usual one).
+    pub finals: Option<PathBuf>,
 }
 
 impl Still {
@@ -93,6 +101,16 @@ impl Still {
     #[cfg(test)]
     pub fn has_frame(&self) -> bool {
         self.shown.is_some()
+    }
+
+    /// Why the last frame couldn't be drawn (tests).
+    #[cfg(test)]
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    fn finals_dir(&self) -> PathBuf {
+        self.finals.clone().unwrap_or_else(|| crate::app::finals_folder().dir().to_path_buf())
     }
 
     fn worker(&mut self, kit: &Arc<Kit>, ctx: &egui::Context) -> &Worker {
@@ -114,6 +132,7 @@ impl Still {
             work: Work::Still { frame },
             asked: self.asks,
             stop: self.stop.clone(),
+            finals: self.finals_dir(),
         };
         if self.worker(kit, ctx).jobs.send(job).is_err() {
             self.worker = None;
@@ -133,7 +152,8 @@ impl Still {
         let (sender, frames) = sync_channel(PLAYED_AHEAD);
         let clock = Arc::new(AtomicU32::new(from));
         let work = Work::Play { from, frames: sender, clock: clock.clone() };
-        let job = Job { video: Box::new(video.clone()), work, asked: self.asks, stop: self.stop.clone() };
+        let finals = self.finals_dir();
+        let job = Job { video: Box::new(video.clone()), work, asked: self.asks, stop: self.stop.clone(), finals };
         if self.worker(kit, ctx).jobs.send(job).is_err() {
             self.worker = None;
             self.problem = Some("playing the video stopped unexpectedly".into());
@@ -216,6 +236,8 @@ fn start(kit: Arc<Kit>, ctx: egui::Context) -> Worker {
     let _ = std::thread::Builder::new().name("video still".into()).spawn(move || {
         let gpu_error: Arc<Mutex<Option<String>>> = Arc::default();
         let mut device: Option<(bpe_gfx::wgpu::Device, bpe_gfx::wgpu::Queue)> = None;
+        // Water clips' programs and draft runs, kept between pictures (part 10).
+        let mut water = WaterStore::keeping(crate::app::finals_folder());
         while let Ok(mut job) = received.recv() {
             // Only the newest ask is drawn.
             while let Ok(newer) = received.try_recv() {
@@ -223,6 +245,9 @@ fn start(kit: Arc<Kit>, ctx: egui::Context) -> Worker {
             }
             if job.stop.load(Ordering::Relaxed) {
                 continue;
+            }
+            if water.finals().dir() != job.finals {
+                water = WaterStore::keeping(Finals::at(&job.finals));
             }
             if device.is_none() {
                 match bpe_gfx::headless_device() {
@@ -244,7 +269,7 @@ fn start(kit: Arc<Kit>, ctx: egui::Context) -> Worker {
             let frame = match job.work {
                 Work::Still { frame } => frame,
                 Work::Play { from, frames, clock } => {
-                    let played = play(d, q, &job.video, &kit, from, &frames, &clock, &job.stop, &ctx);
+                    let played = play(d, q, &job.video, &kit, from, &frames, &clock, &job.stop, &ctx, &mut water);
                     let played = match gpu_error.lock().unwrap_or_else(|e| e.into_inner()).take() {
                         Some(error) => Err(format!("the graphics card reported a problem: {error}")),
                         None => played,
@@ -258,8 +283,9 @@ fn start(kit: Arc<Kit>, ctx: egui::Context) -> Worker {
                     continue;
                 }
             };
-            let drawn = bpe_cli::arranged::still_frame(d, q, &job.video, &kit, frame, STILL_SCALE, &job.stop)
-                .map_err(|e| format!("{e:#}"));
+            let drawn =
+                bpe_cli::arranged::still_frame(d, q, &job.video, &kit, frame, STILL_SCALE, &job.stop, &mut water)
+                    .map_err(|e| format!("{e:#}"));
             let drawn = match gpu_error.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 Some(error) => Err(format!("the graphics card reported a problem: {error}")),
                 None => drawn,
@@ -288,13 +314,14 @@ fn play(
     clock: &AtomicU32,
     stop: &AtomicBool,
     ctx: &egui::Context,
+    water: &mut WaterStore,
 ) -> Result<(), String> {
     // Huge swarms step on this card; liquids use their Export detail, as the still frame, the
     // export and the take of the sound do, so picture and sound agree with what is exported.
     let _card = bpe_gfx::swarm::use_for_now(Some(bpe_gfx::swarm::SwarmGpu::for_device(device, queue)));
     let _export = bpe_kit::things::liquid::exporting_for_now();
     let scenes = bpe_cli::arranged::clip_scenes(video, kit);
-    let mut player = bpe_cli::arranged::Player::new(device, video, &scenes, kit, STILL_SCALE);
+    let mut player = bpe_cli::arranged::Player::new(device, video, &scenes, kit, STILL_SCALE, water);
     let size = player.size();
     let stopped = || stop.load(Ordering::Relaxed);
     for f in from..player.frame_count() {

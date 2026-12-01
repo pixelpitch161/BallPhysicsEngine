@@ -1,6 +1,7 @@
 //! A Water scene's final in the editor (Water mode part 8): the Draft | Final switch, Make final
 //! and the Final lane, the status line's words, the Export window's buttons, slow motion on the
-//! playhead and the Finals menu.
+//! playhead and the Finals menu. And (part 10) a Water scene's clips in a video: their draft until
+//! the final is made, the inspector, the Export window, Edit scene and the still frame.
 
 use super::*;
 use crate::export_window::Subject;
@@ -311,4 +312,122 @@ fn the_finals_menu_clears_this_scenes_final() {
     assert!(!take.exists());
     assert_eq!(h.state().status, "Cleared this scene's final.");
     assert!(h.state().water_final.found.as_ref().unwrap().status.take.is_none());
+}
+
+/// The Export window for the video Video mode holds, as the editor shows it.
+fn video_export(ui: &mut egui::Ui, s: &mut Studio) {
+    let ctx = ui.ctx().clone();
+    s.panels.export.open = true;
+    let water = s.video.finals.rows(&s.video.video);
+    let finals = s.water_final.finals.dir().to_path_buf();
+    let kit = s.kit.clone();
+    let subject = Subject::Video { video: &s.video.video, name: "Pour".into(), water, finals };
+    s.panels.export.show_subject(&ctx, &subject, None, &kit);
+}
+
+/// A Water scene's clip in a video plays its draft, marked so, until the final is made: its
+/// inspector has no sound rows and says which it plays, and the Export window offers making the
+/// finals or exporting with drafts, then plain Export.
+#[test]
+fn a_water_clip_plays_its_draft_until_the_final_is_made() {
+    use crate::video_mode::VideoPick;
+    let mut studio = small("video");
+    studio.new_video();
+    let clip = studio.video.video.clips[0].id;
+    let kept = studio.video.video.clips[0].scene;
+    studio.video_tick(Instant::now());
+    assert_eq!(studio.video.finals.covered(clip), Some(false), "the draft until the final is made");
+    let rows = studio.video.finals.rows(&studio.video.video);
+    assert_eq!((rows.len(), rows[0].kept, rows[0].clips, rows[0].covered), (1, kept, 1, false));
+    let found = studio.video.finals.scene(kept).expect("the kept scene's final");
+    assert!(!found.status.complete());
+    studio.video.pick = VideoPick::Clip(clip);
+    let mut h = harness(studio, egui::vec2(500.0, 900.0), crate::video_mode::inspect::show);
+    h.run();
+    assert!(has(&h, "A Water scene has no sound."));
+    for row in ["Level", "Pan", "Follow video tempo", "Scene song"] {
+        assert!(!has(&h, row), "no {row} row for a Water clip");
+    }
+    assert!(h.query_all_by_label_contains("It plays the scene's draft").next().is_some());
+    let studio = h.into_state();
+
+    let mut h = harness(studio, egui::vec2(800.0, 900.0), video_export);
+    h.run();
+    assert!(has(&h, "FINALS") && has(&h, "Not made for its clips yet"));
+    assert!(has(&h, "Make finals and export") && has(&h, "Export with drafts") && !has(&h, "Export"));
+    assert!(has(&h, "Water scenes have no sound: their clips are silent in the mix."));
+    // While the export makes the final first, the window says which.
+    let sender = h.state_mut().panels.export.pretend_making("Pour scene", 0.5);
+    h.run();
+    assert!(has(&h, "The video exports once its finals are made."));
+    assert!(h.query_all_by_label_contains("Making the final of Pour scene: 50 %").next().is_some());
+    drop(sender);
+    h.run();
+    let mut studio = h.into_state();
+    studio.panels.export.open = false;
+
+    // Made: the clip plays the final, and the video exports from it.
+    make(&mut studio);
+    studio.video_tick(Instant::now() + std::time::Duration::from_secs(2));
+    assert_eq!(studio.video.finals.covered(clip), Some(true));
+    assert!(studio.video.finals.scene(kept).unwrap().status.complete());
+    let mut h = harness(studio, egui::vec2(800.0, 900.0), video_export);
+    h.run();
+    assert!(has(&h, "Export") && has(&h, "Made") && !has(&h, "Make finals and export"));
+    let mut studio = h.into_state();
+    studio.video.pick = VideoPick::Clip(clip);
+    let mut h = harness(studio, egui::vec2(500.0, 900.0), crate::video_mode::inspect::show);
+    h.run();
+    assert!(has(&h, "It plays the scene's final."));
+}
+
+/// A Water clip finds no hits (its water isn't run for them), and Edit scene opens its Water scene
+/// in Build mode and Back to video brings the Balls scene back.
+#[test]
+fn a_water_clip_has_no_hits_and_its_scene_opens_in_build_mode() {
+    let water = small("edit").scene.clone();
+    let mut studio = Studio::headless();
+    let kept = crate::video_mode::scenes::keep(&mut studio, water.clone()).unwrap();
+    let kit = studio.kit.clone();
+    studio.video.change(false, |v| _ = crate::video_mode::arrange::add_clip(v, &kit.registry, kept, 0.0));
+    let clip = studio.video.video.clips[0].id;
+    let session = &mut studio.video;
+    session.hits.enabled = true;
+    session.hits.ask(&session.video, session.revision, &kit);
+    session.hits.wait(&session.video);
+    assert_eq!(session.hits.clips.get(&clip), Some(&Vec::new()), "no hits");
+
+    studio.mode = crate::grade_mode::EditorMode::Video;
+    assert!(studio.edit_clip_scene(clip));
+    assert!(studio.water(), "the clip's Water scene is open in Build mode");
+    assert_eq!(studio.mode, crate::grade_mode::EditorMode::Build);
+    studio.back_to_video();
+    assert!(!studio.water(), "the Balls scene is back");
+    assert_eq!(studio.mode, crate::grade_mode::EditorMode::Video);
+    assert_eq!(studio.video.video.scenes[&kept].scene.sim, bpe_core::SimKind::Water);
+}
+
+/// Video mode's still frame of a video holding a Water scene comes back (from its draft).
+#[test]
+fn the_still_frame_of_a_water_clip_comes_back() {
+    let mut studio = small("still");
+    studio.new_video();
+    studio.video.still.enabled = true;
+    studio.video.still.finals = Some(studio.water_final.finals.dir().to_path_buf());
+    let ctx = egui::Context::default();
+    let started = Instant::now();
+    let kit = studio.kit.clone();
+    let session = &mut studio.video;
+    session.seek(0.1);
+    while !session.still.has_frame() && started.elapsed() < std::time::Duration::from_secs(90) {
+        let mut out = ctx.run_ui(Default::default(), |_| {
+            let frame = session.frame();
+            session.still.ask(&session.video, session.revision, frame, &kit, &ctx);
+            session.still.take(&ctx);
+        });
+        out.textures_delta.clear();
+        assert!(session.still.problem().is_none(), "{:?}", session.still.problem());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(session.still.has_frame(), "the still frame came back");
 }

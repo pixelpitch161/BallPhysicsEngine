@@ -192,6 +192,18 @@ fn opening_a_built_in_scene_makes_an_unsaved_free_new_project() {
     assert!(!studio.history.can_undo(), "opening is not an undo step");
 }
 
+/// From a Water scene, a built-in scene opens as a Balls scene (Water mode part 10).
+#[test]
+fn opening_a_built_in_scene_from_a_water_scene() {
+    let mut h = opened(Studio::headless_water());
+    click(&mut h, "Scene Ball in a circle");
+    click(&mut h, "Open scene");
+    let studio = h.state();
+    assert!(!studio.water(), "a Balls scene");
+    assert_eq!(studio.scene.name, "Ball in a circle");
+    assert!(!studio.playback.world().bodies.is_empty(), "its balls play");
+}
+
 #[test]
 fn opening_with_unsaved_work_asks_first() {
     let mut studio = Studio::headless();

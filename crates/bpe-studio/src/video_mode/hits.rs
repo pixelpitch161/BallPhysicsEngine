@@ -133,7 +133,10 @@ fn start(kit: Arc<Kit>) -> Worker {
                 let scene = bpe_kit::video::clip_scene(&video, clip, &kit.registry);
                 let to = clip.offset + clip.length;
                 let at = runs.iter().position(|r| r.to >= to && r.scene == scene);
+                // A Water scene's water makes no hits (Water mode part 10): it isn't run.
+                let water = scene.sim == bpe_core::SimKind::Water;
                 let hits = match at {
+                    _ if water => Vec::new(),
                     Some(i) => runs[i].hits.clone(),
                     None => match run(&scene, &kit, to, &stale) {
                         Some(hits) => {

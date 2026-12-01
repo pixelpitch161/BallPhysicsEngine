@@ -1493,3 +1493,27 @@ fn a_moved_motor_key_changes_the_water_from_the_key_before() {
     assert_eq!(base.earliest_change(&inputs(&heavier)), Some(0.0));
     assert_eq!(base.earliest_change(&inputs(&scene)), None);
 }
+
+/// What of the final a video's clip needs (part 10): the latest water time its frames show, the
+/// last frame's when the water only goes forwards, Un-mix's To when its stretch is inside the clip.
+#[test]
+fn a_clips_reach_is_the_latest_water_time_it_shows() {
+    let reg = crate::registry();
+    let mut scene = water_scene(&reg);
+    let speeds = |scene: &Scene| Speeds::of(scene, &bpe_core::resolve(scene, &reg), 10.0);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let real = speeds(&scene);
+    assert!(near(real.reach(30, 0, 30), 29.0 / 30.0), "{}", real.reach(30, 0, 30));
+    assert!(near(real.reach(30, 60, 1), 2.0));
+    set(&mut scene, ThingId::ROOT, SlotId::Water, "speed", Value::Number(0.5));
+    assert!(near(speeds(&scene).reach(30, 0, 61), 1.0), "half speed: two video seconds show one water second");
+    set(&mut scene, ThingId::ROOT, SlotId::Water, "speed", Value::Number(1.0));
+    for (key, v) in [("unmix_from", 2.0), ("unmix_to", 5.0)] {
+        set(&mut scene, ThingId::ROOT, SlotId::Water, key, Value::Number(v));
+    }
+    set(&mut scene, ThingId::ROOT, SlotId::Water, "unmix", Value::Bool(true));
+    let on = speeds(&scene);
+    // (Video 4 s to 9 s: up to To at 5 s, back to 2 s at 8 s, forwards to 3 s.)
+    assert!(near(on.reach(10, 40, 51), 5.0), "{}", on.reach(10, 40, 51));
+    assert!(near(on.reach(10, 60, 21), 4.0), "going back from 4 s: {}", on.reach(10, 60, 21));
+}
