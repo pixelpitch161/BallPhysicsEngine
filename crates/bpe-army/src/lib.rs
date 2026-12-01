@@ -12,9 +12,15 @@
 //! whole stage, in fighter order. So a battle never depends on the order fighters are visited in, and all chance
 //! comes from a hash of (Luck, step, fighter, what it is for), never a shared stream.
 
+mod battle;
 mod kinds;
+mod setup;
+#[cfg(feature = "test-setups")]
+pub mod setups;
 
+pub use battle::{Arrow, Battle, Fallen, Fighter, Outcome, Squad, SquadState};
 pub use kinds::{Kind, KindValues, Side};
+pub use setup::{Setup, SquadSetup};
 
 /// The field's size in field units: 270 wide, 480 tall (a 9:16 screen, a quarter of the video's pixels).
 pub const FIELD: (f32, f32) = (270.0, 480.0);
