@@ -22,7 +22,8 @@ fn dist(a: (f32, f32), z: (f32, f32)) -> f32 {
 pub(crate) fn think(b: &Battle, n: usize) -> Thought {
     let q = &b.squads[n];
     let mut out = Thought { squad: q.clone(), fresh_charges: false };
-    if q.alive == 0 {
+    if q.alive == 0 || q.state == SquadState::Run {
+        // Runners never come back; their fighters run on their own.
         return out;
     }
     let k = q.kind.values();
@@ -37,12 +38,24 @@ pub(crate) fn think(b: &Battle, n: usize) -> Thought {
         }
     }
     let q = &mut out.squad;
+    if b.setup().can_run_away && q.started > 1 && (q.alive as f32) < q.started as f32 * 0.34 {
+        // Down to about a third: run straight away from the nearest enemy, for good.
+        q.state = SquadState::Run;
+        q.run_angle = match best {
+            Some((i, _)) => {
+                let o = b.squads[i].middle;
+                (q.middle.1 - o.1).det_atan2(q.middle.0 - o.0)
+            }
+            None => q.facing + std::f32::consts::PI,
+        };
+        return out;
+    }
     q.target = best.map(|(i, _)| i as u32);
     let Some((best, bd)) = best else {
         q.state = SquadState::Hold;
         return out;
     };
-    let goal = b.squads[best].middle;
+    let mut goal = b.squads[best].middle;
     let mut speed = k.speed;
     if q.contact > 0 {
         q.state = SquadState::Fight;
@@ -84,6 +97,64 @@ pub(crate) fn think(b: &Battle, n: usize) -> Thought {
             speed = 0.0;
         } else {
             q.state = SquadState::Advance;
+        }
+    } else if q.kind == Kind::Riders {
+        // Pick a target: archers first, then squads already fighting; ready spearmen last.
+        let mut pick: Option<(usize, f32)> = None;
+        for (i, o) in foes() {
+            let mut score = dist(o.middle, q.middle);
+            if o.kind == Kind::Archers {
+                score -= 120.0;
+            }
+            if o.state == SquadState::Fight {
+                score -= 70.0;
+            } else if o.kind == Kind::Spearmen {
+                score += 160.0;
+            }
+            if pick.is_none_or(|(_, best)| score < best) {
+                pick = Some((i, score));
+            }
+        }
+        let t = pick.map_or(best, |(i, _)| i);
+        let tq = &b.squads[t];
+        q.target = Some(t as u32);
+        let bd = dist(tq.middle, q.middle);
+        goal = tq.middle;
+        if q.cornered && bd > 95.0 {
+            q.cornered = false;
+        }
+        if q.state == SquadState::Charge && q.charging == Some(t as u32) {
+            // A charge is kept until the target changes.
+        } else if tq.kind == Kind::Spearmen && tq.state != SquadState::Fight {
+            // Nothing better than the front of ready spearmen: wait, and give ground if they come on.
+            q.state = SquadState::Wait;
+            if bd < 55.0 && !q.cornered {
+                back_away(q, tq.middle, k.speed * 0.5);
+                return out;
+            }
+            speed = 0.0;
+        } else if tq.kind == Kind::Archers {
+            q.state = SquadState::Charge;
+            q.charging = Some(t as u32);
+        } else {
+            let (fy, fx) = tq.facing.det_sin_cos();
+            let (rx, ry) = (q.x - tq.middle.0, q.y - tq.middle.1);
+            if rx * fx + ry * fy > 8.0 && bd > 26.0 {
+                // In front of a busy squad: go round to a point beside and behind it, then charge.
+                let side = if rx * -fy + ry * fx >= 0.0 { 1.0 } else { -1.0 };
+                goal = (
+                    (tq.middle.0 - fy * side * 62.0 - fx * 14.0).clamp(12.0, 258.0),
+                    (tq.middle.1 + fx * side * 62.0 - fy * 14.0).clamp(10.0, 470.0),
+                );
+                q.state = SquadState::GoRound;
+                if dist(goal, (q.x, q.y)) < 16.0 {
+                    q.state = SquadState::Charge;
+                    q.charging = Some(t as u32);
+                }
+            } else {
+                q.state = SquadState::Charge;
+                q.charging = Some(t as u32);
+            }
         }
     } else {
         q.state = SquadState::Advance;

@@ -161,3 +161,85 @@ fn arrows_never_hit_their_own_side() {
     }
     assert!(shots > 0, "the archers shot over their own spearmen");
 }
+
+#[test]
+fn riders_never_charge_ready_spearmen() {
+    let mut b = Battle::new(&setups::get("spears_riders"));
+    let mut waited = false;
+    while b.outcome().is_none() && b.step_no() < 9_000 {
+        b.step();
+        let (spears, riders) = (&b.squads()[0], &b.squads()[1]);
+        waited |= riders.state == SquadState::Wait;
+        assert!(!(riders.state == SquadState::Charge && spears.state != SquadState::Fight), "step {}", b.step_no());
+    }
+    assert!(waited && b.outcome().is_some());
+}
+
+#[test]
+fn riders_ride_down_archers() {
+    let mut b = Battle::new(&setups::get("riders_archers"));
+    b.run_to(30);
+    assert_eq!(b.squads()[0].state, SquadState::Charge);
+    let mut met = false;
+    while b.step_no() < 20 * 60 && !met {
+        b.step();
+        met = b.squads()[0].state == SquadState::Fight;
+    }
+    assert!(met, "they reach the archers within 20 s");
+}
+
+#[test]
+fn riders_wait_then_go_round_a_squad_that_is_busy() {
+    // Blue riders stand behind Blue spearmen, straight in front of Red spearmen. While Red is ready they wait.
+    // Once the spearmen are fighting they go round Red's side, and then they are in the fight.
+    let s = |side, kind, y, wide| SquadSetup { side, kind, x: 135.0, y, wide, deep: 3 };
+    let mut b = Battle::new(&Setup {
+        squads: vec![
+            s(Side::Blue, Kind::Spearmen, 300.0, 10),
+            s(Side::Red, Kind::Spearmen, 200.0, 10),
+            s(Side::Blue, Kind::Riders, 360.0, 3),
+        ],
+        luck: 1,
+        can_run_away: false,
+    });
+    let (mut seen, mut red_before) = (vec![], SquadState::Ready);
+    while b.outcome().is_none() && b.step_no() < 9_000 {
+        b.step();
+        let (red, riders) = (&b.squads()[1], &b.squads()[2]);
+        if seen.last() != Some(&riders.state) {
+            seen.push(riders.state);
+        }
+        // Squads think with what the others were doing at the end of the last step, so allow that one step.
+        if matches!(riders.state, SquadState::GoRound | SquadState::Charge) {
+            assert!(red.state == SquadState::Fight || red_before == SquadState::Fight, "step {}", b.step_no());
+        }
+        red_before = red.state;
+    }
+    let at = |want| seen.iter().position(|s| *s == want);
+    let (wait, round, fight) = (at(SquadState::Wait), at(SquadState::GoRound), at(SquadState::Fight));
+    assert!(wait.is_some() && round.is_some() && fight.is_some() && wait < round && round < fight, "{seen:?}");
+}
+
+#[test]
+fn nobody_runs_unless_the_switch_is_on() {
+    for (name, mut setup) in setups::all() {
+        for on in [false, true] {
+            setup.can_run_away = on;
+            let mut b = Battle::new(&setup);
+            let mut ran = false;
+            while b.outcome().is_none() && b.step_no() < 9_000 {
+                b.step();
+                ran |= b.squads().iter().any(|q| q.state == SquadState::Run);
+            }
+            if !on {
+                assert!(!ran, "{name}: a squad ran with the switch off");
+            }
+            if on && name == "spears_spears" {
+                assert!(ran, "the losing block runs at a third");
+            }
+            if name == "lone_rider" {
+                assert_ne!(b.squads()[0].state, SquadState::Run, "a squad of one never runs");
+            }
+        }
+    }
+}

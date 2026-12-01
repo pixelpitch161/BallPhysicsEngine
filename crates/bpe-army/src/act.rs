@@ -68,6 +68,14 @@ pub(crate) fn act(b: &Battle, i: usize, n: u32) -> Deed {
         backfired: false,
         arrow: None,
     };
+    if q.state == SquadState::Run {
+        // Straight off the field, faster than they came.
+        let (sin, cos) = q.run_angle.det_sin_cos();
+        deed.facing = q.run_angle;
+        deed.x += cos * k.speed * 1.2 * DT;
+        deed.y += sin * k.speed * 1.2 * DT;
+        return deed;
+    }
     let search = if f.kind == Kind::Riders { 30.0 } else { 20.0 };
     let foe = nearest_enemy(b, f.side, f.x, f.y, search);
     deed.contact = foe.is_some_and(|(_, d)| d < CONTACT);
