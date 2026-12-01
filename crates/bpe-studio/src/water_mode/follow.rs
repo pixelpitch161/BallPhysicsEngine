@@ -75,15 +75,20 @@ fn final_frames(studio: &Studio) -> Option<Arc<Vec<FollowFrame>>> {
     if t.good != good {
         t.good = good;
         let dir = wf.finals.take_dir(take.print);
-        let before = t.read;
+        let before = t.summary.frames().len();
+        // (A second the final is only partly good in is read again once more of it is: `push` skips the
+        // frames it has.)
         while t.read * 60 < good {
             let Ok(maps) = chunk::read_follow(&dir, t.read) else { break };
             for m in maps.iter().filter(|m| m.frame < good) {
                 t.summary.push(m);
             }
+            if (t.read + 1) * 60 > good {
+                break;
+            }
             t.read += 1;
         }
-        if t.read != before {
+        if t.summary.frames().len() != before {
             t.frames = Arc::new(t.summary.frames().to_vec());
         }
     }

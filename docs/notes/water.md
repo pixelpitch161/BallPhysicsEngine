@@ -2126,7 +2126,9 @@ works. One branch, one pull request (9a to 9d).
   since (`marks`, by frame % 2), and a ring of `ring(depth_reach, air_reach, cell, fastest)` tiles round them (the
   reach plus 3 cells, plus three frames of the fastest drop's travel times 1.25 plus 2 cells). A tile still wanted
   keeps its slot; a new one takes the lowest free slot and is "fresh" (bit 15) for a frame; the pool starts at 16
-  slots and doubles at a frame boundary, copying (`most_slots(binding)` keeps a pool buffer inside the card's binding).
+  slots and grows at a frame boundary to the next power of two that holds them, copying (`most_slots(binding)`
+  keeps a pool buffer inside the card's binding). A restart point reads back only the live slots, gathered on the
+  card (`read_ranges`).
 - **Two uniforms** (bindings 35 `TileTable`, 36 `TileList`): each tile's slot (16 bits, `0xFFFF` none) and the live
   tiles in tile order with each row of tiles' first one, so no pass binds another storage buffer. A cell in no live
   tile reads as the whole grid held it (no drops, no pressure, full, no depth share, its solids worked out on the spot
@@ -2177,9 +2179,11 @@ works. One branch, one pull request (9a to 9d).
   Balls scene (`WATER_ONLY`). Balls scenes and goldens are unchanged.
 - **The travel** (`camera::Shots`): a critically damped spring from frame 0, `omega = 40 + (2 - 40) x Smoothness`,
   four steps a frame, toward the keyed shot mixed to the target by Follow amount, the target moved on by Lead times its
-  speed and held back by Slack; Fit all eases the zoom to hold the front's or all the water's spread. The shot **stays
-  on the course** (centred where the course is smaller) and inside the World box with Stay inside; past the maps it
-  holds its last shot. `Shots` keeps the track by a key of the camera's settings and keys, the course's size and the
+  speed (smoothed over a quarter second, at most 3000 px/s, started again after a gap: the front moves in 64 px
+  steps) and held back by Slack; Fit all eases the zoom to hold the front's or all the water's spread. The shot **stays
+  on the course** (centred where the course is smaller) and inside the World box with Stay inside, the keyed shot too
+  while there is nothing to follow yet; past the maps it holds its last shot. With Follow off the keyed shot is as
+  keyed. `Shots` keeps the track by a key of the camera's settings and keys, the course's size and the
   maps' id, growing it as maps come, so scrubbing gives what playing gives. A thing is followed at its place: a moving
   part (Keyframed or Driven) where the maps put it at each frame's end, anything else at its own place.
 - **One way to the shot**: `bpe-cli`'s `shot_view_following` (the export, from the take's maps read once by
@@ -2191,7 +2195,8 @@ works. One branch, one pull request (9a to 9d).
 
 - **Zoom and pan** on the Whole course view (`WaterStage.zoom: Option<(f32, Vec2)>`, `CourseView::fit_zoomed`): the
   wheel or a pinch zooms about the pointer from 1 (the whole course) to 16; a middle drag or Space+drag pans; a double
-  middle-click or **Fit** (beside Whole course | Shot, enabled when zoomed) fits again. A zoomed course is drawn for
+  middle-click or **Fit** (beside Whole course | Shot, enabled when zoomed) fits again. Over the course Space plays or
+  pauses on its release, and not if it panned (`WaterStage.over_course`, `space_hold`; `app/shortcuts.rs`). A zoomed course is drawn for
   the part shown at the stage's own pixels (as the Shot view is); every tool maps through the `CourseView`, and the
   tools are skipped while panning.
 - **Camera path** (the rail's last tool; no tool is greyed now): a click on the course keys the Camera's Position at
@@ -2214,6 +2219,7 @@ works. One branch, one pull request (9a to 9d).
   is), `finals` (the follow file goes with its take), `the_camera_hides_its_ball_settings_in_a_water_scene`.
 - `bpe-cli`: `a_final_keeps_its_follow_maps_and_the_shot_follows_them`.
 - `bpe-studio`: `camera_tests.rs` (the wheel zooms about the pointer, a middle drag pans, a double middle-click fits;
+  Space and a drag pans without playing, Space alone toggles once on release;
   a Carve stroke on a zoomed course; the Camera path tool's click, replace, drag, undo, Alt-click and Zoom), the rail
   test `the_rail_has_the_nine_tools_and_every_one_works`, `final_tests` (Fit).
 - Look check `water-tall` (`full_size_look.rs`, Coarse final, 4 s): a 1 x 3 course, a tap at its top running down
@@ -2228,5 +2234,7 @@ works. One branch, one pull request (9a to 9d).
   out of bounds.
 - **A card that binds fewer slots than the water wants** keeps the tiles it has room for; drops past them are kept as
   thin water (`a_pool_with_too_few_tiles_keeps_its_water`). At 2 GiB that is 16384 tiles, every tile a course has.
+- **The command-line draft export** waits for the card's last two reports each video frame (for the shot's maps), so
+  it doesn't overlap frames as the editor's draft does. A Final's export reads the take's maps and doesn't wait.
 - **The pace on a long course** wasn't timed on the card: the deep part costs by its live tiles, but the bins, the
   solid field's reads and the drawing still cost by the course's size.

@@ -18,6 +18,11 @@ use crate::things::camera::{CameraSettings, FollowWater};
 const SPRING_STEPS: u32 = 4;
 /// A water frame, in seconds.
 const FRAME: f32 = 1.0 / 60.0;
+/// How long the target's speed (for Lead) is smoothed over, in seconds: the front and the busiest water
+/// move in 64 px steps as blocks come and go, so one frame's step is no speed to lead by.
+const SPEED_SMOOTHING: f32 = 0.25;
+/// The most speed Lead leads by (px/s), so a jump of the target never throws the shot.
+const MOST_LEAD_SPEED: f32 = 3000.0;
 
 /// The camera's keyed shot at water time `tau`: its middle and its zoom.
 pub fn keyed_at(scene: &Scene, reg: &Registry, tau: f64) -> (Vec2, f32) {
@@ -60,8 +65,9 @@ struct Travel {
     pos: Vec2,
     vel: Vec2,
     zoom: f32,
-    /// The target last frame (for its speed).
+    /// The target last frame, and its speed smoothed (for Lead).
     last: Option<Vec2>,
+    speed: Vec2,
 }
 
 /// The camera's shots, worked out once and kept: the travel at each water moment it has the follow
@@ -100,11 +106,15 @@ impl Shots {
         };
         let settings =
             crate::camera_of(scene).and_then(|c| scene.things.get(&c)).map(|t| CameraSettings::from_params(&t.params));
-        let (Some(data), Some(s)) = (data, settings.filter(|s| s.follow)) else {
+        let course = course_size_of(scene);
+        let Some(s) = settings.filter(|s| s.follow) else {
             return taus.iter().map(|&t| keyed(t)).collect();
         };
+        // (Following with nothing to follow yet: the keyed shot, on the course as the travel will be.)
+        let Some(data) = data else {
+            return taus.iter().map(|&t| keyed(t)).map(|(c, shot)| (kept_in(c, shot, course, &s), shot)).collect();
+        };
         let camera = crate::camera_of(scene).unwrap_or(ThingId::ROOT);
-        let course = course_size_of(scene);
         let key = key_of(scene, camera, course, &data);
         if self.key != Some(key) {
             *self = Shots { key: Some(key), ..Shots::default() };
@@ -141,7 +151,7 @@ impl Shots {
             _ => s.follow_amount.clamp(0.0, 1.0),
         };
         if n == 0 {
-            self.travel = Travel { pos: key, vel: Vec2::ZERO, zoom: key_zoom, last: None };
+            self.travel = Travel { pos: key, vel: Vec2::ZERO, zoom: key_zoom, last: None, speed: Vec2::ZERO };
             return (key, key_zoom);
         }
         let frame = &data.frames[n - 1];
@@ -150,9 +160,12 @@ impl Shots {
         let omega = 40.0 + (2.0 - 40.0) * s.smoothness.clamp(0.0, 1.0);
         match target {
             Some(spot) => {
-                let speed = t.last.map_or(Vec2::ZERO, |l| (spot.centre - l) / FRAME);
+                if let Some(l) = t.last {
+                    let step = (spot.centre - l) / FRAME;
+                    t.speed += (step - t.speed) * (1.0 - (-FRAME / SPEED_SMOOTHING).det_exp());
+                }
                 t.last = Some(spot.centre);
-                let mut goal = spot.centre + speed * s.lead.clamp(0.0, 2.0);
+                let mut goal = spot.centre + t.speed.clamp_length_max(MOST_LEAD_SPEED) * s.lead.clamp(0.0, 2.0);
                 // Slack: the target roams the middle of the shot without moving the camera.
                 let slack = SCREEN / key_zoom.max(0.01) * 0.5 * s.slack.clamp(0.0, 0.8);
                 let d = goal - t.pos;
@@ -182,8 +195,12 @@ impl Shots {
                     }
                 }
             }
-            // Nothing to follow yet: hold.
-            None => t.vel = Vec2::ZERO,
+            // Nothing to follow: hold, and start the target's speed again when it comes back.
+            None => {
+                t.vel = Vec2::ZERO;
+                t.last = None;
+                t.speed = Vec2::ZERO;
+            }
         }
         (t.pos, if s.fit_all { t.zoom } else { key_zoom })
     }
@@ -290,7 +307,7 @@ mod tests {
 
     fn tall(scene: &mut Scene) {
         let world = scene.things.get_mut(&ThingId::ROOT).unwrap().slots.get_mut(&SlotId::Water).unwrap();
-        world.params.set("screens_tall", Value::Number(4.0));
+        world.params.set("screens_tall", Value::Int(4));
     }
 
     fn data(frames: &[FollowFrame]) -> FollowData<'_> {
@@ -325,12 +342,20 @@ mod tests {
         let camera = crate::camera_of(&scene).unwrap();
         scene.things.get_mut(&camera).unwrap().params.set("lead", Value::Number(0.5));
         let (led, _) = shots.shot_at(&scene, &reg.registry, 100.0 / 60.0, Some(data(&frames)));
-        assert!((led.y - (990.0 + 600.0 * 0.5)).abs() < 1e-2, "half a second on at 600 px a second: {led}");
+        assert!((led.y - (990.0 + 600.0 * 0.5)).abs() < 1.0, "half a second on at 600 px a second: {led}");
+        // A jump of the front is no speed to lead by.
+        let mut jumped = front_down(200);
+        jumped[98].front = spot(0.0, 990.0 + 64.0);
+        let mut shots = Shots::new();
+        let (before, _) = shots.shot_at(&scene, &reg.registry, 98.0 / 60.0, Some(data(&jumped)));
+        let (after, _) = shots.shot_at(&scene, &reg.registry, 99.0 / 60.0, Some(data(&jumped)));
+        // (84 px in a frame is 5040 px/s: led by it, the shot would go 2500 px on; smoothed, a few hundred.)
+        assert!(after.y - before.y < 300.0, "a step of the front leads by little: {before} then {after}");
     }
 
     #[test]
     fn a_smooth_camera_catches_up_and_the_same_maps_give_the_same_shots() {
-        let (mut scene, reg) = scene(|_| {});
+        let (mut scene, reg) = scene(|p| p.set("slack", Value::Number(0.0)));
         tall(&mut scene);
         let frames: Vec<FollowFrame> =
             (0..240).map(|_| FollowFrame { all: spot(0.0, 1500.0), ..Default::default() }).collect();

@@ -68,6 +68,11 @@ pub struct WaterStage {
     pub zoom: Option<(f32, Vec2)>,
     /// The Camera path tool's key being dragged (its index on the Position track).
     pub(super) camera_drag: Option<usize>,
+    /// Whether the pointer was over the whole course last frame, and, while Space is held after going
+    /// down there, whether it has panned: Space then plays or pauses on its release, and only if it
+    /// didn't pan (`app/shortcuts.rs`).
+    pub(crate) over_course: bool,
+    pub(crate) space_hold: Option<bool>,
     /// Grade mode's scopes and clipping picture of the shot.
     pub graded: super::graded::Graded,
 }
@@ -151,7 +156,11 @@ fn zoom_and_pan(ui: &Ui, response: &egui::Response, studio: &mut Studio, room: R
         let off = (p - room.center()) / scale;
         centre_now = held - Vec2::new(off.x, off.y);
     }
+    studio.water_stage.over_course = over;
     let panning = (over || response.dragged()) && (middle || (space && primary));
+    if panning && space && primary {
+        studio.water_stage.space_hold = studio.water_stage.space_hold.map(|_| true);
+    }
     if panning && moved != egui::Vec2::ZERO && zoom_now > 1.0001 {
         let off = moved / view.scale();
         centre_now -= Vec2::new(off.x, off.y);
@@ -248,6 +257,7 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
     let tool = studio.water_stage.tool;
 
     let response = ui.allocate_rect(room, Sense::click_and_drag());
+    studio.water_stage.over_course = false;
     let panning = studio.water_stage.seen == Seen::Course && zoom_and_pan(ui, &response, studio, room);
     let view = match studio.water_stage.seen {
         Seen::Course => {

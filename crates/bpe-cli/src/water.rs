@@ -87,6 +87,10 @@ pub fn shot_at(scene: &Scene, reg: &Registry, tau: f64) -> (Vec2, Vec2) {
     (centre, bpe_kit::modules::water::SCREEN / zoom)
 }
 
+/// What a draft export of a course too big for the card says (a Final's says to pick a coarser Final detail).
+pub const DRAFT_TOO_BIG: &str =
+    "This course is too big for this graphics card at this detail: pick a coarser Draft detail or fewer screens.";
+
 /// The camera's 9:16 shot at water time `tau` as a `width` x `height` picture, following the water
 /// as `data` has it (part 9c; the keyed shot without, or with Follow off).
 pub fn shot_view_following(
@@ -370,8 +374,8 @@ fn export_water(
         WaterSource::Draft => {
             let setup = Arc::new(WaterSetup::of(scene, &video.resolved));
             let field = setup.field();
-            if let Some(why) = bpe_water::too_big(&device.limits(), &field.layout) {
-                anyhow::bail!("{why}");
+            if bpe_water::too_big(&device.limits(), &field.layout).is_some() {
+                anyhow::bail!(DRAFT_TOO_BIG);
             }
             let gpu = WaterGpu::new(device, queue);
             let water = Box::new(setup.start(gpu, &field, DRAFT_MOST));

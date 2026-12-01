@@ -40,7 +40,20 @@ impl Studio {
         if pressed(Modifiers::COMMAND, Key::Z) {
             self.undo();
         }
-        if ctx.input(|i| i.key_pressed(Key::Space)) {
+        // Over a Water scene's whole course, Space held with a drag pans it (part 9d): there Space plays
+        // or pauses on its release, and only if it didn't pan.
+        let space_down = ctx.input(|i| {
+            i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Space, pressed: true, repeat: false, .. }))
+        });
+        if space_down && self.water() && self.water_stage.over_course {
+            self.water_stage.space_hold = Some(false);
+        } else if ctx.input(|i| i.key_pressed(Key::Space)) && self.water_stage.space_hold.is_none() {
+            self.set_playing(!self.playing);
+        }
+        if ctx.input(|i| i.key_released(Key::Space))
+            && let Some(panned) = self.water_stage.space_hold.take()
+            && !panned
+        {
             self.set_playing(!self.playing);
         }
         // Other keys belong to a slider or button that has the keyboard focus.

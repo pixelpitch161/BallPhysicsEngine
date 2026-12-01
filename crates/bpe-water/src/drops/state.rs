@@ -339,23 +339,17 @@ impl Water {
         let clock = self.clock.lock().expect("the clock").state(device);
         let drops = u64::from(self.count) * 16;
         let read = |b: &wgpu::Buffer, n: u64| if n == 0 { Vec::new() } else { self.read_buffer(b, n) };
-        // (The deep water's kept cells: the coarse levels, then each live tile's, in tile order.)
-        let (all_p, all_w, all_f) = (
-            read(&self.deep.cellp, self.deep.cellp.size()),
-            read(&self.deep.wallc, self.deep.wallc.size()),
-            read(&self.deep.dfa, self.deep.dfa.size()),
-        );
-        let dense = self.deep.dense as usize * 16;
-        let mut cellp = all_p[..dense].to_vec();
-        let (mut wallc, mut dfa) = (Vec::new(), Vec::new());
+        // (The deep water's kept cells: the coarse levels, then each live tile's, in tile order, gathered
+        // on the card so a pool grown large reads back only what is live.)
+        let dense = u64::from(self.deep.dense) * 16;
         let tiles: Vec<u32> = self.tiles.live_tiles().collect();
-        for t in &tiles {
-            let slot = self.tiles.slot_of(*t).expect("a live tile has a slot") as usize;
-            let (sc, tc) = (SLOT_CELLS as usize, TILE_CELLS as usize);
-            cellp.extend_from_slice(&all_p[dense + slot * sc * 16..dense + (slot + 1) * sc * 16]);
-            wallc.extend_from_slice(&all_w[slot * tc * 16..(slot + 1) * tc * 16]);
-            dfa.extend_from_slice(&all_f[slot * tc * 4..(slot + 1) * tc * 4]);
-        }
+        let slots: Vec<u64> =
+            tiles.iter().map(|t| u64::from(self.tiles.slot_of(*t).expect("a live tile has a slot"))).collect();
+        let (sc, tc) = (u64::from(SLOT_CELLS), u64::from(TILE_CELLS));
+        let of = |at: u64, size: u64| slots.iter().map(|s| (at + s * size, size)).collect::<Vec<_>>();
+        let cellp = self.read_ranges(&self.deep.cellp, &[&[(0, dense)][..], &of(dense, sc * 16)].concat());
+        let wallc = self.read_ranges(&self.deep.wallc, &of(0, tc * 16));
+        let dfa = self.read_ranges(&self.deep.dfa, &of(0, tc * 4));
         WaterState {
             cols: self.layout.cols,
             rows: self.layout.rows,

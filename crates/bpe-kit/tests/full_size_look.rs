@@ -1853,7 +1853,7 @@ fn water_tall_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8>
     scene.things.get_mut(&ThingId::ROOT).unwrap().params.set("duration", Value::Number(length));
     let water = scene.card_mut(ThingId::ROOT, SlotId::Water).unwrap();
     water.params.set("final_detail", Value::Choice("coarse".into()));
-    water.params.set("screens_tall", Value::Number(3.0));
+    water.params.set("screens_tall", Value::Int(3));
     let course = course_of(&scene).unwrap();
     let r = 540.0 - 24.0;
     let shaft = bpe_core::Stroke {

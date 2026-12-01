@@ -14,7 +14,7 @@ use egui_kittest::{
 };
 use glam::Vec2;
 
-const SIZE: egui::Vec2 = egui::Vec2::new(700.0, 900.0);
+pub(super) const SIZE: egui::Vec2 = egui::Vec2::new(700.0, 900.0);
 
 /// The stage alone, recording each frame's edit as the editor's frame does.
 pub(super) fn harness<'a>(studio: Studio) -> Harness<'a, Studio> {
@@ -194,10 +194,10 @@ fn the_rail_has_the_nine_tools_and_every_one_works() {
     h.run();
     assert_eq!(h.state().water_stage.tool, Tool::Pour);
     assert!(h.query_by_label(Tool::Pour.hint()).is_some());
-    // A tool that is not built yet stays out of hand.
+    // The last tool to be built, Camera path, is taken in hand too.
     h.get_by_role_and_label(Role::Button, "Camera path").click();
     h.run();
-    assert_eq!(h.state().water_stage.tool, Tool::Pour);
+    assert_eq!(h.state().water_stage.tool, Tool::CameraPath);
 }
 
 #[test]

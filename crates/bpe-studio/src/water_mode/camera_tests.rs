@@ -1,7 +1,7 @@
 //! The Water stage's zoom and pan and the Camera path tool (Water mode part 9d).
 
 use super::rail::Tool;
-use super::tests::{click_at, drag, harness, view, water_studio};
+use super::tests::{button, click_at, drag, harness, view, water_studio};
 use crate::app::Studio;
 use bpe_core::{Address, Value};
 use eframe::egui::{self, Pos2, accesskit::Role};
@@ -18,7 +18,8 @@ fn wheel(h: &mut Harness<Studio>, at: Pos2, dy: f32) {
         source: egui::MouseWheelSource::Unknown,
         modifiers: egui::Modifiers::NONE,
     });
-    h.run();
+    // (The wheel's turn is spread over the next frames.)
+    h.run_steps(40);
 }
 
 fn middle(h: &mut Harness<Studio>, at: Pos2, pressed: bool) {
@@ -31,7 +32,7 @@ fn tall_studio() -> Studio {
     let mut studio = water_studio();
     let world = studio.scene.things.get_mut(&bpe_core::ThingId::ROOT).unwrap();
     let card = world.slots.get_mut(&bpe_core::SlotId::Water).unwrap();
-    card.params.set("screens_tall", Value::Number(4.0));
+    card.params.set("screens_tall", Value::Int(4));
     studio.scene_changed();
     studio
 }
@@ -77,6 +78,66 @@ fn the_wheel_zooms_the_course_about_the_pointer_and_a_middle_drag_pans_it() {
     h.run();
     assert_eq!(h.state().water_stage.zoom, None);
     assert_eq!(view(&h), fitted);
+}
+
+/// [`super::tests::harness`] with the editor's keys read each frame, as the app reads them before the stage.
+fn harness_with_keys<'a>(studio: Studio) -> Harness<'a, Studio> {
+    let mut h = Harness::builder()
+        .with_size(super::tests::SIZE)
+        .with_step_dt(1.0 / 60.0)
+        .allow_missing_glyphs()
+        .with_context_setup(crate::style::apply)
+        .build_ui_state(
+            |ui, studio: &mut Studio| {
+                let before = studio.scene.clone();
+                studio.shortcuts(ui.ctx());
+                egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| super::stage::stage(ui, studio));
+                studio.record_frame(before);
+            },
+            studio,
+        );
+    h.run();
+    h
+}
+
+fn space(h: &mut Harness<Studio>, pressed: bool, repeat: bool) {
+    let (key, modifiers) = (egui::Key::Space, egui::Modifiers::NONE);
+    h.event(egui::Event::Key { key, physical_key: None, pressed, repeat, modifiers });
+    h.step();
+}
+
+/// Over the course, Space held with a drag pans it and leaves the playing alone; Space alone plays or
+/// pauses once, on its release, however long it is held.
+#[test]
+fn space_and_a_drag_pans_the_course_without_playing() {
+    let mut h = harness_with_keys(tall_studio());
+    let fitted = view(&h);
+    let at = fitted.rect.center();
+    wheel(&mut h, at, 600.0);
+    let held = view(&h).to_world(at);
+    let playing = h.state().playing;
+    // Space alone, held with repeats: one toggle, on release.
+    space(&mut h, true, false);
+    space(&mut h, true, true);
+    space(&mut h, true, true);
+    assert_eq!(h.state().playing, playing, "not on the press or its repeats");
+    space(&mut h, false, false);
+    assert_eq!(h.state().playing, !playing, "on the release");
+    h.state_mut().set_playing(playing);
+    h.run_steps(2);
+    // Space and a drag: the course moves, the playing doesn't.
+    space(&mut h, true, false);
+    button(&mut h, at, true);
+    for k in 1..=5 {
+        h.event(egui::Event::PointerMoved(at + egui::vec2(0.0, -10.0 * k as f32)));
+        space(&mut h, true, true);
+    }
+    button(&mut h, at + egui::vec2(0.0, -50.0), false);
+    space(&mut h, false, false);
+    h.run_steps(2);
+    assert_eq!(h.state().playing, playing);
+    assert!(view(&h).to_world(at + egui::vec2(0.0, -50.0)).distance(held) < 0.5, "the course moved with it");
+    assert!(super::tests::of_kind(h.state(), bpe_kit::things::water::POUR).is_empty(), "a pan places nothing");
 }
 
 /// A Carve stroke on a zoomed course digs where the pointer was.
@@ -146,6 +207,7 @@ fn the_camera_path_tool_keys_the_camera_where_it_is_clicked() {
     h.hover_at(other);
     h.step();
     let alt = egui::Modifiers::ALT;
+    h.event(egui::Event::ModifiersChanged(alt));
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton {
             pos: other,
@@ -155,6 +217,7 @@ fn the_camera_path_tool_keys_the_camera_where_it_is_clicked() {
         });
         h.step();
     }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run();
     assert_eq!(keys(&h).len(), 1, "{:?}", keys(&h));
     // The strip's Zoom keys the Zoom at the playhead.

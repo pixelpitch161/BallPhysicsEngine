@@ -100,22 +100,26 @@ fn tiles_change_nothing() {
         let (every_live, _, _) = every.deep_tiles();
         eprintln!("{name}: {live} of {of} tiles live ({every_live} with every tile)");
         assert_eq!(every_live, of, "{name}: every tile live");
+        live < of
     };
+    // (How many scenes had tiles that weren't live: the cells read through the tiles' stand-ins.)
+    let mut sparse_scenes = 0;
     for (scene, frames) in
         [(scenes::course(6.0), 90), (scenes::pool_pour(6.0), 60), (scenes::pool_with_hole(6.0, true), 45)]
     {
         let numbers = Numbers::for_cell(6.0);
         let sparse = played(&gpu, &scene, numbers, frames);
         let every = played(&gpu, &scene, all(numbers), frames);
-        check(scene.name, &sparse, &every);
+        sparse_scenes += usize::from(check(scene.name, &sparse, &every));
         if scene.name == "pool with a hole" {
             assert!(probe::air(&sparse.read()).len() > 50, "the pocket is air");
         }
     }
     let numbers = Numbers::for_cell(8.0);
-    check("paddle", &paddle(&gpu, numbers, 60), &paddle(&gpu, all(numbers), 60));
+    sparse_scenes += usize::from(check("paddle", &paddle(&gpu, numbers, 60), &paddle(&gpu, all(numbers), 60)));
     let numbers = Numbers::for_cell(6.0);
-    check("weights", &weights(&gpu, numbers, 60), &weights(&gpu, all(numbers), 60));
+    sparse_scenes += usize::from(check("weights", &weights(&gpu, numbers, 60), &weights(&gpu, all(numbers), 60)));
+    assert!(sparse_scenes >= 2, "some scenes had tiles that weren't live: {sparse_scenes}");
 }
 
 /// A course four screens tall with a pool at its foot keeps the tiles of the pool and the ring round

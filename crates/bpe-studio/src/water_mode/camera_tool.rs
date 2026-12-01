@@ -58,9 +58,15 @@ pub fn strip(ui: &mut Ui, studio: &mut Studio) {
         .add(egui::DragValue::new(&mut now).range(0.05..=20.0).speed(0.01).suffix(" ×"))
         .labelled_by(label.id)
         .on_hover_text("The camera's Zoom at the playhead (a key there)");
-    if field.changed() && studio.scene.set_key(reg, &zoom, studio.time, Value::Number(f64::from(now))).is_ok() {
-        // (A drag of the field is one undo step.)
-        studio.separate_edit = field.drag_started() || !field.dragged();
+    // (A drag of the field is one undo step of its own; a typed Zoom is one too.)
+    if field.drag_started() {
+        studio.panels.inspector.own_step = true;
+    }
+    if field.changed()
+        && studio.scene.set_key(reg, &zoom, studio.time, Value::Number(f64::from(now))).is_ok()
+        && !field.dragged()
+    {
+        studio.separate_edit = true;
     }
     ui.label(RichText::new(super::rail::Tool::CameraPath.hint()).color(style::MUTED));
 }
@@ -72,12 +78,13 @@ pub fn use_tool(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &
     let reg = &kit.registry;
     let alt = ui.input(|i| i.modifiers.alt);
     let a = position(camera);
+    // (A drag takes the dot under where the press began, and is one undo step of its own.)
     if response.drag_started()
-        && let Some(at) = response.interact_pointer_pos()
+        && let Some(press) = ui.input(|i| i.pointer.press_origin())
     {
-        studio.water_stage.camera_drag = key_at(studio, camera, view, at);
+        studio.water_stage.camera_drag = key_at(studio, camera, view, press);
         if studio.water_stage.camera_drag.is_some() {
-            studio.separate_edit = true;
+            studio.panels.inspector.own_step = true;
         }
     }
     if let Some(i) = studio.water_stage.camera_drag {

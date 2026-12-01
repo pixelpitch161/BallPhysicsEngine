@@ -1444,6 +1444,32 @@ impl Water {
     }
 
     /// Waits for the card and reads `bytes` of `buffer` (tests and measuring only).
+    /// The bytes of `ranges` (offset and length) of `buffer`, one after another, gathered on the card
+    /// into one read (each length a multiple of 4).
+    pub(super) fn read_ranges(&self, buffer: &wgpu::Buffer, ranges: &[(u64, u64)]) -> Vec<u8> {
+        let total: u64 = ranges.iter().map(|r| r.1).sum();
+        if total == 0 {
+            return Vec::new();
+        }
+        let device = &self.gpu.device;
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("water read"),
+            size: total,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("water read") });
+        let mut at = 0;
+        for &(from, n) in ranges.iter().filter(|r| r.1 > 0) {
+            encoder.copy_buffer_to_buffer(buffer, from, &staging, at, n);
+            at += n;
+        }
+        self.gpu.queue.submit([encoder.finish()]);
+        staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        staging.slice(..).get_mapped_range().expect("mapped").to_vec()
+    }
+
     fn read_buffer(&self, buffer: &wgpu::Buffer, bytes: u64) -> Vec<u8> {
         let device = &self.gpu.device;
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
