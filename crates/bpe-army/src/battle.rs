@@ -1,5 +1,6 @@
 //! A battle: the fighters, the squads, the arrows in flight and the fallen, stepped 60 times a second.
 
+use bpe_core::dice::splitmix64;
 use bpe_core::maths::Maths;
 
 use crate::act::act;
@@ -335,6 +336,9 @@ impl Battle {
     /// Steps until the battle is at `step`. Forwards it steps on; backwards it starts again from the setup, which
     /// gives exactly the battle a fresh run gives.
     pub fn run_to(&mut self, step: u32) {
+        if step < self.step {
+            *self = Battle::new(&self.setup);
+        }
         while self.step < step {
             self.step();
         }
@@ -383,6 +387,20 @@ impl Battle {
     /// How the battle ended, once it has. It never changes after.
     pub fn outcome(&self) -> Option<Outcome> {
         self.outcome
+    }
+
+    /// A number that changes when anything about any fighter changes: the step, then every fighter's place,
+    /// facing, health and whether it is alive, then how many arrows are in flight and how many have fallen.
+    pub fn hash(&self) -> u64 {
+        let fold = |h: u64, v: u64| splitmix64(h ^ v).wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut h = fold(0, self.step as u64);
+        for f in &self.fighters {
+            for v in [f.x.to_bits(), f.y.to_bits(), f.facing.to_bits(), f.health as u32, f.alive as u32] {
+                h = fold(h, v as u64);
+            }
+        }
+        h = fold(h, self.arrows.len() as u64);
+        fold(h, self.fallen.len() as u64)
     }
 
     /// Lists each side's living fighters by where they stand.
