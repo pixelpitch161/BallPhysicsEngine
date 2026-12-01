@@ -2224,6 +2224,9 @@ works. One branch, one pull request (9a to 9d).
   test `the_rail_has_the_nine_tools_and_every_one_works`, `final_tests` (Fit).
 - Look check `water-tall` (`full_size_look.rs`, Coarse final, 4 s): a 1 x 3 course, a tap at its top running down
   three ledges into its foot, the Camera following the front, drawn through the export's shot at 1 s, 2.5 s and the end.
+  At 3 px (35,464 drops, made in about 14 minutes on the cloud's software card) the shot keeps the front in view (at
+  1 s the front is at y -1812 and the shot's middle at -1685, at 2.5 s -199 and -129, at the end 1595 and 1702: the
+  shot sits a little ahead, by Lead); no seams show at the tiles and the shot never shows past the course's sides.
 
 ### Known, left for later
 
