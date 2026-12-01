@@ -1795,7 +1795,7 @@ fn water_buckets_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<
     eprintln!("water-buckets: turns {turns:?}");
     let far = |t: f32| (t - rest).abs();
     let (tipped, most) = turns.iter().copied().max_by(|a, b| far(a.1).total_cmp(&far(b.1))).unwrap_or((last, rest));
-    let full = turns.iter().filter(|(f, t)| *f < tipped && far(*t) < 0.5 * far(most)).last().map_or(0, |(f, _)| *f);
+    let full = turns.iter().rfind(|(f, t)| *f < tipped && far(*t) < 0.5 * far(most)).map_or(0, |(f, _)| *f);
     let mut drawing =
         LookDraw::new(LookGpu::new(&gpu.device, &gpu.queue), &make.setup.field(), make.setup.numbers().wall_off);
     let mut stored = StoredDrops::new(&gpu.device, &gpu.queue, &[]);

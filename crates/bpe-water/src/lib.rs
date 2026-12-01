@@ -24,7 +24,6 @@ pub use drops::numbers::{Feel, MixWhen, Numbers};
 pub use drops::{Drain, DropBuffers, Force, MOST_DRAINS, MOST_DROPS, MOST_FORCES, Push, Water, WaterGpu, WaterState};
 pub use lumps::{LumpKind, Lumps, Throw, Timed};
 pub use parts::{
-    Caught, Cup, DrivenSettings, DrivenState, Joint, MOST_MOVERS, Mover, MoverShape, Movers, Pose, Push, Tip,
-    tipping_pin,
+    Caught, Cup, DrivenSettings, DrivenState, Joint, MOST_MOVERS, Mover, MoverShape, Movers, Pose, Tip, tipping_pin,
 };
 pub use solid::{DEFAULT_WETTING, Layout, Part, Solid, SolidField};
