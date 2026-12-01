@@ -307,7 +307,17 @@ differs from the plan:
   says, where the old rule made any drop black.
 - **Held light** also counts a piece or wall being moved or moulded and a stroke being carved as changing the
   course (`moulding`, `painting`), not only the preview's count, so it holds where the stage draws no preview.
-- **Flicker** is a new inspector section (`bpe-core` `SECTION_ORDER`): the inspector refuses a card group that is
-  not one.
+- **Sections**: the Lamp card's new groups are "Its shadows", "Its motion" and "Flicker", added to `bpe-core`
+  `SECTION_ORDER` after Lamp (the inspector refuses a card group that is not a section, and sorts by that order,
+  so a name used by other cards, like Motion, would have put Position above the lamp's Kind).
 - The Sun box is not clipped to the course box (the walk through the rock covers the band of rock inside the
-  shot's edge).
+  shot's edge). A point outside the shot's box (a course wider than the shot) takes its Sun from the course's edge,
+  and only a ray that did come in through rock skips the face it came out of, while nothing is nearer than that
+  face's plane (`(dist - t) x |towards . normal| <= 1.5 d`): the plan's `dist - t <= 1.5 d` never held for a Sun
+  slanted more than about 40 degrees off the face, and streaked the light that came through a side wall.
+- Test 28 builds its rock as a course's carving does (distances only to the band, 48 px): with exact distances
+  far from the rock a march could step over a moving part's band, a test-only line of light.
+- **From the review**: `lamp_in_rock` judges a riding lamp where its Keyframed part has taken it
+  (`lamp_carried`); `nearest_open` takes each place's openness once and stops when nothing is open, and settling
+  looks within a screen and a half; a press goes to the Reach ring only when no dot, handle, marker or body is
+  under it.

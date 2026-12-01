@@ -92,14 +92,20 @@ fn handles(studio: &Studio, view: &CourseView) -> Option<Handles> {
     Some(Handles { id, at, dots, ring })
 }
 
-/// The picked lamp's handle under screen point `at`: the nearest dot within reach, else the Reach
-/// ring.
-pub fn grab_at(studio: &Studio, view: &CourseView, at: Pos2) -> Option<LampGrab> {
+/// The picked lamp's handle dot under screen point `at` (the nearest within reach).
+pub fn dot_at(studio: &Studio, view: &CourseView, at: Pos2) -> Option<LampGrab> {
     let h = handles(studio, view)?;
     let near = h.dots.iter().map(|(which, p)| (*which, p.distance(at))).filter(|(_, d)| *d <= REACH);
     let dot = near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(which, _)| which);
-    let ring = h.ring.filter(|r| (h.at.distance(at) - r).abs() <= RING_REACH).map(|_| LampHandle::Reach);
-    dot.or(ring).map(|handle| LampGrab { id: h.id, handle })
+    dot.map(|handle| LampGrab { id: h.id, handle })
+}
+
+/// The picked lamp's Reach ring under screen point `at`. (It is taken last: a press on a dot, a
+/// marker or a body inside the ring's band goes to them.)
+pub fn ring_at(studio: &Studio, view: &CourseView, at: Pos2) -> Option<LampGrab> {
+    let h = handles(studio, view)?;
+    let r = h.ring?;
+    ((h.at.distance(at) - r).abs() <= RING_REACH).then_some(LampGrab { id: h.id, handle: LampHandle::Reach })
 }
 
 /// Drags `grab` to world point `world` (`shift`: aims and spreads in 15 degree steps).

@@ -381,7 +381,8 @@ pub fn settle_lamps(scene: &mut Scene, reg: &Registry) -> bool {
     if !solids.any_open() {
         return false;
     }
-    let reach = super::scene::SCREEN.length().max(crate::things::water::camera::course_size_of(scene).length());
+    // (A screen and a half around where the look put it: further is no longer near what it lit.)
+    let reach = 1.5 * super::scene::SCREEN.length();
     let waiting: Vec<ThingId> = scene
         .order
         .iter()

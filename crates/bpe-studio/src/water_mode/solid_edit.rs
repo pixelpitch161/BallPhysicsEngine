@@ -261,7 +261,7 @@ fn double_click(studio: &mut Studio, view: &CourseView, at: Pos2) -> bool {
 }
 
 /// The Select tool on the stage: handles of the picked lamp, piece or wall first, then markers,
-/// then pieces' and walls' bodies.
+/// then pieces' and walls' bodies, then the picked lamp's Reach ring.
 pub fn select(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &CourseView, markers: &[(ThingId, Vec2)]) {
     let alt = ui.input(|i| i.modifiers.alt);
     // (Only on the part shown: in the Shot view the course reaches past the shot.)
@@ -269,7 +269,7 @@ pub fn select(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &Co
         && let Some(press) = ui.input(|i| i.pointer.press_origin())
         && view.holds(press)
     {
-        if let Some(grab) = super::lamp_handles::grab_at(studio, view, press) {
+        if let Some(grab) = super::lamp_handles::dot_at(studio, view, press) {
             studio.water_stage.lamp_grab = Some(grab);
         } else if let Some(grab) = handles(studio, view).and_then(|h| h.grab_at(press)) {
             studio.water_stage.grab = Some(grab);
@@ -283,6 +283,8 @@ pub fn select(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &Co
                 let held = shows - view.to_world(press);
                 studio.selection.set(id);
                 studio.water_stage.drag = Some((id, held));
+            } else if let Some(grab) = super::lamp_handles::ring_at(studio, view, press) {
+                studio.water_stage.lamp_grab = Some(grab);
             }
         }
     }
@@ -327,11 +329,13 @@ pub fn select(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &Co
         && view.holds(at)
     {
         let on_handle = handles(studio, view).is_some_and(|h| h.grab_at(at).is_some())
-            || super::lamp_handles::grab_at(studio, view, at).is_some();
+            || super::lamp_handles::dot_at(studio, view, at).is_some();
         if !on_handle {
             let marker = super::stage::marker_at(view, markers, at).map(|(id, _)| id);
             match marker.or_else(|| body_at(studio, view, at)) {
                 Some(id) => studio.selection.set(id),
+                // (A click on the picked lamp's Reach ring keeps it picked.)
+                None if super::lamp_handles::ring_at(studio, view, at).is_some() => {}
                 None => studio.selection.clear(),
             }
         }

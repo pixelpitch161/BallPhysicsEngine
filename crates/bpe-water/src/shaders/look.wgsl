@@ -843,9 +843,10 @@ struct Ray {
 
 // The march from `p` along `towards` (unit) for `dist` world px (its least step `texel`): shadows
 // soft by `k_soft` (when `shadows`), the liquid's light taken away, and the caustic of the surface
-// it came in through, seen blurred by the lamp's size `seen` (radians). `sun`: the ray ends at the
-// face of the rock a Sun's light came in through, which is no shadow.
-fn march(p: vec2<f32>, towards: vec2<f32>, dist: f32, texel: f32, shadows: bool, k_soft: f32, seen: f32, sun: bool) -> Ray {
+// it came in through, seen blurred by the lamp's size `seen` (radians). `face` (0 to 1, -1 for none):
+// the ray ends at the face of the rock a Sun's light came in through, met this square on, which is no
+// shadow.
+fn march(p: vec2<f32>, towards: vec2<f32>, dist: f32, texel: f32, shadows: bool, k_soft: f32, seen: f32, face: f32) -> Ray {
     var vis = 1.0;
     var tau = vec3<f32>(0.0);
     var tint = vec3<f32>(1.0);
@@ -882,7 +883,9 @@ fn march(p: vec2<f32>, towards: vec2<f32>, dist: f32, texel: f32, shadows: bool,
                 // "far", and a penumbra cut off there would end in a hard edge. Glass, which the light
                 // goes through, casts no soft edge; nor does the rock a Sun's light came out of.)
                 let soft = max(k_soft * d / t, d / SHADOW_REACH);
-                let own_face = sun && dist - t <= 1.5 * d;
+                // (Nothing nearer than that face's plane: the nearest solid is the face itself, however
+                // slant the light met it.)
+                let own_face = face >= 0.0 && (dist - t) * face <= 1.5 * d;
                 if soft < vis && !glass_at(q) && !own_face {
                     vis = soft;
                 }
@@ -962,9 +965,14 @@ fn lamp_light(n: u32, p: vec2<f32>, texel: f32) -> LampLight {
     // under it leaves a penumbra as wide as the strip; its light is its nearest point's, as before.
     var rays = 1;
     if kind == 2u {
-        // Sun: from far away against its aim, into its box (the shot) at the box's edge.
+        // Sun: from far away against its aim, into its box (the shot) at the box's edge; a point
+        // outside the shot (the whole course on the stage, a light map's margin, the bounce map)
+        // from the course's edge, so its shadows still fall there.
         towards = -aim;
-        dist = to_box(p, towards, lu.sun.xy, lu.sun.zw);
+        let in_shot = all(p >= lu.sun.xy) && all(p <= lu.sun.zw);
+        let lo = select(lu.course.xy, lu.sun.xy, in_shot);
+        let hi = select(lu.course.zw, lu.sun.zw, in_shot);
+        dist = to_box(p, towards, lo, hi);
     } else if kind == 1u {
         // Strip: the nearest point of its line, shining to its aim's side.
         let across = vec2<f32>(-aim.y, aim.x);
@@ -996,8 +1004,15 @@ fn lamp_light(n: u32, p: vec2<f32>, texel: f32) -> LampLight {
         return out;
     }
     let shadows = lamp.place.w > 0.5;
+    // (A Sun's light that came in through rock: how square on it met the face it came out of, which
+    // is then no shadow; -1 for any other light.)
+    var face = -1.0;
     if kind == 2u && shadows {
+        let edge = dist;
         dist = sun_way_in(p, towards, dist, texel);
+        if dist < edge - 1e-3 {
+            face = abs(dot(towards, field_normal(p + towards * dist)));
+        }
     }
     // How wide the lamp looks from a point (radians): a deep point sees the surface's caustics blurred
     // over this times its depth.
@@ -1016,7 +1031,7 @@ fn lamp_light(n: u32, p: vec2<f32>, texel: f32) -> LampLight {
             to = select(-aim, d / max(far, 1e-6), far > 1e-3);
             k = min(k_soft, far / max(quarter, 1e-3));
         }
-        let ray = march(p, to, far, texel, shadows, k, seen, kind == 2u);
+        let ray = march(p, to, far, texel, shadows, k, seen, face);
         // In its shadow its light takes its Shadow colour, by its Shadow strength.
         let shade = mix(vec3<f32>(1.0), lamp.shade.rgb, (1.0 - ray.vis) * lamp.more.w);
         let free = lit * ray.tint * shade;

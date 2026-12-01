@@ -228,33 +228,37 @@ impl Solidity {
     /// at least 24 px from any solid, then 8 px, then any. `None` when nothing in reach is open.
     pub fn nearest_open(&self, want: Vec2, reach: f32) -> Option<Vec2> {
         const STEP: f32 = 8.0;
-        let rings = (reach.max(0.0) / STEP).ceil() as i32;
-        for margin in [24.0, 8.0, 0.5] {
-            if self.openness(want) >= margin {
-                return Some(want);
-            }
-            let mut best: Option<(f32, Vec2)> = None;
-            for r in 1..=rings {
-                // (Once one is found, rings out to √2 its distance may still hold a nearer one.)
-                if best.is_some_and(|(d, _)| (r - 1) as f32 * STEP > d) {
-                    break;
-                }
-                // (The ring's top and bottom rows whole, its sides between them.)
-                let rows = (-r..=r).flat_map(|i| [(i, -r), (i, r)]);
-                let sides = (1 - r..r).flat_map(|i| [(-r, i), (r, i)]);
-                for (dx, dy) in rows.chain(sides) {
-                    let p = want + Vec2::new(dx as f32, dy as f32) * STEP;
-                    let d = p.distance(want);
-                    if best.is_none_or(|(b, _)| d < b) && self.openness(p) >= margin {
-                        best = Some((d, p));
-                    }
+        const MARGINS: [f32; 3] = [24.0, 8.0, 0.5];
+        if !self.any_open() {
+            return None;
+        }
+        // (Each margin's nearest so far, every place's openness taken once.)
+        let mut best: [Option<(f32, Vec2)>; 3] = [None; 3];
+        let note = |p: Vec2, d: f32, best: &mut [Option<(f32, Vec2)>; 3]| {
+            let open = self.openness(p);
+            for (m, margin) in MARGINS.iter().enumerate() {
+                if open >= *margin && best[m].is_none_or(|(b, _)| d < b) {
+                    best[m] = Some((d, p));
                 }
             }
-            if let Some((_, p)) = best {
-                return Some(p);
+        };
+        note(want, 0.0, &mut best);
+        let rings = (reach.max(0.0) / STEP).ceil().min(4096.0) as i32;
+        for r in 1..=rings {
+            // (Once the widest margin's is found, rings out to √2 its distance may still hold a
+            // nearer one; past them it is the answer.)
+            if best[0].is_some_and(|(d, _)| (r - 1) as f32 * STEP > d) {
+                break;
+            }
+            // (The ring's top and bottom rows whole, its sides between them.)
+            let rows = (-r..=r).flat_map(|i| [(i, -r), (i, r)]);
+            let sides = (1 - r..r).flat_map(|i| [(-r, i), (r, i)]);
+            for (dx, dy) in rows.chain(sides) {
+                let p = want + Vec2::new(dx as f32, dy as f32) * STEP;
+                note(p, p.distance(want), &mut best);
             }
         }
-        None
+        best.into_iter().flatten().next().map(|(_, p)| p)
     }
 }
 
@@ -265,11 +269,29 @@ pub fn in_rock(scene: &Scene, resolved: &Resolved, p: Vec2, time: f64) -> bool {
     Solidity::of(scene, resolved, time).openness(p) <= 0.0
 }
 
+/// Where lamp `id` is at water time `time`: its place, taken on by the part it rides on as that part
+/// has moved since its start (as the drawing carries it).
+pub fn lamp_carried(scene: &Scene, resolved: &Resolved, id: ThingId, time: f64) -> Option<Vec2> {
+    let (place, rides) = lamp_place(scene, resolved, id, time)?;
+    let Some(k) = rides else { return Some(place) };
+    let on = |id: &ThingId| resolved.things.contains_key(id);
+    let part = scene
+        .order
+        .iter()
+        .filter(|id| matches!(scene.things[*id].kind.as_str(), PIECE | WALL) && on(id))
+        .nth(usize::from(k) - 1)?;
+    let Some(s) = SolidSetup::of(scene, resolved, *part) else { return Some(place) };
+    let (from, now) = (s.pose_at(0.0).sane(), s.pose_at(time).sane());
+    let carried = now.to_world(from.to_own(place));
+    Some(if carried.is_finite() { carried } else { place })
+}
+
 /// Whether lamp `id` lights nothing at water time `time` because it is inside rock (its Shadows on,
-/// not a Sun): its inspector says so, and the stage marks it.
+/// not a Sun): its inspector says so, and the stage marks it. (A lamp riding on a part is judged
+/// where the part has taken it.)
 pub fn lamp_in_rock(scene: &Scene, resolved: &Resolved, id: ThingId, time: f64) -> bool {
     let Some(c) = lamp_at(scene, resolved, id, time) else { return false };
-    let Some((place, _)) = lamp_place(scene, resolved, id, time) else { return false };
+    let Some(place) = lamp_carried(scene, resolved, id, time) else { return false };
     c.kind != LampKind::Sun && c.shadows && in_rock(scene, resolved, place, time)
 }
 
@@ -599,5 +621,29 @@ mod tests {
         set(&mut scene, lamp, SlotId::Main, "shadows", Value::Bool(true));
         set(&mut scene, lamp, SlotId::Main, "kind", Value::Choice("sun".into()));
         assert!(!in_rock_at(&mut scene, Vec2::new(0.0, -500.0)), "a Sun has no place");
+    }
+
+    /// A lamp riding on a Keyframed piece is judged where the piece has taken it: carried out of the
+    /// room into rock, it is in rock then and not before.
+    #[test]
+    fn a_riding_lamp_is_judged_where_it_was_carried() {
+        let reg = crate::registry();
+        let mut scene = carved(&reg, 300.0);
+        let lamp = add(&mut scene, &reg, LAMP, Vec2::new(0.0, -100.0));
+        let piece = add(&mut scene, &reg, PIECE, Vec2::ZERO);
+        set(&mut scene, piece, SlotId::Moves, "moves", Value::Choice("keyframed".into()));
+        for (t, x) in [(0.0, 0.0), (1.0, 600.0)] {
+            let a = Address { thing: piece, slot: Some(SlotId::Moves), key: "offset".into() };
+            scene.set_key(&reg, &a, t, Value::Vec2([x, 0.0])).unwrap();
+        }
+        let a = Address { thing: piece, slot: Some(SlotId::Moves), key: "turn".into() };
+        scene.set_key(&reg, &a, 0.0, Value::Number(0.0)).unwrap();
+        scene.set_key(&reg, &a, 1.0, Value::Number(90.0)).unwrap();
+        set(&mut scene, lamp, SlotId::Main, "rides", Value::Target(Target::Thing(piece)));
+        let resolved = bpe_core::resolve(&scene, &reg);
+        let carried = lamp_carried(&scene, &resolved, lamp, 1.0).unwrap();
+        assert!(carried.distance(Vec2::new(700.0, 0.0)) < 1.0, "taken along and turned: {carried}");
+        assert!(!lamp_in_rock(&scene, &resolved, lamp, 0.0), "in the room at the start");
+        assert!(lamp_in_rock(&scene, &resolved, lamp, 1.0), "carried into rock");
     }
 }

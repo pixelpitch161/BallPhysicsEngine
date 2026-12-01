@@ -160,7 +160,9 @@ pub const SECTION_ORDER: &[&str] = &[
     "Drain",
     "Force",
     "Lamp",
-    // A Water Lamp's flicker (Water review fixes R3).
+    // A Water Lamp's own sections after its Lamp rows (Water review fixes R3).
+    "Its shadows",
+    "Its motion",
     "Flicker",
 ];
 

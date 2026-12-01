@@ -2322,9 +2322,10 @@ Design: `specs/2026-12-01-water-review-fixes-design.md` (R3). Plan, with the cau
   owner number). `LampKind::Point` (kind code 3) lights all round with shadows. `LightLook.ambient_colour` tints
   every place the ambient lights (`back_lit`, `composed`, the mist). `Look.sun_from` is the box a Sun comes into.
 - `lamp_light` is the lamp's geometry, then one `march` per ray (`Ray { vis, tint, tau, caustic }`). A **Sun**
-  starts at its box's edge (`to_box` with `lu.sun`) and, with Shadows on, walks in through the course's rock
-  (`sun_way_in`: owner 0 only, sphere-stepped) to where it first comes out; the soft term skips the face it came
-  out of. Rock further in and every Piece and Wall still shadow. A **Strip** marches four rays to its quarters'
+  starts at its box's edge (`to_box` with `lu.sun`; a point outside the box, past the shot, from the course's edge
+  instead) and, with Shadows on, walks in through the course's rock (`sun_way_in`: owner 0 only, sphere-stepped) to
+  where it first comes out; the soft term skips the face it came out of (only when it did come through rock, and
+  while nothing is nearer than that face's plane, so a slanted Sun through a side wall is even, not streaked). Rock further in and every Piece and Wall still shadow. A **Strip** marches four rays to its quarters'
   middles, each as soft as its quarter is wide from the point (`k = far / quarter`), so its penumbra is one even
   ramp as wide as the strip.
 - **Lone drops** take only what they cover: a march step adds `a x mix((1 - e^(-σ lump)) / lump, σ, smoothstep(0.25,
@@ -2343,18 +2344,19 @@ Design: `specs/2026-12-01-water-review-fixes-design.md` (R3). Plan, with the cau
 
 ### The kit (`modules/water/{look,looks}.rs`, `things/water/look.rs`)
 
-- `LampCard`: Cone edge (Spot), Reach and Falloff (Spot, Strip, Point), Shadow colour and strength (with Shadows),
-  Position (`offset`, keyframable, group Motion) and Rides on (a Target, group Motion), Flicker (Amount, Speed,
-  Seed; group Flicker, a new section in `bpe-core` `SECTION_ORDER`), and two hidden settings, Waits for room and Put
-  at. `WaterLightCard` gains Ambient colour. Every new number is keyframable; none changes the physics print.
+- `LampCard`: Cone edge (Spot), Reach and Falloff (Spot, Strip, Point), Shadow colour and strength (with Shadows;
+  section "Its shadows"), Position (`offset`, keyframable) and Rides on (a Target; section "Its motion"), Flicker
+  (Amount, Speed, Seed; section "Flicker"), and two hidden settings, Waits for room and Put at. The three sections
+  are new in `bpe-core` `SECTION_ORDER`, after Lamp, so the card reads Lamp first. `WaterLightCard` gains Ambient colour. Every new number is keyframable; none changes the physics print.
 - `look_of`: a lamp's place is its place plus Position at `time`; Rides on gives the owner number (its place among
   the enabled Pieces and Walls, from 1); Flicker multiplies Brightness with the Balls' Candle flicker (pure in time);
-  `sun_from` is the keyed shot (`keyed_shot`). `lamp_place`, `lamp_at`, `Solidity` (the carved mask, cutting
-  pieces, and pieces and walls that aren't glass, at a time), `in_rock` and `lamp_in_rock` (not a Sun, Shadows on).
-- `apply_look` puts each lamp at the open place nearest its share of the shot (8 px rings: first 24 px clear, then
-  8, then any). In a course with nothing open it puts the lamp at its share with Waits for room on and Put at
+  `sun_from` is the keyed shot (`keyed_shot`). `lamp_place`, `lamp_at`, `lamp_carried` (its place taken on by its
+  Keyframed part's pose since its start), `Solidity` (the carved mask, cutting pieces, and pieces and walls that
+  aren't glass, at a time), `in_rock` and `lamp_in_rock` (not a Sun, Shadows on, where its part has carried it).
+- `apply_look` puts each lamp at the open place nearest its share of the shot (`nearest_open`: 8 px rings, each
+  place's openness taken once, first 24 px clear, then 8, then any). In a course with nothing open it puts the lamp at its share with Waits for room on and Put at
   noted; `settle_lamps` moves each waiting lamp still at Put at (and with no Position) into the nearest open place
-  once there is one, and clears every flag: a lamp moved by hand stays.
+  once there is one (looked for within a screen and a half), and clears every flag: a lamp moved by hand stays.
 
 ### The editor (`bpe-studio water_mode/{stage,held,lamp_handles,solid_edit,picture}.rs`, `inspector/water_lamp.rs`)
 
@@ -2362,7 +2364,9 @@ Design: `specs/2026-12-01-water-review-fixes-design.md` (R3). Plan, with the cau
   picture last posed it, `StagePicture::carrying`). A Point shows short rays; a lamp in rock a red ring and cross.
 - **Handles** (Select, the picked lamp): a Spot's tip (Aim), its cone's side ends (Spread), the Reach ring; a
   Strip's ends (Length) and tick (Aim); a Sun's arrow (Aim). They write through `set_or_key` (a key at the playhead
-  when keyed); Shift turns in 15 degree steps. `solid_edit::select` asks `lamp_handles::grab_at` first.
+  when keyed); Shift turns in 15 degree steps. `solid_edit::select` takes a press on a lamp's dot first
+  (`lamp_handles::dot_at`), then a piece's or wall's handles, markers and bodies, and the Reach ring last
+  (`ring_at`); a click on the ring keeps the lamp picked.
 - **Dragging a lamp** (`drag_lamp`) takes the point back from its part's carry, then keys Position when it is
   keyed, else moves its place (less Position); it clears Waits for room. `lamp_handles::settle` runs each frame
   after the tools, so lamps settle in the same frame (and undo step) as the carve that makes the first room.
@@ -2383,7 +2387,7 @@ Design: `specs/2026-12-01-water-review-fixes-design.md` (R3). Plan, with the cau
   churned), fizz only where churned, a riding lamp); test 21 rewritten (a lone drop's shadow is deepest under it
   and fades smoothly, no dashes); the old test 15 (fizz in still water) is gone.
 - `bpe-kit`: `the_lamps_essentials_reach_the_look`, `flicker_is_pure_in_time`, `a_lamp_rides_on_the_part_it_names`,
-  `a_lamp_in_rock_is_found`, `a_looks_lamps_go_in_the_open`, `lamps_wait_for_the_first_room`,
+  `a_lamp_in_rock_is_found`, `a_riding_lamp_is_judged_where_it_was_carried`, `a_looks_lamps_go_in_the_open`, `lamps_wait_for_the_first_room`,
   `a_lamp_moved_by_its_position_stays`.
 - `bpe-studio`: `lamp_tests` (handles set Aim, Spread and Reach and key a keyed Aim; dragging a lamp keys a keyed
   Position; the light keeps its quality while only the light changes), inspector `a_lamp_in_rock_says_it_lights_nothing`,
@@ -2391,8 +2395,10 @@ Design: `specs/2026-12-01-water-review-fixes-design.md` (R3). Plan, with the cau
 
 ### Known, left for later
 
-- `lamp_in_rock` reads a riding lamp's place before its part carries it (a part moving through rock is rare).
-- A Sun's box is the shot; a course wider than the shot still lights from the shot's edge (the rock past it is
-  walked through).
+- `lamp_in_rock` carries a lamp only by its part's keys: a Driven or tipping part's moves are the water's, so a lamp
+  riding one is judged at its place.
+- A Sun lights the shot from the shot's edge, so a part just past the shot's side throws no shadow into it until
+  the camera brings it in (the decision in the design); on the stage, past the shot, the Sun comes from the
+  course's edge.
 - The stage's markers follow a part only as the draft's picture last posed it (the Final view shows the final's
   water, the markers the draft's poses).

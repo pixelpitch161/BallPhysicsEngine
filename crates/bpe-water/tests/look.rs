@@ -1234,7 +1234,9 @@ fn ambient_colour_tints_the_ambient() {
 
 /// Test 28: A Sun comes into a closed room through the rock over it (its light starts at the shot's
 /// edge and comes in where the rock ends), while a ledge of rock and a piece in the room still cast
-/// their shadows.
+/// their shadows. Slanted, through the room's side wall, its light is even (no streaks off the face
+/// it came out of); and past the side of a shot narrower than the course it comes from the course's
+/// edge, so the piece there still shadows.
 #[test]
 fn a_sun_comes_in_through_the_roof() {
     let Some(gpu) = card() else { return };
@@ -1242,18 +1244,42 @@ fn a_sun_comes_in_through_the_roof() {
     let ledge = Solid::rect(Vec2::new(-300.0, 0.0), Vec2::new(-100.0, 30.0), true, 0.0);
     let mut solids = sets::carved(&[room], 12.0);
     solids.push(ledge);
-    let mut field = SolidField::build_least(screen(), &solids, 12.0);
+    // (As a course's carving gives it: the rock's distance reaches only its band.)
+    let band = SolidField::BAND;
+    let mut field = SolidField::from_distance(screen(), |p, least| {
+        solids.iter().map(|s| s.distance(p, least)).fold(SolidField::FAR, f32::min).clamp(-band, band)
+    });
     let piece = Solid::rect(Vec2::new(100.0, -120.0), Vec2::new(300.0, -80.0), true, 0.0);
     field.add_part(&Part { solids: vec![piece], cut: Vec::new(), wetting: 1.0 }, 1, 12.0);
     let sun = Lamp { kind: LampKind::Sun, aim: 90.0, colour: [1.0; 3], softness: 0.1, ..Lamp::default() };
     let mut d = Drawn::new(&gpu, &field, &[]);
-    d.draw(View::screen(0.25), &dark(vec![sun], Quality::Good));
+    d.draw(View::screen(0.25), &dark(vec![sun.clone()], Quality::Good));
     let open = lit(&d, Vec2::new(0.0, 500.0));
     assert!(open > 0.3, "the closed room is lit by the Sun over it: {open}");
     let under_ledge = lit(&d, Vec2::new(-200.0, 200.0));
     assert!(under_ledge < 0.1 * open, "the ledge shadows the floor under it: {under_ledge} against {open}");
     let under_piece = lit(&d, Vec2::new(200.0, 200.0));
     assert!(under_piece < 0.1 * open, "the piece shadows the floor under it: {under_piece} against {open}");
+    // (Slanted from the upper right: below and right of the piece's shadow its light comes in through
+    // the room's right wall, and is the same all over.)
+    let slanted = Lamp { aim: 120.0, ..sun };
+    d.draw(View::screen(0.25), &dark(vec![slanted.clone()], Quality::Good));
+    let even: Vec<f32> = [300.0, 400.0, 500.0]
+        .iter()
+        .flat_map(|&y| (3..=7).map(move |k| Vec2::new(50.0 * k as f32, y)))
+        .map(|p| lit(&d, p))
+        .collect();
+    let (least, most) = even.iter().fold((f32::MAX, 0.0f32), |(a, b), &v| (a.min(v), b.max(v)));
+    assert!(least > 0.9 * most && most > 0.5 * open, "even light through the side wall: {even:?}");
+    // (A course wider than the shot: past the shot's side the Sun comes from the course's edge, so
+    // the piece there still shadows the floor under it, and the open floor beside that is lit.)
+    let mut narrow = dark(vec![slanted], Quality::Good);
+    narrow.sun_from = Some((Vec2::new(-540.0, -960.0), Vec2::new(0.0, 960.0)));
+    d.draw(View::screen(0.25), &narrow);
+    let beside = lit(&d, Vec2::new(300.0, 500.0));
+    assert!(beside > 0.5 * open, "past the shot the open floor is lit: {beside} against {open}");
+    let under_piece = lit(&d, Vec2::new(60.0, 200.0));
+    assert!(under_piece < 0.1 * beside, "past the shot the piece still shadows: {under_piece} against {beside}");
 }
 
 /// Test 29: A Strip's shadow under a block has a penumbra as wide as the strip: the light across the

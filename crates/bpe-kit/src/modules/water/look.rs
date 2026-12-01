@@ -343,19 +343,19 @@ pub struct LampCard {
     #[setting(label = "Softness", range(0, 1), span(0, 1), keyframe, group = "Lamp")]
     pub softness: f32,
     /// The course and the pieces throw shadows in its light.
-    #[setting(label = "Shadows", group = "Shadows")]
+    #[setting(label = "Shadows", group = "Its shadows")]
     pub shadows: bool,
     /// The colour its shadows take: black blocks its light.
-    #[setting(label = "Shadow colour", when = "shadows", keyframe, group = "Shadows")]
+    #[setting(label = "Shadow colour", when = "shadows", keyframe, group = "Its shadows")]
     pub shadow_colour: Color,
     /// How much of its light its shadows take.
-    #[setting(label = "Shadow strength", when = "shadows", range(0, 1), span(0, 1), keyframe, group = "Shadows")]
+    #[setting(label = "Shadow strength", when = "shadows", range(0, 1), span(0, 1), keyframe, group = "Its shadows")]
     pub shadow_strength: f32,
     /// How far it is from its place.
-    #[setting(label = "Position", unit = "px", keyframe, group = "Motion")]
+    #[setting(label = "Position", unit = "px", keyframe, group = "Its motion")]
     pub offset: Vec2,
     /// A moving Piece or Wall it rides on, keeping its place on it (Itself: it stays where it is).
-    #[setting(label = "Rides on", group = "Motion")]
+    #[setting(label = "Rides on", group = "Its motion")]
     pub rides: Target,
     /// How much it flickers: 0 steady.
     #[setting(label = "Flicker", range(0, 1), span(0, 1), keyframe, group = "Flicker")]
