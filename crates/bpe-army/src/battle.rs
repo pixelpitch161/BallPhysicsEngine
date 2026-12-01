@@ -2,6 +2,7 @@
 
 use bpe_core::maths::Maths;
 
+use crate::luck::{For, luck};
 use crate::setup::facing_at_start;
 use crate::{Kind, STEPS_PER_SECOND, Setup, Side};
 
@@ -193,6 +194,7 @@ impl Battle {
                     let ox = (col as f32 - (s.wide - 1) as f32 / 2.0) * k.spacing;
                     let oy = (rank as f32 - (s.deep - 1) as f32 / 2.0) * k.spacing;
                     let (x, y) = slot(&q, ox, oy);
+                    let cool = luck(setup.luck, 0, fighters.len() as u32, For::StartWait) * 1.2;
                     fighters.push(Fighter {
                         x,
                         y,
@@ -204,7 +206,7 @@ impl Battle {
                         alive: true,
                         ox,
                         oy,
-                        cool: 0.0,
+                        cool,
                         charged: false,
                     });
                 }
@@ -352,6 +354,18 @@ mod tests {
             assert!((b.squads()[0].facing - want).abs() < 1e-6, "{side:?}");
             assert!(b.fighters().iter().all(|f| (f.facing - want).abs() < 1e-6));
         }
+    }
+
+    #[test]
+    fn the_first_wait_comes_from_luck() {
+        let cools = |luck| -> Vec<f32> {
+            Battle::new(&Setup { luck, ..setups::get("spears_spears") }).fighters.iter().map(|f| f.cool).collect()
+        };
+        let one = cools(1);
+        assert!(one.iter().all(|c| (0.0..1.2).contains(c)));
+        assert!(one.iter().any(|&c| c != one[0]), "each fighter waits its own time");
+        assert_eq!(one, cools(1));
+        assert_ne!(one, cools(2));
     }
 
     #[test]

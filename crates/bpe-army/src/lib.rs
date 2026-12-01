@@ -14,9 +14,11 @@
 
 mod battle;
 mod kinds;
+mod luck;
 mod setup;
 #[cfg(feature = "test-setups")]
 pub mod setups;
+mod strikes;
 
 pub use battle::{Arrow, Battle, Fallen, Fighter, Outcome, Squad, SquadState};
 pub use kinds::{Kind, KindValues, Side};
