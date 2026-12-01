@@ -413,15 +413,17 @@ fn with_twin(stroke: Stroke, mirror: Option<f32>) -> Vec<Stroke> {
 }
 
 /// Puts `strokes` on the end of the carving as one undo step (on the course as it is now: an undo made
-/// while painting is kept). Strokes with no points are left out, and none at all is no step.
-pub(super) fn add_strokes(studio: &mut Studio, strokes: &[Stroke]) {
+/// while painting is kept). Strokes with no points are left out, and none at all is no step. Says
+/// whether any went on.
+pub(super) fn add_strokes(studio: &mut Studio, strokes: &[Stroke]) -> bool {
     let strokes: Vec<Stroke> = strokes.iter().filter(|s| !s.points.is_empty()).cloned().collect();
     if strokes.is_empty() {
-        return;
+        return false;
     }
     let mut all = water::carving_of(&studio.scene);
     all.list.extend(strokes);
     carve(studio, all);
+    true
 }
 
 /// Puts `strokes` on the Course's Carving card (adding the card to a Course from before it) as

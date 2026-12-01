@@ -134,8 +134,8 @@ pub struct Stroke {
     pub square: bool,
     /// Water mode's carving: the points are closed outlines (each ring ends with its own first point
     /// again; a last ring left open closes by itself) and the stroke is what is inside them by the
-    /// even-odd rule, grown by `size`, instead of a brush dragged along them. Saved and hashed only
-    /// when on.
+    /// nonzero winding rule (a ring running the other way round inside another is a hole), grown by
+    /// `size`, instead of a brush dragged along them. Saved and hashed only when on.
     #[serde(default, skip_serializing_if = "is_false")]
     pub closed: bool,
 }

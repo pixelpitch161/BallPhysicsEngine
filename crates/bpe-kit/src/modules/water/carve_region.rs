@@ -25,10 +25,10 @@ pub const SMOOTH_BY: (f32, f32, f32) = (1.0, 48.0, 8.0);
 pub struct Region {
     /// Open room (else rock).
     pub open: bool,
-    /// Its outline and its holes' outlines, world pixels (inside by the even-odd rule).
-    pub rings: Vec<Vec<Vec2>>,
     /// The outline of what it joins once it is the other kind: itself and everything of the other kind
-    /// touching it (for rock, the rooms round it; for a room, the rock round it and its islands).
+    /// touching it (for rock, the rooms round it; for a room, the rock round it and its islands), world
+    /// pixels. An outline runs one way round and a hole's the other, as every ring walked here does (what
+    /// is inside always on the same side).
     pub joined: Vec<Vec<Vec2>>,
 }
 
@@ -56,6 +56,52 @@ impl CarveMask {
 
     /// The open room or the rock joined to world point `p` (the sample nearest it, on the course).
     pub fn region_at(&self, p: Vec2) -> Option<Region> {
+        let (open, member, v) = self.members_at(p)?;
+        // What it joins: the other kind's samples joined to it (each of its neighbours is), signed for
+        // that kind, with its own samples deep inside.
+        let other: Vec<f32> = v.iter().zip(&member).map(|(d, m)| if *m { BAND } else { -*d }).collect();
+        let mut joined = member.clone();
+        let mut stack: Vec<(u32, u32)> = (0..self.rows)
+            .flat_map(|y| (0..self.cols).map(move |x| (x, y)))
+            .filter(|(x, y)| member[(y * self.cols + x) as usize])
+            .collect();
+        while let Some((x, y)) = stack.pop() {
+            let mut visit = |x: u32, y: u32| {
+                let i = (y * self.cols + x) as usize;
+                // (Rock is 0 or below, open room above 0.)
+                let of_the_other_kind = if open { other[i] >= 0.0 } else { other[i] > 0.0 };
+                if !joined[i] && of_the_other_kind {
+                    joined[i] = true;
+                    stack.push((x, y));
+                }
+            };
+            if x > 0 {
+                visit(x - 1, y);
+            }
+            if x + 1 < self.cols {
+                visit(x + 1, y);
+            }
+            if y > 0 {
+                visit(x, y - 1);
+            }
+            if y + 1 < self.rows {
+                visit(x, y + 1);
+            }
+        }
+        let joined = self.contours(&joined, &other);
+        Some(Region { open, joined })
+    }
+
+    /// The region's own outline and its holes' (for tests: only what it joins is carved).
+    #[cfg(test)]
+    fn own_rings(&self, p: Vec2) -> Vec<Vec<Vec2>> {
+        let (_, member, v) = self.members_at(p).unwrap();
+        self.contours(&member, &v)
+    }
+
+    /// Whether the sample nearest `p` is open, the samples of its kind joined to it, and every sample's
+    /// distance signed so that kind is 0 or above.
+    fn members_at(&self, p: Vec2) -> Option<(bool, Vec<bool>, Vec<f32>)> {
         if !p.is_finite() {
             return None;
         }
@@ -90,40 +136,19 @@ impl CarveMask {
                 visit(x, y + 1);
             }
         }
-        let rings = self.contours(&member, &v);
-        // What it joins: the other kind's samples joined to it (each of its neighbours is), signed for
-        // that kind, with its own samples deep inside.
-        let other: Vec<f32> = v.iter().zip(&member).map(|(d, m)| if *m { BAND } else { -*d }).collect();
-        let mut joined = member.clone();
-        let mut stack: Vec<(u32, u32)> = (0..self.rows)
-            .flat_map(|y| (0..self.cols).map(move |x| (x, y)))
-            .filter(|(x, y)| member[(y * self.cols + x) as usize])
-            .collect();
-        while let Some((x, y)) = stack.pop() {
-            let mut visit = |x: u32, y: u32| {
-                let i = (y * self.cols + x) as usize;
-                // (Rock is 0 or below, open room above 0.)
-                let of_the_other_kind = if open { other[i] >= 0.0 } else { other[i] > 0.0 };
-                if !joined[i] && of_the_other_kind {
-                    joined[i] = true;
-                    stack.push((x, y));
-                }
-            };
-            if x > 0 {
-                visit(x - 1, y);
-            }
-            if x + 1 < self.cols {
-                visit(x + 1, y);
-            }
-            if y > 0 {
-                visit(x, y - 1);
-            }
-            if y + 1 < self.rows {
-                visit(x, y + 1);
-            }
-        }
-        let joined = self.contours(&joined, &other);
-        Some(Region { open, rings, joined })
+        Some((open, member, v))
+    }
+
+    /// What the outline `ring` encloses (the nonzero rule: where it loops over itself too), as rings that
+    /// cross neither themselves nor each other, walked on the samples of a course of `size`: a lasso or
+    /// polygon that crosses itself, whose own edges would leave faces inside what it digs.
+    pub fn untangled(size: Vec2, ring: &[Vec2]) -> Vec<Vec<Vec2>> {
+        let mut shape = CarveMask::rock(size);
+        shape.apply(&super::carve_shapes::outline_stroke(ring, 0.0, false));
+        // (A sample on one of its edges inside what it encloses is open by 0: counted in, or the edge
+        // would cut a crack into the ring.)
+        let member: Vec<bool> = shape.open.iter().map(|d| *d >= 0.0).collect();
+        shape.contours(&member, &shape.open)
     }
 
     /// Every face of the course blurred by `by` world pixels (a Gaussian's spread, kept to
@@ -327,9 +352,10 @@ mod tests {
         let mask = ring_of_brush();
         let island = mask.region_at(Vec2::ZERO).unwrap();
         assert!(!island.open);
-        assert_eq!(island.rings.len(), 1, "one outline, no holes");
+        let rings = mask.own_rings(Vec2::ZERO);
+        assert_eq!(rings.len(), 1, "one outline, no holes");
         // Its outline is on the ring's inner face, about 188 px out.
-        for p in &island.rings[0] {
+        for p in &rings[0] {
             near(p.length(), 188.0, 1.5);
         }
         let dug = with(&mask, island.flipped());
@@ -355,7 +381,7 @@ mod tests {
         let mask = carved(vec![box_stroke(Vec2::new(-300.0, -200.0), Vec2::new(300.0, 400.0), 30.0, false)]);
         let room = mask.region_at(Vec2::new(10.0, 10.0)).unwrap();
         assert!(room.open);
-        assert_eq!(room.rings.len(), 1);
+        assert_eq!(mask.own_rings(Vec2::new(10.0, 10.0)).len(), 1);
         let filled = with(&mask, room.flipped());
         assert!(!filled.any_open(), "no sample is open");
         assert!(filled.open.iter().all(|d| *d < -0.5), "no hairline where the face was");
@@ -370,7 +396,11 @@ mod tests {
         let mask = carved(vec![room, pillar, chamber]);
         let around = mask.region_at(Vec2::new(300.0, 0.0)).unwrap();
         assert!(around.open);
-        assert_eq!(around.rings.len(), 2, "the room's outline and the pillar's");
+        let rings = mask.own_rings(Vec2::new(300.0, 0.0));
+        assert_eq!(rings.len(), 2, "the room's outline and the pillar's");
+        // They run opposite ways round, so the pillar is a hole.
+        let turn = |r: &Vec<Vec2>| (0..r.len()).map(|i| r[i].perp_dot(r[(i + 1) % r.len()])).sum::<f32>().signum();
+        assert_eq!(turn(&rings[0]), -turn(&rings[1]));
         let filled = with(&mask, around.flipped());
         assert!(filled.at(Vec2::new(300.0, 0.0)) < 0.0 && filled.at(Vec2::new(-200.0, -300.0)) < 0.0);
         assert!(filled.at(Vec2::ZERO) > 0.0, "the chamber stays open");
@@ -385,7 +415,7 @@ mod tests {
             assert!(dug.at(p) > 40.0, "{p} {}", dug.at(p));
         }
         // Its rings stay on the faces.
-        for p in around.rings.iter().flatten() {
+        for p in rings.iter().flatten() {
             assert!(mask.at(*p).abs() < 0.5, "{p} {}", mask.at(*p));
         }
     }
@@ -396,14 +426,14 @@ mod tests {
         let mask = carved(vec![room]);
         let rock = mask.region_at(Vec2::new(400.0, 800.0)).unwrap();
         assert!(!rock.open);
-        assert_eq!(rock.rings.len(), 2, "the course's edge and the room");
+        assert_eq!(mask.own_rings(Vec2::new(400.0, 800.0)).len(), 2, "the course's edge and the room");
         let dug = with(&mask, rock.flipped());
         for p in [Vec2::new(400.0, 800.0), Vec2::ZERO, Vec2::new(536.0, 0.0), Vec2::new(-530.0, -950.0)] {
             assert!(dug.at(p) > 0.0, "{p}");
         }
         // An all-rock course's one region is the whole course.
         let rock = CarveMask::rock(SCREEN).region_at(Vec2::ZERO).unwrap();
-        assert!(!rock.open && rock.rings.len() == 1);
+        assert!(!rock.open && CarveMask::rock(SCREEN).own_rings(Vec2::ZERO).len() == 1);
         assert!(with(&CarveMask::rock(SCREEN), rock.flipped()).at(Vec2::ZERO) > 0.0);
     }
 

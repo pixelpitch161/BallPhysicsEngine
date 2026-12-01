@@ -1,5 +1,6 @@
 //! Shapes carved into a course (water fixes R2): a box, an oval and any outline as `closed` strokes
-//! (the inside of their rings by the even-odd rule, grown by `size`), and the mirror image of a stroke.
+//! (the inside of their rings by the nonzero winding rule, grown by `size`), and the mirror image of a
+//! stroke.
 //! The Carve tool's shape tools, Fill area, Smooth all and the starting rooms all make their strokes
 //! here, so the editor and the kit carve the same.
 
@@ -75,8 +76,28 @@ pub fn oval_points(r: f32) -> usize {
     (n as usize).clamp(16, 256)
 }
 
-/// `stroke` mirrored about the line `x = middle` (a closed stroke stays closed; its rings run the other
-/// way, which the even-odd rule doesn't mind).
+/// Whether the closed outline `ring` crosses itself (two of its edges that don't share a corner meet).
+pub fn crosses_itself(ring: &[Vec2]) -> bool {
+    let n = ring.len();
+    if n < 4 {
+        return false;
+    }
+    let edge = |i: usize| (ring[i], ring[(i + 1) % n]);
+    let side = |a: Vec2, b: Vec2, p: Vec2| (b - a).perp_dot(p - a);
+    (0..n).any(|i| {
+        let (a, b) = edge(i);
+        // (Edge i meets edges i - 1 and i + 1 at its own corners.)
+        (i + 2..n).filter(|j| (j + 1) % n != i).any(|j| {
+            let (c, d) = edge(j);
+            let (s1, s2) = (side(a, b, c), side(a, b, d));
+            let (s3, s4) = (side(c, d, a), side(c, d, b));
+            (s1 > 0.0) != (s2 > 0.0) && (s3 > 0.0) != (s4 > 0.0) && s1 != 0.0 && s3 != 0.0
+        })
+    })
+}
+
+/// `stroke` mirrored about the line `x = middle` (a closed stroke stays closed; all its rings run the
+/// other way, so its holes are still holes).
 pub fn mirrored(stroke: &Stroke, middle: f32) -> Stroke {
     let points = stroke.points.iter().map(|p| [2.0 * middle - p[0], p[1]]).collect();
     Stroke { points, ..stroke.clone() }
@@ -181,13 +202,54 @@ mod tests {
         near(mask.at(Vec2::ZERO), -BAND, 0.0);
         near(mask.at(Vec2::new(90.0, 0.0)), -10.0, 0.3);
         near(mask.at(Vec2::new(130.0, 0.0)), 30.0, 0.3);
-        // An outer ring and an inner one: a frame, its middle left as rock.
+        // An outer ring and an inner one running the other way round: a frame, its middle left as rock.
         let outer = vec![Vec2::splat(-400.0), Vec2::new(400.0, -400.0), Vec2::splat(400.0), Vec2::new(-400.0, 400.0)];
-        let inner = vec![Vec2::splat(-100.0), Vec2::new(100.0, -100.0), Vec2::splat(100.0), Vec2::new(-100.0, 100.0)];
-        let frame = carved(vec![rings_stroke(&[outer, inner], 0.0, false)]);
+        let inner = vec![Vec2::splat(-100.0), Vec2::new(-100.0, 100.0), Vec2::splat(100.0), Vec2::new(100.0, -100.0)];
+        let frame = carved(vec![rings_stroke(&[outer.clone(), inner], 0.0, false)]);
         for p in [Vec2::ZERO, Vec2::new(90.0, 0.0), Vec2::new(130.0, 0.0), Vec2::new(390.0, 390.0)] {
             near(frame.at(p), mask.at(p), 0.3);
         }
+        // Mirrored, every ring runs the other way and the hole is still a hole.
+        let twin = carved(vec![mirrored(&rings_stroke(&[outer, inner_of_frame()], 0.0, false), 0.0)]);
+        assert!(twin.at(Vec2::ZERO) < 0.0 && twin.at(Vec2::new(300.0, 0.0)) > 0.0);
+    }
+
+    fn inner_of_frame() -> Vec<Vec2> {
+        vec![Vec2::splat(-100.0), Vec2::new(-100.0, 100.0), Vec2::splat(100.0), Vec2::new(100.0, -100.0)]
+    }
+
+    #[test]
+    fn a_lasso_that_loops_over_itself_is_dug_where_it_loops() {
+        // Round a 200 px circle once and a quarter more, as a hand carries on past where it started.
+        let points: Vec<Vec2> = (0..=100)
+            .map(|i| {
+                let (sin, cos) = (std::f32::consts::TAU * 1.25 * i as f32 / 100.0).det_sin_cos();
+                Vec2::new(cos, sin) * 200.0
+            })
+            .collect();
+        assert!(crosses_itself(&points));
+        // As drawn it is open everywhere it went round (where it loops too)...
+        let inside = [Vec2::ZERO, Vec2::new(120.0, 120.0), Vec2::new(170.0, 40.0), Vec2::new(-150.0, 0.0)];
+        let mask = carved(vec![outline_stroke(&points, 0.0, false)]);
+        for p in inside {
+            assert!(mask.at(p) > 0.0, "{p} {}", mask.at(p));
+        }
+        // ...and untangled it is one outline, with no face left where it crossed itself.
+        let rings = CarveMask::untangled(SCREEN, &points);
+        assert_eq!(rings.len(), 1);
+        assert!(!crosses_itself(&rings[0]));
+        let mask = carved(vec![rings_stroke(&rings, 0.0, false)]);
+        for p in inside {
+            assert!(mask.at(p) > 20.0, "{p} {}", mask.at(p));
+        }
+        near(mask.at(Vec2::new(200.0, 0.0)), 0.0, 0.5);
+        // A figure of eight digs both loops.
+        let eight =
+            [Vec2::new(-200.0, -100.0), Vec2::new(200.0, 100.0), Vec2::new(200.0, -100.0), Vec2::new(-200.0, 100.0)];
+        assert!(crosses_itself(&eight) && !crosses_itself(&inner_of_frame()));
+        let mask = carved(vec![rings_stroke(&CarveMask::untangled(SCREEN, &eight), 0.0, false)]);
+        assert!(mask.at(Vec2::new(-150.0, 0.0)) > 0.0 && mask.at(Vec2::new(150.0, 0.0)) > 0.0);
+        assert!(mask.at(Vec2::new(0.0, -50.0)) < 0.0, "not between the loops");
     }
 
     #[test]

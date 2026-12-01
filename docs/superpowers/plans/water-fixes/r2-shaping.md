@@ -229,7 +229,7 @@ helpers).
 ### Task 6: notes, full checks, review, merge
 
 - [x] `docs/notes/water.md` "R2: shaping (as built)"; this plan's "As built".
-- [ ] `cargo fmt`, clippy with warnings as errors, the focused tests; push; one Opus review; fix; full CI green;
+- [x] `cargo fmt`, clippy with warnings as errors, the focused tests; push; one Opus review; fix; full CI green;
   merge; message the coordinator (R2 unblocks R5).
 
 ## As built
@@ -251,3 +251,9 @@ Built as planned, with these changes (the full picture is in `docs/notes/water.m
 - **Working light** is applied to the draft's look only (not the Final view's picture of the final) and never in
   Grade mode, whose stage draws through the same `stage::water`.
 - **The chooser's room tiles** are 90 px wide, seven in one row under the looks, the words on hover.
+- **After review**: closed strokes use the nonzero winding rule instead of even-odd (a mirrored frame kept its hole
+  only by luck of direction before; rooms and holes now run opposite ways), and a lasso or polygon that crosses itself
+  is untangled when let go (`CarveMask::untangled`), because the distance to all its edges left a face inside the open
+  area where it crossed. A polygon ends on a double-click only on its last corner (egui calls any two quick clicks a
+  double-click), an unfinished polygon is rebuilt after an undo, a double-click on Fill area flips once, and the
+  restarted draft's look gets the working light too.

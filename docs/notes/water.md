@@ -2319,9 +2319,14 @@ but one field.
 
 - **Closed strokes** (`bpe-core value.rs`): `Stroke.closed` (saved and hashed only when on). Its points are rings,
   each ending with its own first point again (a last ring left open closes by itself, `carve::rings_of`); the
-  stroke is their inside by the even-odd rule grown by `size` (0 is the outline itself), dug or filled (`erase`) with
-  the brush's combine. `CarveMask::closed_shape` works each sample's distance to the edges within reach and the
-  inside by crossings along each row; a square brush means nothing on a closed stroke.
+  stroke is their inside by the **nonzero winding** rule (a ring running the other way round inside another is a
+  hole, and a mirrored stroke, every ring reversed, keeps its holes) grown by `size` (0 is the outline itself), dug or
+  filled (`erase`) with the brush's combine. `CarveMask::closed_shape` works each sample's distance to the edges within
+  reach and the inside by the crossings along each row, each counting +1 or -1 by its direction; a square brush means
+  nothing on a closed stroke. A lasso or polygon that **crosses itself** is untangled when let go
+  (`carve_shapes::crosses_itself`, `CarveMask::untangled`: the outline carved alone and the rings of what it opened):
+  as drawn, the distance to its edges counts the edges inside the open area where it crossed, which leaves a face
+  there the water would feel.
 - **Shapes** (`bpe-kit modules/water/carve_shapes.rs`): `rings_stroke`, `outline_stroke`, `box_stroke` (a rounded
   box is the box drawn in by its corner and grown back out, the corner kept to half the shorter side), `oval_stroke`
   (enough points to stay within `OVAL_TOLERANCE` 0.25 px, 16 to 256, `det_sin_cos`/`det_acos`), `mirrored`,
@@ -2344,12 +2349,14 @@ but one field.
   can find it); `start_water_scene` is it with All rock.
 - **The editor** (`bpe-studio water_mode/carve_tool.rs`, `carve_shapes.rs`): `CarveTool` Brush, Box, Oval, Polygon,
   Lasso, Fill area as painted 22 px icons. Box and Oval drag corner to corner (Shift square or round), Polygon clicks
-  corners (double-click, Enter or a click on the first corner ends it, three corners at least, Shift keeps the next
-  edge on the top bar's angle step), Lasso draws round an area and never snaps; corners land on the grid with
+  corners (Enter, a click on the first corner, or a double-click on the last corner ends it, three corners at least;
+  egui counts any two quick clicks as a double-click, so quick clicks elsewhere keep adding corners; Shift keeps the
+  next edge on the top bar's angle step; an unfinished polygon is rebuilt on the course when an undo or another edit
+  changes it), Lasso draws round an area and never snaps; corners land on the grid with
   snapping on. Alt does the other of Dig and Fill (so in Carve Alt doesn't hold the grid off); for Polygon it counts
   at the first corner. Escape drops a shape, another tool drops it. Each shape is one undo step with its twin;
   nothing that encloses no area (or a box under a pixel either way) is carved. Fill area with Mirror flips the area
-  where the mirrored click lands only when that is still of the clicked kind. The stage shows the shape's outline,
+  where the mirrored click lands only when that is still of the clicked kind; a double-click on it flips once. The stage shows the shape's outline,
   "240 × 360 px" in a pill while dragging, "180 px, 45°" for a polygon's next edge, a cross at the landing point and
   Mirror's dashed line.
 - **The strip**: the six icons, a Fill toggle (not for Fill area), the tool's settings (Brush: Size, Hardness,
@@ -2360,7 +2367,8 @@ but one field.
   900). Smooth all and Clear to rock say so and add no undo step when nothing is carved.
 - **Working light** (on by default, the editor's own): `carve_tool::working_light` gives the draft's look on the stage
   `LightLook::default()` (Ambient 1) with its quality kept and no lamps, only with Carve in hand and never in Grade
-  mode, the Final view, finals or exports. The scene is not changed.
+  mode, the Final view, finals or exports; the look shown while a restarted draft catches up gets it too. The scene
+  is not changed.
 - **The New Water scene page** (`chooser.rs`): a "Start from" row of the seven rooms under the looks, each a picture
   of its mask in the picked look's rock colour (`room_openness` worked out once a run per room, a texture per room
   and look, both in egui's temp data), its name, and what it is on hover. `NewScene.room` goes to
@@ -2369,12 +2377,14 @@ but one field.
 ### Tests
 
 - `bpe-core` `a_closed_outline_is_saved_and_hashed_only_when_on`; `bpe-kit` `modules::water::carve` (closed fills,
-  holes, a dot, painting a shape or with a mirror equals building its strokes), `carve_shapes`, `carve_region` (an
+  holes and mirrored holes, a dot, painting a shape or with a mirror equals building its strokes), `carve_shapes` (a
+  lasso that loops over itself, a figure of eight), `carve_region` (rings run opposite ways round, an
   island dug out with no seam, a room filled with no hairline, a room round a pillar with a chamber, the rock at the
   edge, Smooth all keeps faces and 24 px openings), `rooms`, `things::water` `a_starting_room_is_carved_before_the_look`.
 - `bpe-studio water_mode::carve_tests`: each tool and its settings, Box (grid, Shift, Alt, Corner, one undo step, a
-  tiny one), Oval, Polygon (double-click, Enter, first corner, Escape, two corners, Alt), Lasso, Fill area (and with
-  Mirror), Mirror with the brush and a box (preview equals the result), the Helpers menu, Working light, the strip's
+  tiny one), Oval, Polygon (double-click, Enter, first corner, Escape, two corners, Alt, quick clicks, follows an
+  undo), Lasso (and carried on past its start), Fill area (and with Mirror, a double-click), Mirror with the brush and
+  a box (preview equals the result), the Helpers menu, Working light, the strip's
   rows; `chooser` (the seven rooms, a room's picture); `app::water_tests::a_new_water_scene_starts_carved_as_the_room_picked`.
 
 ### Known, left for later

@@ -92,10 +92,11 @@ impl CarveMask {
         Some((area, g))
     }
 
-    /// The inside of `rings` (even-odd) grown by the brush's radius, over `area`: `radius + distance` to
-    /// the nearest ring edge inside, `radius - distance` outside, the distance held at the brush's reach
-    /// (past it the stroke changes nothing). Each edge visits only the samples within the reach of it;
-    /// the inside is counted by crossings along each row of samples.
+    /// The inside of `rings` (nonzero winding: a ring running the other way round inside another is a
+    /// hole, and a lasso that loops over itself is inside where it loops) grown by the brush's radius,
+    /// over `area`: `radius + distance` to the nearest ring edge inside, `radius - distance` outside, the
+    /// distance held at the brush's reach (past it the stroke changes nothing). Each edge visits only the
+    /// samples within the reach of it; the winding is counted by crossings along each row of samples.
     fn closed_shape(&self, rings: &[Vec<Vec2>], brush: &Brush, area: &Area) -> Vec<f32> {
         let reach = brush.reach();
         let mut dist = vec![reach; area.len()];
@@ -110,24 +111,27 @@ impl CarveMask {
             }
         }
         let mut g = vec![0.0; area.len()];
-        let mut crossings: Vec<f32> = Vec::new();
+        // Each crossing of a row: where, and which way the edge runs (down +1, up -1).
+        let mut crossings: Vec<(f32, i32)> = Vec::new();
         for y in area.y0..=area.y1 {
             let row = self.lo.y + y as f32 * STEP;
             crossings.clear();
             for (a, b) in rings.iter().flat_map(|r| ring_edges(r)) {
                 if (a.y > row) != (b.y > row) {
-                    crossings.push(a.x + (row - a.y) * (b.x - a.x) / (b.y - a.y));
+                    let way = if b.y > a.y { 1 } else { -1 };
+                    crossings.push((a.x + (row - a.y) * (b.x - a.x) / (b.y - a.y), way));
                 }
             }
-            crossings.sort_by(f32::total_cmp);
-            let mut left = 0;
+            crossings.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+            let (mut left, mut winding) = (0, 0);
             for x in area.x0..=area.x1 {
                 let at = self.lo.x + x as f32 * STEP;
-                while left < crossings.len() && crossings[left] < at {
+                while left < crossings.len() && crossings[left].0 < at {
+                    winding += crossings[left].1;
                     left += 1;
                 }
                 let i = area.index(x, y);
-                g[i] = brush.radius + if left % 2 == 1 { dist[i] } else { -dist[i] };
+                g[i] = brush.radius + if winding != 0 { dist[i] } else { -dist[i] };
             }
         }
         g

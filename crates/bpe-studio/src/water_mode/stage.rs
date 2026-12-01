@@ -359,9 +359,15 @@ pub(super) fn water(ui: &Ui, studio: &mut Studio, view: &CourseView, room: Rect)
     job.follow(target);
     let restarting = studio.water_draft.setup.as_ref().is_some_and(|s| s.print != job.plays());
     // (Until the new body comes, the old one keeps the look its liquids were numbered for, with
-    // the finish as it is now, so Grade mode's changes show meanwhile.)
+    // the finish and the light as they are now, so Grade mode's changes show meanwhile and a working
+    // light goes with the Carve tool.)
     let mut look = match (restarting, studio.water_draft.picture.last_look()) {
-        (true, Some(last)) => Look { finish: look_here.finish.clone(), ..last.clone() },
+        (true, Some(last)) => Look {
+            finish: look_here.finish.clone(),
+            light: look_here.light.clone(),
+            lamps: look_here.lamps.clone(),
+            ..last.clone()
+        },
         _ => look_here,
     };
     super::carve_tool::working_light(studio, &mut look);

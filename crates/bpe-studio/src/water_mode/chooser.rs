@@ -120,10 +120,11 @@ const LOOK_TILE: Vec2 = Vec2::new(162.0, 150.0);
 const LOOK_PICTURE: f32 = 78.0;
 const WIDTH: f32 = 2.0 * KIND_TILE.x + 12.0;
 /// The seven rooms in one row across the page.
-const ROOM_TILE: Vec2 = Vec2::new(90.0, 146.0);
+const ROOM_TILE: Vec2 = Vec2::new(90.0, 142.0);
 const ROOM_GAP: f32 = (WIDTH - 7.0 * ROOM_TILE.x) / 6.0;
-/// A room's picture: the course, upright.
-const ROOM_PICTURE: Vec2 = Vec2::new(56.25, 100.0);
+/// A room's picture: the course, upright (9:16, so a pixel of it at `ROOM_PIXELS` is a square ten of the
+/// course's across).
+const ROOM_PICTURE: Vec2 = Vec2::new(54.0, 96.0);
 
 /// Shows the chooser as a dialog and says how it was answered, if it was.
 pub fn show(ctx: &egui::Context, chooser: &mut Chooser) -> Option<ChooserOutcome> {

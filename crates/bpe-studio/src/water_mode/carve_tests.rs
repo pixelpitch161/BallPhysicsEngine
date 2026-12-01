@@ -236,6 +236,48 @@ fn escape_drops_a_polygon_and_two_corners_carve_nothing() {
 }
 
 #[test]
+fn quick_clicks_add_corners_and_a_double_click_ends_only_on_the_last() {
+    let mut h = carve_with(water_studio(), CarveTool::Polygon);
+    let v = view(&h);
+    // Three corners clicked quickly: egui counts the later two as double-clicks, which don't end it.
+    let corners = [Vec2::new(-200.0, -200.0), Vec2::new(200.0, -150.0), Vec2::new(0.0, 250.0)];
+    wait(&mut h);
+    for p in corners {
+        let at = v.to_screen(p);
+        h.hover_at(at);
+        h.step();
+        button(&mut h, at, true);
+        button(&mut h, at, false);
+    }
+    h.run();
+    assert!(carving(h.state()).is_empty(), "not ended");
+    assert_eq!(h.state().water_stage.painting.as_ref().map(|p| p.corners.len()), Some(3));
+    h.key_press(egui::Key::Enter);
+    h.run();
+    same(&carving(h.state())[0], &outline_stroke(&corners, 0.0, false));
+}
+
+#[test]
+fn an_unfinished_polygon_follows_an_undo() {
+    let mut h = carve_with(water_studio(), CarveTool::Box);
+    drag_world(&mut h, Vec2::new(-100.0, -100.0), Vec2::new(100.0, 100.0), egui::Modifiers::NONE);
+    assert_eq!(carving(h.state()).len(), 1);
+    h.get_by_role_and_label(Role::Button, "Polygon").click();
+    h.run();
+    for p in [Vec2::new(200.0, 300.0), Vec2::new(400.0, 300.0), Vec2::new(300.0, 500.0)] {
+        click_world(&mut h, p);
+    }
+    let shown = |h: &Harness<Studio>| h.state().water_stage.painting.as_ref().unwrap().mask().at(Vec2::ZERO);
+    assert!(shown(&h) > 0.0, "the box shows while the polygon is made");
+    assert!(h.state_mut().undo());
+    h.run();
+    assert!(shown(&h) < 0.0, "the box is gone from the picture too");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(carving(h.state()).len(), 1, "only the polygon");
+}
+
+#[test]
 fn a_lasso_digs_what_it_goes_round() {
     let mut h = carve_with(water_studio(), CarveTool::Lasso);
     let v = view(&h);
@@ -252,6 +294,20 @@ fn a_lasso_digs_what_it_goes_round() {
     // A line there and back goes round nothing.
     drag_through(&mut h, &[path[0], path[1], path[0]], egui::Modifiers::NONE);
     assert_eq!(carving(h.state()).len(), 1);
+    // Carried a quarter round past where it started, it digs what it went round with no face left
+    // along the line it closed on.
+    let middle = Vec2::new(0.0, 450.0);
+    let past: Vec<Pos2> = (0..=30)
+        .map(|i| {
+            let a = std::f32::consts::TAU * 1.25 * i as f32 / 30.0;
+            v.to_screen(middle + Vec2::new(a.cos(), a.sin()) * 150.0)
+        })
+        .collect();
+    drag_through(&mut h, &past, egui::Modifiers::NONE);
+    assert_eq!(carving(h.state()).len(), 2);
+    let m = mask(&carving(h.state()));
+    let by_the_closing_line = middle + Vec2::new(80.0, 80.0);
+    assert!(m.at(by_the_closing_line) > 25.0, "{}", m.at(by_the_closing_line));
 }
 
 #[test]
@@ -271,6 +327,11 @@ fn fill_area_digs_an_island_out_then_fills_the_room() {
     assert!(!m.any_open(), "the room is filled");
     assert!(h.state_mut().undo());
     assert_eq!(carving(h.state()).len(), 3, "one undo step each");
+    assert!(h.state_mut().undo());
+    // A double-click flips it once: its second click doesn't flip back the room it made.
+    double_click_world(&mut h, Vec2::ZERO);
+    assert_eq!(carving(h.state()).len(), 3);
+    assert!(mask(&carving(h.state())).at(Vec2::new(250.0, 0.0)) > 40.0);
     // With Mirror, the rock where the mirrored click lands is dug out too (here the island again, as
     // one area).
     let islands = vec![

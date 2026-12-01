@@ -6,8 +6,10 @@
 
 use bpe_core::Strokes;
 use bpe_kit::modules::water::carve_region::SMOOTH_BY;
-use bpe_kit::modules::water::carve_shapes::{box_stroke, course_outline, outline_stroke, oval_stroke, rings_stroke};
-use bpe_kit::modules::water::{CarvePaint, mask_for};
+use bpe_kit::modules::water::carve_shapes::{
+    box_stroke, course_outline, crosses_itself, outline_stroke, oval_stroke, rings_stroke,
+};
+use bpe_kit::modules::water::{CarveMask, CarvePaint, mask_for};
 use bpe_kit::things::water;
 use eframe::egui::{self, Pos2, Rect, Stroke as Line, Ui, vec2};
 use glam::Vec2;
@@ -105,12 +107,24 @@ fn shape_of(studio: &mut Studio, tool: CarveTool) -> Option<&mut Painting> {
 
 /// Puts the shape being made on the carving (when it carves anything) and stops making it.
 fn let_go(studio: &mut Studio, carves: impl Fn(&Painting) -> bool) {
-    if let Some(painting) = studio.water_stage.painting.take() {
+    if let Some(mut painting) = studio.water_stage.painting.take() {
         studio.water_stage.field_version += 1;
         if carves(&painting) {
+            untangle(studio, &mut painting);
             add_strokes(studio, painting.paint.strokes());
         }
     }
+}
+
+/// A lasso or polygon that crosses itself goes on the card as the outline of what it encloses, so its
+/// own edges leave no face inside what it digs.
+fn untangle(studio: &Studio, painting: &mut Painting) {
+    if !matches!(painting.tool, CarveTool::Lasso | CarveTool::Polygon) || !crosses_itself(&painting.corners) {
+        return;
+    }
+    let rings = CarveMask::untangled(painting.paint.before().size, &painting.corners);
+    let fill = studio.water_stage.brush.fill != painting.alt;
+    painting.paint.reset(rings_stroke(&rings, 0.0, fill));
 }
 
 /// Box and Oval: pressed at one corner, dragged to the other.
@@ -186,7 +200,8 @@ pub fn polygon(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &C
     let typing = ui.ctx().text_edit_focused();
     let enter = ui.input(|i| !typing && i.key_pressed(egui::Key::Enter));
     shape_of(studio, CarveTool::Polygon);
-    if response.double_clicked() || enter {
+    keep_up_with_the_carving(studio, view);
+    if enter {
         finish_polygon(studio);
         return;
     }
@@ -196,7 +211,11 @@ pub fn polygon(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &C
     let Some(at) = response.interact_pointer_pos().filter(|p| view.holds(*p)) else { return };
     let corners = studio.water_stage.painting.as_ref().map(|p| p.corners.clone()).unwrap_or_default();
     let to = polygon_corner(studio, view, &corners, view.to_world(at), shift);
-    if corners.len() >= 3 && to == corners[0] {
+    // (egui counts two quick clicks anywhere as a double-click: it ends the polygon only on the corner
+    // just put down, else it is the next corner.)
+    let on_last =
+        corners.last().is_some_and(|c| c.distance(to) < 1e-3 || view.to_screen(*c).distance(at) <= SNAP_REACH);
+    if (response.double_clicked() && on_last) || (corners.len() >= 3 && to == corners[0]) {
         finish_polygon(studio);
         return;
     }
@@ -216,6 +235,22 @@ pub fn polygon(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &C
     }
 }
 
+/// An unfinished polygon's course follows the carving when it changes meanwhile (an undo, a redo), so
+/// the stage never shows a course that is gone.
+fn keep_up_with_the_carving(studio: &mut Studio, view: &CourseView) {
+    if studio.water_stage.painting.is_none() {
+        return;
+    }
+    let now = course_now(studio, view);
+    let mirror = studio.water_stage.brush.mirror_x();
+    if let Some(painting) = studio.water_stage.painting.as_mut()
+        && !std::sync::Arc::ptr_eq(&now, painting.paint.before())
+    {
+        painting.paint = CarvePaint::start_mirrored(now, painting.paint.stroke().clone(), mirror);
+        studio.water_stage.field_version += 1;
+    }
+}
+
 /// Ends the polygon: carved when its corners enclose anything, else dropped.
 pub fn finish_polygon(studio: &mut Studio) {
     let_go(studio, |p| p.tool == CarveTool::Polygon && encloses(&p.corners));
@@ -225,7 +260,8 @@ pub fn finish_polygon(studio: &mut Studio) {
 /// to it. With Mirror the same is done where the mirrored click lands, if it lands on the same kind
 /// (not on what the click just changed).
 pub fn fill_area(response: &egui::Response, studio: &mut Studio, view: &CourseView) {
-    if !response.clicked() {
+    // (A double-click's second click would flip back, and bigger, what its first just flipped.)
+    if !response.clicked() || response.double_clicked() {
         return;
     }
     let Some(at) = response.interact_pointer_pos().filter(|p| view.holds(*p)) else { return };
@@ -238,11 +274,12 @@ pub fn fill_area(response: &egui::Response, studio: &mut Studio, view: &CourseVi
         let twin = mask.region_at(Vec2::new(2.0 * x - at.x, at.y)).filter(|r| r.open == region.open);
         strokes.extend(twin.map(|r| r.flipped()));
     }
-    add_strokes(studio, &strokes);
-    studio.status = match region.open {
-        true => "Filled that room in with rock.".into(),
-        false => "Dug that rock out.".into(),
-    };
+    if add_strokes(studio, &strokes) {
+        studio.status = match region.open {
+            true => "Filled that room in with rock.".into(),
+            false => "Dug that rock out.".into(),
+        };
+    }
 }
 
 /// The carving now, on a course of the scene's size.
