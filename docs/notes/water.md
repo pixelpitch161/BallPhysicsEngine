@@ -2262,7 +2262,7 @@ exported. The video side is in `docs/notes/video.md` ("Water clips"). The old Li
   folder, and in the editor (`WaterStore::keeping`) up to `DRAFTS_KEPT` (3) draft runs by print, each keeping restart
   copies every 2 s (`COPY_EVERY` 120 frames) within `COPIES_MOST` (512 MB), so a scrub back restores the nearest copy
   instead of playing the draft again. `Copies<T>` moved from the studio's draft to `bpe-water copies.rs`.
-- **`DraftRun`** (`water.rs`): a draft's water, solid field, wet marks and follow summary, `to_frame(k, stop)` (back
+- **`DraftRun`** (`water.rs`): a draft's water, solid field, wet marks and follow summary, `run_to(k, stop)` (back
   from the newest copy at or before `k`, else from the start) and `toward(k, stop, until)` (the same with a deadline,
   for the player's run-up). `WaterFrames::prepare/run` is the scene export's frame loop, used by its export and by the
   tests that compare a clip with it.

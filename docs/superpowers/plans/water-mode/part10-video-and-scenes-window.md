@@ -233,7 +233,8 @@ Built as planned, in one branch and one pull request. Where it differs from the 
 
 - **Names**: `ClipChoice { Covered, Draft }` is `ClipFrom { Final, Draft }`; `clip_covered` is `covers`; `on_final()` is
   `from()`; `water_frames(..)` is `WaterFrames::prepare(..)` then `run(..)` (the scene export uses it too); the poster is
-  `bpe_cli::poster` beside `water_clip::still`. `Source::Draft` holds `{ run: Box<DraftRun>, shots, parts }`.
+  `bpe_cli::poster` beside `water_clip::still`. `Source::Draft` holds `{ run: Box<DraftRun>, shots, parts }`, and
+  `DraftRun::to_frame` is `run_to` (clippy's naming rule).
 - **The player's run-up of a draft clip** runs the water straight to the first frame it draws with a deadline
   (`DraftRun::toward`, `WaterClip::advance_until`), so a run taken back from the store starts from its nearest copy
   rather than from frame 0; skipping a frame (the editor fell behind) leaves a draft's water to run on at its next

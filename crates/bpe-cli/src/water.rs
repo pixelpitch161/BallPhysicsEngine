@@ -331,11 +331,11 @@ impl DraftRun {
     /// Plays to water frame `k`: on from where the body is, or, when it is past `k`, again from the
     /// newest copy at or before `k` (else from the start). Gives up with "stopped" between frames
     /// once `stop` is set.
-    pub(crate) fn to_frame(&mut self, k: u32, stop: Option<&AtomicBool>) -> anyhow::Result<()> {
+    pub(crate) fn run_to(&mut self, k: u32, stop: Option<&AtomicBool>) -> anyhow::Result<()> {
         self.toward(k, stop, None).map(|_| ())
     }
 
-    /// [`DraftRun::to_frame`] until `until`: false when the time ran out first (it is somewhere
+    /// [`DraftRun::run_to`] until `until`: false when the time ran out first (it is somewhere
     /// on the way, and a later call carries on).
     pub(crate) fn toward(
         &mut self,
@@ -615,7 +615,7 @@ pub(crate) fn draw_moment(
         }
         Source::Draft { run, shots, parts } => {
             let k = (tau.max(0.0) * 60.0).round() as u32;
-            run.to_frame(k, stop)?;
+            run.run_to(k, stop)?;
             // (The shot reads the map of the frame before the moment: wait for the last ones.)
             for m in run.water.finish_reports() {
                 run.follow.push(&m);

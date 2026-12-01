@@ -33,9 +33,10 @@ pub const NO_CLIPS: &str = "This video has no clips";
 pub const NOT_FOR_VIDEOS: &str = "Stems, MIDI and baking aren't made for a video yet";
 
 /// A clip's pictures: a Balls scene's run and its renderer, or a Water scene's clip (part 10).
+#[allow(clippy::large_enum_variant)] // One a clip on screen: their size doesn't matter.
 enum DrawKind<'a> {
     Balls { maker: FrameMaker<'a>, renderer: Renderer, bake: Option<bpe_gfx::bake::Bake> },
-    Water(Box<WaterClip<'a>>),
+    Water(WaterClip<'a>),
 }
 
 /// A clip being drawn: its scene's pictures at the cover size, and the next scene frame.
@@ -71,7 +72,7 @@ impl<'a> ClipDraw<'a> {
             (Some(from), store) => {
                 let clip = WaterClip::new(device, queue, scene, kit, fit.draw, fps, from, store)?;
                 let first_drawn = clip.run_up_from(first);
-                (DrawKind::Water(Box::new(clip)), first_drawn)
+                (DrawKind::Water(clip), first_drawn)
             }
             (None, _) => {
                 let renderer = Renderer::new(device, fit.draw.0, fit.draw.1);
@@ -138,7 +139,7 @@ impl WaterPlan {
     }
 
     /// Where `clip` (playing `scene`) takes its pictures from: `None` for a Balls scene.
-    fn from_of(&self, video: &Video, clip: &Clip, scene: &Scene, kit: &Kit) -> Option<ClipFrom> {
+    fn source_of(&self, video: &Video, clip: &Clip, scene: &Scene, kit: &Kit) -> Option<ClipFrom> {
         is_water(scene).then(|| {
             self.from.get(&clip.id).copied().unwrap_or_else(|| clip_from(video, clip, scene, kit, &self.finals))
         })
@@ -176,8 +177,8 @@ pub fn water_plan(
     let mut missing: Vec<KeptId> = Vec::new();
     for clip in video.all_clips() {
         let Some(kept) = video.scenes.get(&clip.scene).filter(|k| is_water(&k.scene)) else { continue };
-        if !found.contains_key(&clip.scene) {
-            found.insert(clip.scene, kept_final(&kept.scene, kit, &finals)?);
+        if let std::collections::btree_map::Entry::Vacant(e) = found.entry(clip.scene) {
+            e.insert(kept_final(&kept.scene, kit, &finals)?);
         }
         let f = &found[&clip.scene];
         let (first, frames) = span(clip);
@@ -352,22 +353,20 @@ pub fn arranged_frames(
         let look = look_of(m.kind);
         let old = m.old.filter(|_| look.is_some());
         for on in [old, m.new].into_iter().flatten() {
-            if !draws.contains_key(&on.clip) {
+            if let std::collections::btree_map::Entry::Vacant(e) = draws.entry(on.clip) {
                 let scene = &scenes.main[on.clip];
-                let from = water.from_of(&video, &video.clips[on.clip], scene, kit);
-                let draw = ClipDraw::new(device, queue, scene, kit, out, fps, on.scene_frame, (from, &mut store))?;
-                draws.insert(on.clip, draw);
+                let from = water.source_of(&video, &video.clips[on.clip], scene, kit);
+                e.insert(ClipDraw::new(device, queue, scene, kit, out, fps, on.scene_frame, (from, &mut store))?);
             }
             draws.get_mut(&on.clip).expect("just made").draw_to(device, queue, fps, on.scene_frame)?;
         }
         let tops = on_top_at(&video, frame);
         for t in &tops {
-            if !top_draws.contains_key(&t.top) {
+            if let std::collections::btree_map::Entry::Vacant(e) = top_draws.entry(t.top) {
                 let size = top_size(&video.on_top[t.top], out);
                 let scene = &scenes.tops[t.top];
-                let from = water.from_of(&video, &video.on_top[t.top].clip, scene, kit);
-                let draw = ClipDraw::new(device, queue, scene, kit, size, fps, t.scene_frame, (from, &mut store))?;
-                top_draws.insert(t.top, draw);
+                let from = water.source_of(&video, &video.on_top[t.top].clip, scene, kit);
+                e.insert(ClipDraw::new(device, queue, scene, kit, size, fps, t.scene_frame, (from, &mut store))?);
             }
             top_draws.get_mut(&t.top).expect("just made").draw_to(device, queue, fps, t.scene_frame)?;
         }
@@ -403,9 +402,10 @@ pub fn arranged_frames(
 }
 
 /// A clip's finished picture in the still frame: a Balls scene's renderer, or a Water clip.
+#[allow(clippy::large_enum_variant)] // One a clip on screen: their size doesn't matter.
 enum Still<'a> {
     Balls(Renderer),
-    Water(Box<WaterClip<'a>>),
+    Water(WaterClip<'a>),
 }
 
 impl Still<'_> {
@@ -465,7 +465,7 @@ pub fn still_frame(
             for k in water.run_up_from(*scene_frame)..=*scene_frame {
                 water.draw(device, queue, k, Some(stop))?;
             }
-            drawn.push((Still::Water(Box::new(water)), fit));
+            drawn.push((Still::Water(water), fit));
             continue;
         }
         let mut renderer = Renderer::new(device, fit.draw.0, fit.draw.1);
@@ -626,9 +626,10 @@ struct LiveClip<'a> {
 }
 
 /// A live clip's pictures: a Balls scene's run and renderer, or a Water clip.
+#[allow(clippy::large_enum_variant)] // One a clip on screen: their size doesn't matter.
 enum LiveKind<'a> {
     Balls { maker: FrameMaker<'a>, renderer: Renderer },
-    Water(Box<WaterClip<'a>>),
+    Water(WaterClip<'a>),
 }
 
 impl<'a> LiveClip<'a> {
@@ -649,7 +650,7 @@ impl<'a> LiveClip<'a> {
         if let Some((from, store)) = water {
             let clip = WaterClip::new(device, queue, scene, kit, fit.draw, fps, from, store)?;
             let from = clip.run_up_from(first);
-            let kind = LiveKind::Water(Box::new(clip));
+            let kind = LiveKind::Water(clip);
             return Ok(LiveClip { kind, fit, first, at: 0, earliest: from, from: Some(from) });
         }
         let time = f64::from(first) / f64::from(fps);

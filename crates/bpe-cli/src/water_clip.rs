@@ -273,6 +273,7 @@ impl<'a> WaterClip<'a> {
 /// A Water scene's picture at video time `time` (seconds of its video), at `scale` of its size: its
 /// final's moment when the final covers it, else its draft's (the Scenes window's poster, part 10).
 /// Its RGBA pixels, size and how long it took.
+#[allow(clippy::too_many_arguments)]
 pub fn still(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

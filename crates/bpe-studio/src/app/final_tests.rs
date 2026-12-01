@@ -331,7 +331,8 @@ fn video_export(ui: &mut egui::Ui, s: &mut Studio) {
 #[test]
 fn a_water_clip_plays_its_draft_until_the_final_is_made() {
     use crate::video_mode::VideoPick;
-    let mut studio = small("video");
+    // (The editor is boxed: it is about 190 KB, and a test thread's stack is 2 MB.)
+    let mut studio = Box::new(small("video"));
     studio.new_video();
     let clip = studio.video.video.clips[0].id;
     let kept = studio.video.video.clips[0].scene;
@@ -342,28 +343,25 @@ fn a_water_clip_plays_its_draft_until_the_final_is_made() {
     let found = studio.video.finals.scene(kept).expect("the kept scene's final");
     assert!(!found.status.complete());
     studio.video.pick = VideoPick::Clip(clip);
-    let mut h = harness(studio, egui::vec2(500.0, 900.0), crate::video_mode::inspect::show);
-    h.run();
-    assert!(has(&h, "A Water scene has no sound."));
-    for row in ["Level", "Pan", "Follow video tempo", "Scene song"] {
-        assert!(!has(&h, row), "no {row} row for a Water clip");
-    }
-    assert!(h.query_all_by_label_contains("It plays the scene's draft").next().is_some());
-    let studio = h.into_state();
-
-    let mut h = harness(studio, egui::vec2(800.0, 900.0), video_export);
-    h.run();
-    assert!(has(&h, "FINALS") && has(&h, "Not made for its clips yet"));
-    assert!(has(&h, "Make finals and export") && has(&h, "Export with drafts") && !has(&h, "Export"));
-    assert!(has(&h, "Water scenes have no sound: their clips are silent in the mix."));
-    // While the export makes the final first, the window says which.
-    let sender = h.state_mut().panels.export.pretend_making("Pour scene", 0.5);
-    h.run();
-    assert!(has(&h, "The video exports once its finals are made."));
-    assert!(h.query_all_by_label_contains("Making the final of Pour scene: 50 %").next().is_some());
-    drop(sender);
-    h.run();
-    let mut studio = h.into_state();
+    let studio = look_at(studio, egui::vec2(500.0, 900.0), crate::video_mode::inspect::show, |h| {
+        assert!(has(h, "A Water scene has no sound."));
+        for row in ["Level", "Pan", "Follow video tempo", "Scene song"] {
+            assert!(!has(h, row), "no {row} row for a Water clip");
+        }
+        assert!(h.query_all_by_label_contains("It plays the scene's draft").next().is_some());
+    });
+    let mut studio = look_at(studio, egui::vec2(800.0, 900.0), video_export, |h| {
+        assert!(has(h, "FINALS") && has(h, "Not made for its clips yet"));
+        assert!(has(h, "Make finals and export") && has(h, "Export with drafts") && !has(h, "Export"));
+        assert!(has(h, "Water scenes have no sound: their clips are silent in the mix."));
+        // While the export makes the final first, the window says which.
+        let sender = h.state_mut().panels.export.pretend_making("Pour scene", 0.5);
+        h.run();
+        assert!(has(h, "The video exports once its finals are made."));
+        assert!(h.query_all_by_label_contains("Making the final of Pour scene: 50 %").next().is_some());
+        drop(sender);
+        h.run();
+    });
     studio.panels.export.open = false;
 
     // Made: the clip plays the final, and the video exports from it.
@@ -371,14 +369,27 @@ fn a_water_clip_plays_its_draft_until_the_final_is_made() {
     studio.video_tick(Instant::now() + std::time::Duration::from_secs(2));
     assert_eq!(studio.video.finals.covered(clip), Some(true));
     assert!(studio.video.finals.scene(kept).unwrap().status.complete());
-    let mut h = harness(studio, egui::vec2(800.0, 900.0), video_export);
-    h.run();
-    assert!(has(&h, "Export") && has(&h, "Made") && !has(&h, "Make finals and export"));
-    let mut studio = h.into_state();
+    let mut studio = look_at(studio, egui::vec2(800.0, 900.0), video_export, |h| {
+        assert!(has(h, "Export") && has(h, "Made") && !has(h, "Make finals and export"));
+    });
     studio.video.pick = VideoPick::Clip(clip);
-    let mut h = harness(studio, egui::vec2(500.0, 900.0), crate::video_mode::inspect::show);
+    look_at(studio, egui::vec2(500.0, 900.0), crate::video_mode::inspect::show, |h| {
+        assert!(has(h, "It plays the scene's final."));
+    });
+}
+
+/// Draws `draw` over `studio`, hands the harness to `check` and gives the editor back.
+#[inline(never)]
+fn look_at(
+    studio: Box<Studio>,
+    size: egui::Vec2,
+    draw: fn(&mut egui::Ui, &mut Studio),
+    check: impl FnOnce(&mut Harness<Studio>),
+) -> Box<Studio> {
+    let mut h = harness(*studio, size, draw);
     h.run();
-    assert!(has(&h, "It plays the scene's final."));
+    check(&mut h);
+    Box::new(h.into_state())
 }
 
 /// A Water clip finds no hits (its water isn't run for them), and Edit scene opens its Water scene
