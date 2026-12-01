@@ -262,7 +262,9 @@ fn ruler(ui: &mut Ui, studio: &mut Studio) -> Rect {
 }
 
 /// Paints a clip in its scene's colour with its name (and where in its scene it starts) in `r`.
-fn paint_clip(ui: &Ui, painter: &egui::Painter, video: &Video, clip: &Clip, r: Rect, picked: VideoPick) {
+/// Paints a clip. `draft`: a Water clip its scene's final doesn't cover (it plays the draft), marked
+/// "Draft" at its right (Water mode part 10).
+fn paint_clip(ui: &Ui, painter: &egui::Painter, video: &Video, clip: &Clip, r: Rect, picked: VideoPick, draft: bool) {
     let Some(kept) = video.scenes.get(&clip.scene) else { return };
     let (fill, edge) = style::clip_colours(Some(style::track_color(kept.colour)));
     painter.rect_filled(r, style::RADIUS, fill);
@@ -282,6 +284,19 @@ fn paint_clip(ui: &Ui, painter: &egui::Painter, video: &Video, clip: &Clip, r: R
             egui::FontId::proportional(10.0),
             style::MUTED,
         );
+    }
+    if draft && r.width() > 64.0 {
+        let font = egui::FontId::proportional(10.0);
+        let galley = ui.painter().layout_no_wrap("Draft".into(), font, style::TEXT);
+        let size = galley.size() + egui::vec2(8.0, 2.0);
+        let at = if tall { r.right_top() + egui::vec2(-5.0, 5.0) } else { r.right_center() + egui::vec2(-5.0, 0.0) };
+        let pill = if tall {
+            Rect::from_min_size(Pos2::new(at.x - size.x, at.y), size)
+        } else {
+            Rect::from_min_size(Pos2::new(at.x - size.x, at.y - size.y / 2.0), size)
+        };
+        words.rect_filled(pill, style::RADIUS, style::PILL);
+        words.galley(pill.min + egui::vec2(4.0, 1.0), galley, style::TEXT);
     }
 }
 
@@ -330,7 +345,8 @@ fn on_top_lane(ui: &mut Ui, studio: &mut Studio) {
                 Pos2::new(view.x_of(left, t.clip.start), strip.top() + 3.0),
                 Pos2::new(view.x_of(left, t.clip.end()), strip.bottom() - 3.0),
             );
-            paint_clip(ui, &painter, video, &t.clip, r, picked);
+            let draft = studio.video.finals.covered(t.clip.id) == Some(false);
+            paint_clip(ui, &painter, video, &t.clip, r, picked, draft);
         }
         if video.on_top.is_empty() {
             painter.text(
@@ -369,7 +385,8 @@ fn scenes_lane(ui: &mut Ui, studio: &mut Studio) -> Rect {
         )
     };
     for clip in &video.clips {
-        paint_clip(ui, &painter, video, clip, body(clip.start, clip.end()), picked);
+        let draft = studio.video.finals.covered(clip.id) == Some(false);
+        paint_clip(ui, &painter, video, clip, body(clip.start, clip.end()), picked, draft);
     }
     for i in 1..video.clips.len() {
         if video.overlap(i) <= 0.0 {

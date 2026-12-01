@@ -208,6 +208,8 @@ fn clip(ui: &mut Ui, studio: &mut Studio, id: ClipId, merge: bool) {
     let Some(mut c) = arrange::clip(&studio.video.video, id).cloned() else { return };
     let before = c.clone();
     let scene_name = studio.video.video.scenes.get(&c.scene).map(|k| k.name.clone()).unwrap_or_default();
+    // A Water scene has no sound (Water mode part 10): its clip has no sound rows.
+    let water = studio.video.video.scenes.get(&c.scene).is_some_and(|k| k.scene.sim == bpe_core::SimKind::Water);
     ui.label(RichText::new(format!("Clip of {scene_name}")).size(15.0).color(style::TEXT_STRONG));
     let s = studio.video.video.settings.clone();
     let (bar, beat) = arrange::bar_beat(&s, c.start);
@@ -247,6 +249,9 @@ fn clip(ui: &mut Ui, studio: &mut Studio, id: ClipId, merge: bool) {
             " s",
             "How far into its scene the clip begins.",
         );
+        if water {
+            return;
+        }
         number(ui, "Level", &mut c.level_db, -60.0..=12.0, 0.05, " dB", "The scene's sound in the video's mix.");
         number(
             ui,
@@ -266,7 +271,20 @@ fn clip(ui: &mut Ui, studio: &mut Studio, id: ClipId, merge: bool) {
         style::switch(ui, &mut c.scene_song).labelled_by(song.id);
         ui.end_row();
     });
-    if c.follow_video_tempo {
+    if water {
+        ui.label(RichText::new("A Water scene has no sound.").small().color(style::MUTED));
+        let plays = match studio.video.finals.covered(id) {
+            Some(true) => Some("It plays the scene's final."),
+            Some(false) => Some(
+                "It plays the scene's draft: its final isn't made this far yet. Make it in Build mode, or when exporting.",
+            ),
+            None => None,
+        };
+        if let Some(plays) = plays {
+            ui.label(RichText::new(plays).small().color(style::MUTED));
+        }
+    }
+    if c.follow_video_tempo && !water {
         ui.label(
             RichText::new(format!("This scene plays at the video's {} BPM.", trim_number(s.tempo)))
                 .small()
@@ -279,7 +297,7 @@ fn clip(ui: &mut Ui, studio: &mut Studio, id: ClipId, merge: bool) {
         .scenes
         .get(&c.scene)
         .is_some_and(|k| !crate::mixer::backing::backing_name(&k.scene, &kit).is_empty());
-    if c.scene_song && c.follow_video_tempo && has_song {
+    if c.scene_song && c.follow_video_tempo && has_song && !water {
         ui.label(RichText::new("The scene's song keeps its own speed.").small().color(style::MUTED));
     }
     ui.add_space(8.0);
@@ -600,7 +618,22 @@ fn scene(ui: &mut Ui, studio: &mut Studio, id: KeptId, merge: bool) {
         ui.label("Clips");
         ui.label(RichText::new(clips.to_string()).color(style::MUTED));
         ui.end_row();
+        if let Some(found) = studio.video.finals.scene(id) {
+            ui.label("Final");
+            let made = match (found.status.complete(), found.status.good) {
+                (true, _) => "Made",
+                (false, 0) => "Not made yet",
+                (false, _) => "Partly made",
+            };
+            ui.label(RichText::new(made).color(style::MUTED));
+            ui.end_row();
+        }
     });
+    if studio.video.finals.scene(id).is_some() {
+        ui.label(
+            RichText::new("Its clips play the final where it is made, else the draft.").small().color(style::MUTED),
+        );
+    }
     if clips == 0 {
         ui.label(RichText::new("Not in the video yet: left out when saved.").small().color(style::MUTED));
     }

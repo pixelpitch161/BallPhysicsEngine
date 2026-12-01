@@ -24,6 +24,10 @@ pub fn largest_chunk_bytes() -> usize {
 /// Whether anything in the scene makes sound: an enabled thing with a sound card that is on, or
 /// a backing track that is on and kept in the scene.
 pub fn has_sound(scene: &Scene) -> bool {
+    // (A Water scene has no sound yet, whatever its things hold: Water mode's non-goal.)
+    if scene.sim == bpe_core::SimKind::Water {
+        return false;
+    }
     let backing = scene
         .card(bpe_core::ThingId::ROOT, SlotId::Mixer)
         .map(|c| MixerSettings::from_params(&c.params))

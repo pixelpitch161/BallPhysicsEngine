@@ -2,7 +2,10 @@
 //! mix the two, scenes of another shape cover the video, gaps are black, and the export has
 //! picture and sound and cleans up after itself.
 
-use bpe_cli::arranged::{NO_CLIPS, NOT_FOR_VIDEOS, Player, arranged_frames, clip_scenes, still_frame, tidied};
+use bpe_cli::arranged::{
+    NO_CLIPS, NOT_FOR_VIDEOS, Player, WaterPlan, arranged_frames, clip_scenes, still_frame, tidied,
+};
+use bpe_cli::water_clip::WaterStore;
 use bpe_cli::{Encoder, ExportOptions, FrameMaker, export_arranged, find_ffmpeg};
 use bpe_core::video::{
     Clip, ClipId, KeptId, KeptScene, Layout, OnTopClip, Placement, Transition, TransitionKind, Video,
@@ -23,6 +26,11 @@ fn temp_dir(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// The editor's store for Water clips (these videos have none).
+fn store() -> WaterStore {
+    WaterStore::keeping(WaterPlan::default().finals)
 }
 
 fn gpu() -> (bpe_gfx::wgpu::Device, bpe_gfx::wgpu::Queue) {
@@ -72,12 +80,13 @@ fn video(scenes: Vec<Scene>, clips: &[(u32, f64, f64, f64, TransitionKind)]) -> 
 fn frames(video: &Video, kit: &Kit) -> Vec<Vec<u8>> {
     let (device, queue) = gpu();
     let mut out = Vec::new();
-    let done = arranged_frames(&device, &queue, video, kit, 1.0, PixelLayout::Rgba, None, |i, px| {
-        assert_eq!(i as usize, out.len());
-        out.push(px);
-        true
-    })
-    .unwrap();
+    let done =
+        arranged_frames(&device, &queue, video, kit, 1.0, PixelLayout::Rgba, None, &WaterPlan::default(), |i, px| {
+            assert_eq!(i as usize, out.len());
+            out.push(px);
+            true
+        })
+        .unwrap();
     assert!(done);
     out
 }
@@ -199,7 +208,7 @@ fn a_gap_is_black() {
 fn still(video: &Video, kit: &Kit, frame: u32) -> Vec<u8> {
     let (device, queue) = gpu();
     let stop = std::sync::atomic::AtomicBool::new(false);
-    let (pixels, size) = still_frame(&device, &queue, video, kit, frame, 1.0, &stop).unwrap();
+    let (pixels, size) = still_frame(&device, &queue, video, kit, frame, 1.0, &stop, &mut store()).unwrap();
     assert_eq!(size, (W, H));
     pixels
 }
@@ -235,7 +244,7 @@ fn still_frame_in_a_gap_is_black() {
     assert!(still(&video(vec![], &[]), &kit, 0).chunks(4).all(|px| px == [0, 0, 0, 255]), "an empty video is black");
     let stop = std::sync::atomic::AtomicBool::new(true);
     let (device, queue) = gpu();
-    let stopped = still_frame(&device, &queue, &v, &kit, 5, 1.0, &stop);
+    let stopped = still_frame(&device, &queue, &v, &kit, 5, 1.0, &stop, &mut store());
     assert!(stopped.is_err(), "a stopped ask gives up");
 }
 
@@ -422,7 +431,8 @@ fn player_draws_what_the_still_frame_draws() {
     let stop = std::sync::atomic::AtomicBool::new(false);
     // From the start through the transition, and from partway (a run-up to B's offset).
     for from in [0, 40] {
-        let mut player = Player::new(&device, &v, &scenes, &kit, 1.0);
+        let mut water = store();
+        let mut player = Player::new(&device, &v, &scenes, &kit, 1.0, &mut water);
         assert_eq!(player.size(), (W, H));
         for f in from..from + 34 {
             let got = player.draw(&device, &queue, f, &stop).unwrap();
@@ -441,7 +451,8 @@ fn player_skips_and_still_draws_the_right_frame() {
     let scenes = clip_scenes(&v, &kit);
     let (device, queue) = gpu();
     let stop = std::sync::atomic::AtomicBool::new(false);
-    let mut player = Player::new(&device, &v, &scenes, &kit, 1.0);
+    let mut water = store();
+    let mut player = Player::new(&device, &v, &scenes, &kit, 1.0, &mut water);
     player.draw(&device, &queue, 0, &stop).unwrap();
     for f in 1..20 {
         player.skip(f);
@@ -463,13 +474,15 @@ fn player_makes_the_next_clip_ahead() {
     let scenes = clip_scenes(&v, &kit);
     let (device, queue) = gpu();
     let stop = std::sync::atomic::AtomicBool::new(false);
-    let mut player = Player::new(&device, &v, &scenes, &kit, 1.0);
+    let mut water = store();
+    let mut player = Player::new(&device, &v, &scenes, &kit, 1.0, &mut water);
     player.draw(&device, &queue, 0, &stop).unwrap();
     let later = std::time::Instant::now() + std::time::Duration::from_secs(60);
     player.warm_ahead(&device, &queue, later, &stop).unwrap();
     assert!(player.all_warm(), "the next clip is made and run up");
     // A deadline already past makes the clip but runs nothing.
-    let mut player = Player::new(&device, &v, &scenes, &kit, 1.0);
+    let mut water = store();
+    let mut player = Player::new(&device, &v, &scenes, &kit, 1.0, &mut water);
     player.draw(&device, &queue, 0, &stop).unwrap();
     player.warm_ahead(&device, &queue, std::time::Instant::now(), &stop).unwrap();
     assert!(!player.all_warm(), "a clip partway in waits to be run up");
@@ -574,7 +587,8 @@ fn the_still_frame_and_the_player_draw_on_top_clips_as_the_export_does() {
     let scenes = clip_scenes(&v, &kit);
     let (device, queue) = gpu();
     let stop = std::sync::atomic::AtomicBool::new(false);
-    let mut player = Player::new(&device, &v, &scenes, &kit, 1.0);
+    let mut water = store();
+    let mut player = Player::new(&device, &v, &scenes, &kit, 1.0, &mut water);
     player.draw(&device, &queue, 0, &stop).unwrap();
     let later = std::time::Instant::now() + std::time::Duration::from_secs(60);
     player.warm_ahead(&device, &queue, later, &stop).unwrap();

@@ -2,9 +2,10 @@
 //! thread.
 
 use crate::style;
+use crate::video_mode::finals::FinalRow;
 use bpe_cli::water::WaterSource;
 use bpe_cli::{
-    Encoder, ExportOptions, export_arranged, export_video, find_ffmpeg, frame_count, gpu_encoders, output_size,
+    Encoder, ExportOptions, export_arranged_making, export_video, find_ffmpeg, frame_count, gpu_encoders, output_size,
 };
 use bpe_core::Scene;
 use bpe_core::video::Video;
@@ -16,10 +17,11 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// What the window exports: the scene, or the video Video mode arranges.
+/// What the window exports: the scene, or the video Video mode arranges (with its Water scenes'
+/// finals, Water mode part 10).
 pub enum Subject<'a> {
     Scene { scene: &'a Scene, settings: &'a SceneSettings },
-    Video { video: &'a Video, name: String },
+    Video { video: &'a Video, name: String, water: Vec<FinalRow>, finals: PathBuf },
 }
 
 impl Subject<'_> {
@@ -33,6 +35,14 @@ impl Subject<'_> {
 
     fn is_video(&self) -> bool {
         matches!(self, Subject::Video { .. })
+    }
+
+    /// A video's Water scenes and whether their finals cover their clips.
+    fn water(&self) -> &[FinalRow] {
+        match self {
+            Subject::Video { water, .. } => water,
+            Subject::Scene { .. } => &[],
+        }
     }
 
     /// The width, height and frame rate.
@@ -180,6 +190,20 @@ struct Job {
     cancel: Arc<AtomicBool>,
     receiver: Receiver<anyhow::Result<Encoder>>,
     started: Instant,
+    /// While a video's export makes its Water scenes' finals first: which scene, which of how
+    /// many, and how far (0 to 1).
+    making: Arc<Mutex<Option<MakingNow>>>,
+    /// When making finals for it last went on (the time left counts the frames from then).
+    made_at: Arc<Mutex<Option<Instant>>>,
+}
+
+/// A final a video's export is making first (Water mode part 10).
+#[derive(Clone, Debug, PartialEq)]
+struct MakingNow {
+    scene: String,
+    index: usize,
+    count: usize,
+    share: f32,
 }
 
 impl Default for ExportWindow {
@@ -259,7 +283,24 @@ impl ExportWindow {
             cancel: Arc::default(),
             receiver,
             started: Instant::now(),
+            making: Arc::default(),
+            made_at: Arc::default(),
         });
+        sender
+    }
+
+    /// Makes the window look mid-export making `scene`'s final first (tests).
+    #[cfg(test)]
+    pub(crate) fn pretend_making(
+        &mut self,
+        scene: &str,
+        share: f32,
+    ) -> std::sync::mpsc::Sender<anyhow::Result<Encoder>> {
+        let sender = self.pretend_busy(0, 100);
+        let now = MakingNow { scene: scene.into(), index: 0, count: 1, share };
+        if let Some(job) = &self.job {
+            *job.making.lock().unwrap() = Some(now);
+        }
         sender
     }
 
@@ -563,8 +604,9 @@ impl ExportWindow {
         });
         let scene = match subject {
             Subject::Scene { scene, .. } => *scene,
-            Subject::Video { .. } => {
+            Subject::Video { water, .. } => {
                 self.video_sound(ui);
+                video_water_rows(ui, water);
                 return;
             }
         };
@@ -619,8 +661,25 @@ impl ExportWindow {
         kit: &Arc<Kit>,
     ) {
         if let Some(job) = &self.job {
+            let making = job.making.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(m) = making {
+                let percent = (m.share * 100.0).floor() as u32;
+                let text = if m.count > 1 {
+                    format!("Making the final of {} ({} of {}): {percent} %", m.scene, m.index + 1, m.count)
+                } else {
+                    format!("Making the final of {}: {percent} %", m.scene)
+                };
+                ui.add(egui::ProgressBar::new(m.share).text(text));
+                ui.label(RichText::new("The video exports once its finals are made.").small().color(style::MUTED));
+                if ui.button("Cancel").clicked() {
+                    job.cancel.store(true, Ordering::Relaxed);
+                }
+                ctx.request_repaint_after(Duration::from_millis(250));
+                return;
+            }
             let (done, total) = (job.done.load(Ordering::Relaxed), job.total.load(Ordering::Relaxed).max(1));
-            let elapsed = job.started.elapsed().as_secs_f32();
+            let from = job.made_at.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(job.started);
+            let elapsed = from.elapsed().as_secs_f32();
             let left = if done > 10 { elapsed / done as f32 * (total - done) as f32 } else { f32::NAN };
             let text = if left.is_finite() {
                 format!("Frame {done} of {total} · about {} left", minutes(left))
@@ -636,6 +695,8 @@ impl ExportWindow {
         }
         if let Some(water) = self.water.clone().filter(|_| !subject.is_video()) {
             self.water_buttons(ui, ctx, &water, subject, base_dir, kit);
+        } else if subject.water().iter().any(|r| !r.covered) {
+            self.video_water_buttons(ui, ctx, subject, base_dir, kit);
         } else {
             let export = style::primary_button("Export").fill(style::TEXT).min_size(egui::vec2(120.0, 32.0));
             let empty = subject.frames() == 0 && subject.is_video();
@@ -644,7 +705,9 @@ impl ExportWindow {
                 ui.label(RichText::new("Add a clip first").small().color(style::MUTED));
             }
             if button.clicked() {
-                self.start(ctx, subject, base_dir, kit, None);
+                // (A video's Water clips all play their finals then.)
+                let water = (!subject.water().is_empty()).then_some(WaterSource::Final);
+                self.start(ctx, subject, base_dir, kit, water);
             }
         }
         match &self.finished {
@@ -732,6 +795,35 @@ impl ExportWindow {
         ui.label(RichText::new(format!("Making the final takes {}.", water.making_words)).small().color(style::MUTED));
     }
 
+    /// A video whose Water scenes' finals don't all cover their clips: Make finals and export, or
+    /// Export with drafts (each clip plays its final where it is made, else its draft).
+    fn video_water_buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        subject: &Subject,
+        base_dir: Option<&Path>,
+        kit: &Arc<Kit>,
+    ) {
+        let ready = self.ffmpeg.is_some();
+        ui.horizontal(|ui| {
+            let make =
+                style::primary_button("Make finals and export").fill(style::TEXT).min_size(egui::vec2(180.0, 32.0));
+            let make = ui.add_enabled(ready, make).on_hover_text(
+                "Make the final of each Water scene that isn't made for its clips, then export the video from them.",
+            );
+            if make.clicked() {
+                self.start(ctx, subject, base_dir, kit, Some(WaterSource::MakeFinal));
+            }
+            let draft = ui
+                .add_enabled(ready, egui::Button::new("Export with drafts").min_size(egui::vec2(0.0, 32.0)))
+                .on_hover_text("Export now: the Water clips whose finals aren't made play their quick, coarse drafts.");
+            if draft.clicked() {
+                self.start(ctx, subject, base_dir, kit, Some(WaterSource::Draft));
+            }
+        });
+    }
+
     /// Says the final couldn't be made for the export.
     pub(crate) fn water_make_failed(&mut self, why: &str) {
         let headline = format!("The final couldn't be made: {why}");
@@ -763,11 +855,17 @@ impl ExportWindow {
         }
         let mut options = self.options(&path, ffmpeg);
         let mut frames = subject.frames();
-        if let (Some(source), Some(info)) = (water, &self.water) {
+        if let (Some(source), Some(info)) = (water, &self.water)
+            && !subject.is_video()
+        {
             options.water = source;
             options.finals = Some(info.finals.clone());
             (options.stems, options.midi, options.bake) = (false, false, None);
             frames = info.frames;
+        }
+        if let (Some(source), Subject::Video { finals, .. }) = (water, subject) {
+            options.water = source;
+            options.finals = Some(finals.clone());
         }
         // Owned copies for the export's thread.
         let work = match subject {
@@ -783,6 +881,9 @@ impl ExportWindow {
             (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(frames)), Arc::new(AtomicBool::new(false)));
         let (sender, receiver) = channel();
         let (d, t, c) = (done.clone(), total.clone(), cancel.clone());
+        let making: Arc<Mutex<Option<MakingNow>>> = Arc::default();
+        let made_at: Arc<Mutex<Option<Instant>>> = Arc::default();
+        let (making_now, made_when) = (making.clone(), made_at.clone());
         std::thread::spawn(move || {
             // A complaint from the graphics card stops the export with it, instead of panicking.
             let gpu_error: Arc<Mutex<Option<String>>> = Arc::default();
@@ -791,15 +892,27 @@ impl ExportWindow {
                 device.on_uncaptured_error(Arc::new(move |error| {
                     seen.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| error.to_string());
                 }));
+                let going = || !c.load(Ordering::Relaxed) && gpu_error.lock().is_ok_and(|e| e.is_none());
                 let progress = |frame, frames| {
+                    // (The finals are made by the first frame.)
+                    *making_now.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     d.store(frame, Ordering::Relaxed);
                     t.store(frames, Ordering::Relaxed);
                     ctx.request_repaint();
-                    !c.load(Ordering::Relaxed) && gpu_error.lock().is_ok_and(|e| e.is_none())
+                    going()
+                };
+                let mut making = |m: &bpe_cli::arranged::Making| {
+                    let now = MakingNow { scene: m.scene.to_string(), index: m.index, count: m.count, share: m.share };
+                    *making_now.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+                    *made_when.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                    ctx.request_repaint();
+                    going()
                 };
                 match &work {
                     Work::Scene(scene) => export_video(&device, &queue, scene, &kit, &options, progress),
-                    Work::Video(video) => export_arranged(&device, &queue, video, &kit, &options, progress),
+                    Work::Video(video) => {
+                        export_arranged_making(&device, &queue, video, &kit, &options, &mut making, progress)
+                    }
                 }
             });
             let gpu_error = gpu_error.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -811,7 +924,7 @@ impl ExportWindow {
             ctx.request_repaint();
         });
         self.finished = None;
-        self.job = Some(Job { path, done, total, cancel, receiver, started: Instant::now() });
+        self.job = Some(Job { path, done, total, cancel, receiver, started: Instant::now(), making, made_at });
     }
 }
 
@@ -837,6 +950,28 @@ fn water_rows(ui: &mut egui::Ui, water: &WaterExport) {
         ui.label(RichText::new("None yet: the video has a silent track").color(style::MUTED));
         ui.end_row();
     });
+}
+
+/// A video's FINALS rows (Water mode part 10): each Water scene its clips play, and whether its
+/// final is made for them.
+fn video_water_rows(ui: &mut egui::Ui, water: &[FinalRow]) {
+    if water.is_empty() {
+        return;
+    }
+    ui.add_space(8.0);
+    ui.label(RichText::new("FINALS").size(12.0).color(style::MUTED));
+    egui::Grid::new("export-video-finals").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+        for row in water {
+            ui.label(&row.name)
+                .on_hover_text("A Water scene: its clips are drawn from its final, made at Final detail");
+            let words = if row.covered { "Made" } else { "Not made for its clips yet" };
+            ui.label(RichText::new(words).color(style::MUTED));
+            ui.end_row();
+        }
+    });
+    ui.label(
+        RichText::new("Water scenes have no sound: their clips are silent in the mix.").small().color(style::MUTED),
+    );
 }
 
 /// "12", "7.5" seconds.
@@ -1197,6 +1332,8 @@ mod tests {
             cancel: Arc::default(),
             receiver,
             started: Instant::now(),
+            making: Arc::default(),
+            made_at: Arc::default(),
         });
         assert_eq!(window.progress_percent(), Some(25));
         let kit = Arc::new(bpe_kit::kit());

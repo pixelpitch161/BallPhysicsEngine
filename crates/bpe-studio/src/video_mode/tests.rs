@@ -394,7 +394,9 @@ fn the_export_window_exports_the_video_without_stems_or_midi() {
         .allow_missing_glyphs()
         .with_context_setup(style::apply)
         .build_ui(move |ui| {
-            let subject = crate::export_window::Subject::Video { video: &video, name: "Drop Tape".into() };
+            let (water, finals) = (Vec::new(), PathBuf::from("/finals"));
+            let subject =
+                crate::export_window::Subject::Video { video: &video, name: "Drop Tape".into(), water, finals };
             window.show_subject(ui.ctx(), &subject, Some(Path::new("/videos")), &kit);
         });
     h.run();

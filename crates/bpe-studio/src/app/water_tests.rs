@@ -98,20 +98,21 @@ fn opening_a_water_scene_stops_the_ball_jobs_and_a_balls_scene_starts_them_again
 }
 
 #[test]
-fn a_water_scene_cannot_go_in_a_video() {
+fn a_water_scene_goes_in_a_video() {
     let mut studio = Studio::headless_water();
-    // Adding the open scene to a video is refused, and a new video from it starts empty.
+    // The open Water scene is kept in the video as it is, and a new video starts from it.
     let scene = studio.scene.clone();
-    assert!(crate::video_mode::scenes::keep(&mut studio, scene).is_none());
-    assert_eq!(studio.status, "Water scenes can't go in a video yet.");
-    assert!(studio.video.video.scenes.is_empty());
+    let kept = crate::video_mode::scenes::keep(&mut studio, scene).expect("kept");
+    let held = &studio.video.video.scenes[&kept].scene;
+    assert_eq!(held.sim, bpe_core::SimKind::Water);
+    assert!(held.card(bpe_core::ThingId::ROOT, bpe_core::SlotId::Mixer).is_none(), "a Water scene has no mixer");
     studio.new_video();
-    assert!(studio.video.video.scenes.is_empty() && studio.video.video.clips.is_empty());
-    assert_eq!(studio.status, "Started a new video. Water scenes can't go in a video yet.");
-    // A Balls scene is as it was.
-    let mut balls = Studio::headless();
-    balls.new_video();
-    assert_eq!(balls.video.video.scenes.len(), 1);
+    assert_eq!(studio.video.video.scenes.len(), 1);
+    assert_eq!(studio.video.video.clips.len(), 1);
+    assert_eq!(studio.status, "Started a new video with the open scene as its first clip.");
+    let clip = &studio.video.video.clips[0];
+    let length = bpe_kit::video::scene_length(&studio.scene, &studio.kit.registry);
+    assert!((clip.length - length).abs() < 1e-9, "the clip plays the whole water video");
 }
 
 #[test]

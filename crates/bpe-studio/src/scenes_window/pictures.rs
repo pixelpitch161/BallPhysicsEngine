@@ -417,8 +417,8 @@ fn work(
                 let Some(entry) = library::find(id) else { continue };
                 let scene = entry.scene(&kit.registry);
                 let at = entry.info.poster_seconds;
-                let drawn =
-                    bpe_cli::final_frame(&device, &queue, &scene, &kit, at, POSTER_SCALE, Some(false), &shared.quit);
+                // (A Water scene's poster is its final's moment when made, else its draft's: Water mode part 10.)
+                let drawn = bpe_cli::poster(&device, &queue, &scene, &kit, at, POSTER_SCALE, &shared.quit);
                 let drawn = match (drawn, gpu_problem()) {
                     (_, Some(problem)) => Err(problem),
                     (Ok((rgba, size, _)), None) => Ok((rgba, size)),

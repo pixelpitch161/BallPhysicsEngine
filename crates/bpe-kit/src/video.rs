@@ -15,9 +15,17 @@ pub fn scene_settings(scene: &Scene, reg: &Registry) -> SceneSettings {
     resolved.things.get(&ThingId::ROOT).map(|t| SceneSettings::from_params(&t.params)).unwrap_or_default()
 }
 
-/// The scene's Length in seconds.
+/// The seconds a clip of the scene can play: its Length, or for a Water scene the length of its
+/// video (Water mode part 10: slow motion and Un-mix make it longer than its water).
 pub fn scene_length(scene: &Scene, reg: &Registry) -> f64 {
-    f64::from(scene_settings(scene, reg).duration)
+    let resolved = bpe_core::resolve(scene, reg);
+    let settings =
+        resolved.things.get(&ThingId::ROOT).map(|t| SceneSettings::from_params(&t.params)).unwrap_or_default();
+    let length = f64::from(settings.duration);
+    if scene.sim != bpe_core::SimKind::Water {
+        return length;
+    }
+    crate::things::water::draft::Speeds::of(scene, &resolved, length.max(0.0)).video_length(length.max(0.0))
 }
 
 /// Opens a video file and puts its clips inside their limits. Every caller opens videos here.
@@ -273,6 +281,32 @@ mod tests {
         v.clips[0].follow_video_tempo = false;
         let s = scene_settings(&clip_scene(&v, &v.clips[0], &reg), &reg);
         assert_eq!((s.tempo, s.first_beat), (120.0, 0.0));
+    }
+
+    /// A Water scene's clip plays its video (slow motion makes it longer than its water), and the
+    /// clip's copy, at the video's fps and tempo, finds the same final as its kept scene (part 10).
+    #[test]
+    fn a_water_clip_plays_its_video_and_finds_its_kept_scenes_final() {
+        use crate::things::water::make::MakeFinal;
+        let reg = crate::registry();
+        let mut scene = crate::things::water::new_water_scene(&reg, "");
+        scene.things.get_mut(&ThingId::ROOT).unwrap().params.set("duration", Value::Number(4.0));
+        assert!((scene_length(&scene, &reg) - 4.0).abs() < 1e-9);
+        let speed = bpe_core::Address { thing: ThingId::ROOT, slot: Some(SlotId::Water), key: "speed".into() };
+        scene.set_key(&reg, &speed, 0.0, Value::Number(0.5)).unwrap();
+        scene.set_key(&reg, &speed, 1.0, Value::Number(0.5)).unwrap();
+        assert!((scene_length(&scene, &reg) - 8.0).abs() < 1e-3, "{}", scene_length(&scene, &reg));
+        let mut v = video(&reg, &[(1.0, 3.0, 0.5)]);
+        v.scenes.get_mut(&KeptId(0)).unwrap().scene = scene.clone();
+        (v.settings.fps, v.settings.tempo, v.settings.first_beat) = (30, 97.0, 0.25);
+        let copy = clip_scene(&v, &v.clips[0], &reg);
+        assert_ne!(scene_settings(&copy, &reg).fps, scene_settings(&scene, &reg).fps);
+        let print = |s: &Scene| MakeFinal::of(s, &bpe_core::resolve(s, &reg), 4.0).print();
+        assert_eq!(print(&copy), print(&scene), "the clip's copy has its kept scene's physics");
+        // (A Balls scene's length is its Length.)
+        assert!((scene_length(&v.scenes[&KeptId(0)].scene, &reg) - 8.0).abs() < 1e-3);
+        let balls = video(&reg, &[(0.0, 1.0, 0.0)]);
+        assert!((scene_length(&balls.scenes[&KeptId(0)].scene, &reg) - 10.0).abs() < 1e-9);
     }
 
     #[test]

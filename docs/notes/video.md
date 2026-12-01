@@ -236,3 +236,28 @@ Plan: `docs/superpowers/plans/video/part4-on-top-lane.md` (its "Design decisions
   the main picture, border and opacity, still frame and player match the export, a video of only an on-top clip),
   `bpe-studio` `video_mode::` (arrange's lane edits, dropping, dragging onto another row, the inspector's layout,
   moving between lanes, copy and paste on a row).
+
+## Water clips (Water mode part 10, as built)
+
+Plan: `docs/superpowers/plans/water-mode/part10-video-and-scenes-window.md`; the water side is in
+`docs/notes/water.md` ("Part 10").
+
+- **Keeping**: `scenes::keep` and `files::new_video` take a Water scene (no mixer is added to it); a Water clip's
+  scene length is its video length with slow motion and Un-mix.
+- **Drawing** (`bpe-cli arranged.rs`): `ClipDraw` and the player's `LiveClip` hold a Balls run and renderer or a
+  `WaterClip` (`DrawKind`, `LiveKind`); both are made fallibly. A water clip's run-up draws only the frames its Effects
+  remember (frames before only run a draft's water; a final is read at any moment). `arranged_frames(.., &WaterPlan, ..)`,
+  `still_frame(.., store)` and `Player::new(.., store)` take where Water clips come from; the player gives its draft
+  runs back to the store as clips end and when it is dropped.
+- **Export** (`water_plan`, decision 3): `ExportOptions::water` says Final (refuse a clip its final doesn't cover:
+  "The final of {name} isn't made for its clip yet: make it first, or export with drafts."), MakeFinal (make each
+  missing final first, telling `making(&Making { scene, index, count, share })`; `false` stops), or Draft (the final
+  where it covers a clip, else the draft). `export_arranged` is `export_arranged_making` with no one told. The command
+  line makes the finals by default (`--draft`, `--finals DIR`) and prints "making the final of {name} (i of n): N %".
+- **Editor**: `video_mode/finals.rs` `VideoFinals` (refreshed from `video_tick` on every change and at most once a
+  second otherwise, from the editor's finals folder): `covered(clip)`, `scene(kept)`, `rows(video)`. The lanes mark an
+  uncovered water clip "Draft"; the clip inspector hides the sound rows and says whether it plays the final or the
+  draft; the kept scene inspector has a Final line. The Export window lists FINALS for the video's Water scenes and
+  offers **Make finals and export** and **Export with drafts** until every clip is covered, then **Export**; while the
+  export makes a final first its bar says "Making the final of {name}: N %". The still frame's thread keeps a
+  `WaterStore::keeping` for the editor's finals folder (`Still.finals`).

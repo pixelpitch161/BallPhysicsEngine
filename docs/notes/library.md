@@ -155,8 +155,9 @@ added `follow_sound` (a setting follows how loud a shape is: Follow sound's Leve
   picked scene the filters hide isn't previewed; the first scene's clip waits for the posters unless asked for.
 - `filter.rs`: `Filter { level, kind, words }` with `shown`, `level_count`, `kind_count`, `is_clear`.
 - `pictures.rs`: `Pictures`, one thread with its own `headless_device` (FinalFrame's pattern), started on the first
-  ask and ended when the window closes. Posters by `bpe_cli::final_frame` at 1/6 (180 x 320), unbaked; clips by
-  `bpe_cli::preview_clip` at 0.2 (216 x 384), `CLIP_FPS` 24, the last `CLIPS_KEPT` 3 kept while the window is open
+  ask and ended when the window closes. Posters by `bpe_cli::poster` at 1/6 (180 x 320), unbaked (a Water scene's from its final
+  when made, else its draft: Water mode part 10; there are no Water built-ins); clips by
+  `bpe_cli::preview_clip` at 0.2 (216 x 384) (a Water scene's the same way), `CLIP_FPS` 24, the last `CLIPS_KEPT` 3 kept while the window is open
   (closing drops them; posters stay). A thread that dies isn't started again (the window says there's no preview). A newer clip ask cuts the
   one being drawn (tickets drop its late frames); a cut clip starts over when asked again. `Pictures::none()` draws
   nothing (tests, no device) and `with_device` takes a test device.

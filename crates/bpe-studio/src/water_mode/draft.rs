@@ -18,6 +18,7 @@ use std::time::Instant;
 
 use bpe_gfx::wgpu;
 use bpe_kit::things::water::draft::WaterSetup;
+use bpe_water::copies::Copies;
 use bpe_water::draw::{LookDraw, LookGpu, WetField};
 use bpe_water::follow::{FollowFrame, Summary};
 use bpe_water::{SolidField, Water, WaterGpu};
@@ -476,55 +477,6 @@ impl Run {
 /// About how much card memory a copy of `water` takes (`Water::card_bytes`).
 fn copy_size(water: &Water) -> u64 {
     water.card_bytes()
-}
-
-/// The restart copies, oldest first, by the frame they are at.
-struct Copies<T> {
-    list: Vec<(u32, u64, T)>,
-}
-
-impl<T> Default for Copies<T> {
-    fn default() -> Self {
-        Copies { list: Vec::new() }
-    }
-}
-
-impl<T> Copies<T> {
-    fn has(&self, frame: u32) -> bool {
-        self.list.iter().any(|c| c.0 == frame)
-    }
-
-    fn keep(&mut self, frame: u32, size: u64, copy: T) {
-        let at = self.list.partition_point(|c| c.0 < frame);
-        self.list.insert(at, (frame, size, copy));
-    }
-
-    fn drop_after(&mut self, frame: u32) {
-        self.list.retain(|c| c.0 <= frame);
-    }
-
-    fn newest_at_or_before(&self, frame: u32) -> Option<&T> {
-        self.list.iter().rev().find(|c| c.0 <= frame).map(|c| &c.2)
-    }
-
-    /// While the copies take more than `most`, lets every other one go, keeping the first (the
-    /// start) and the newest.
-    fn prune(&mut self, most: u64) {
-        while self.list.len() > 2 && self.list.iter().map(|c| c.1).sum::<u64>() > most {
-            let last = self.list.len() - 1;
-            let mut i = 0;
-            self.list.retain(|_| {
-                let keep = i == 0 || i == last || i % 2 == 0;
-                i += 1;
-                keep
-            });
-        }
-    }
-
-    #[cfg(test)]
-    fn frames(&self) -> Vec<u32> {
-        self.list.iter().map(|c| c.0).collect()
-    }
 }
 
 #[cfg(test)]

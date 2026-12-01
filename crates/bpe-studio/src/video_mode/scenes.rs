@@ -16,13 +16,9 @@ pub fn short_length(seconds: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// Keeps `scene` in the video as one undo step, and picks it. A Water scene is refused (`None`,
-/// with a line saying why): nothing draws one yet, so its clip would be an empty picture.
+/// Keeps `scene` in the video as one undo step, and picks it. A Water scene's clips play its final
+/// when made, else its draft (Water mode part 10).
 pub fn keep(studio: &mut Studio, mut scene: Scene) -> Option<KeptId> {
-    if scene.sim == bpe_core::SimKind::Water {
-        studio.status = crate::app::NO_WATER_VIDEO.into();
-        return None;
-    }
     bpe_kit::ensure_camera(&mut scene, &studio.kit.registry);
     bpe_kit::ensure_mixer(&mut scene, &studio.kit.registry);
     let name = scene.name.clone();

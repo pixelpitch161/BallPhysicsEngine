@@ -2,8 +2,9 @@
 //! (`.ballvideo`) of several scenes.
 
 use anyhow::{Context, bail};
+use bpe_cli::arranged::Making;
 use bpe_cli::water::{self, WaterSource};
-use bpe_cli::{Encoder, ExportOptions, export_arranged, export_video};
+use bpe_cli::{Encoder, ExportOptions, export_arranged_making, export_video};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -14,8 +15,8 @@ Usage:
   bpe-render-next --new <out.mp4> [options]
 
 Without an output name the video is written next to the scene or video file, with the same name.
-A video (several scenes laid out on a song) takes --scale, --frames, --crf, --preset, --ffmpeg
-and --encoder.
+A video (several scenes laid out on a song) takes --scale, --frames, --crf, --preset, --ffmpeg,
+--encoder, --draft and --finals.
 `--new` renders the blank project the editor opens to: Scene settings and a camera.
 
 Options:
@@ -31,8 +32,10 @@ Options:
   --bake           bake the lighting (the cinema render), whatever the Lighting card says
   --live           draw the lighting as the editor does, whatever the Lighting card says
 
-A Water scene is drawn from its final, made first where it is missing or out of date:
-  --draft          draw the draft instead (quick, coarse water)
+A Water scene is drawn from its final, made first where it is missing or out of date (in a
+video, each Water scene's final is made for its clips first):
+  --draft          draw the draft instead (quick, coarse water); in a video, the clips whose
+                   finals are made still play them
   --finals DIR     the finals folder (default: the editor's)";
 
 fn main() {
@@ -124,9 +127,21 @@ fn run() -> anyhow::Result<()> {
         if let Some(ffmpeg) = ffmpeg {
             options.ffmpeg = ffmpeg;
         }
+        options.water = if draft { WaterSource::Draft } else { WaterSource::MakeFinal };
+        options.finals = finals;
         let (device, queue) = bpe_gfx::headless_device().context("no graphics device for rendering")?;
         let started = std::time::Instant::now();
-        let encoder = export_arranged(&device, &queue, &video, &kit, &options, show_progress)?;
+        let mut said = None;
+        let mut making = |m: &Making| {
+            let percent = (m.share * 100.0).floor() as i32;
+            if said != Some((m.index, percent)) {
+                said = Some((m.index, percent));
+                print!("\rmaking the final of {} ({} of {}): {percent} %", m.scene, m.index + 1, m.count);
+                let _ = std::io::stdout().flush();
+            }
+            true
+        };
+        let encoder = export_arranged_making(&device, &queue, &video, &kit, &options, &mut making, show_progress)?;
         println!(
             "\nwrote {} with the {} in {:.1} s",
             output.display(),
