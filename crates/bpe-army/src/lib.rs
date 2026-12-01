@@ -12,13 +12,17 @@
 //! whole stage, in fighter order. So a battle never depends on the order fighters are visited in, and all chance
 //! comes from a hash of (Luck, step, fighter, what it is for), never a shared stream.
 
+mod act;
 mod battle;
+mod grid;
 mod kinds;
 mod luck;
+mod push;
 mod setup;
 #[cfg(feature = "test-setups")]
 pub mod setups;
 mod strikes;
+mod think;
 
 pub use battle::{Arrow, Battle, Fallen, Fighter, Outcome, Squad, SquadState};
 pub use kinds::{Kind, KindValues, Side};

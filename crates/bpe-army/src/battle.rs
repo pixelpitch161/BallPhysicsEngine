@@ -2,9 +2,23 @@
 
 use bpe_core::maths::Maths;
 
+use crate::act::act;
+use crate::grid::Grid;
 use crate::luck::{For, luck};
+use crate::push::{keep_on_the_field, pushes};
 use crate::setup::facing_at_start;
+use crate::think::think;
 use crate::{Kind, STEPS_PER_SECOND, Setup, Side};
+
+/// One step's length in seconds.
+pub(crate) const DT: f32 = 1.0 / STEPS_PER_SECOND as f32;
+
+/// `from` turned towards `to` by at most `most` radians, the short way round.
+pub(crate) fn turn_towards(from: f32, to: f32, most: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let d = ((to - from + PI) % TAU + TAU) % TAU - PI;
+    from + d.clamp(-most, most)
+}
 
 /// One fighter. Fighters are never removed: a fighter that falls or leaves the field stays, not alive.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -152,6 +166,9 @@ pub struct Battle {
     /// `living[living_from[q]..living_from[q + 1]]`.
     pub(crate) living: Vec<u32>,
     pub(crate) living_from: Vec<u32>,
+    /// The living fighters of each side (Blue, Red) by where they stand, as the last stage that built them left
+    /// them.
+    pub(crate) grids: [Grid; 2],
 }
 
 /// Where a fighter's place in its squad's block is, with the block standing where its anchor is.
@@ -225,6 +242,7 @@ impl Battle {
             counts: [0; 2],
             living: Vec::new(),
             living_from: Vec::new(),
+            grids: Default::default(),
         };
         b.census();
         b.both_sides = b.counts.iter().all(|&n| n > 0);
@@ -232,8 +250,37 @@ impl Battle {
     }
 
     /// One step of 1/60 s.
+    ///
+    /// Each stage reads the battle as the stage before left it and gathers its writes, which land after the whole
+    /// stage, in fighter order: (a) the grids of the living; (b) the census (each squad's living count and middle,
+    /// kept from the end of the last step); (c) squads think; (d) fighters act; (f) bodies push apart and stay on
+    /// the field; (h) the census again.
     pub fn step(&mut self) {
-        todo!("task 4")
+        // (a)
+        self.build_grids();
+        // (c)
+        let thoughts: Vec<_> = (0..self.squads.len()).map(|n| think(self, n)).collect();
+        for (n, t) in thoughts.into_iter().enumerate() {
+            self.squads[n] = t.squad;
+        }
+        // (d)
+        let deeds: Vec<_> = (0..self.fighters.len()).map(|i| self.fighters[i].alive.then(|| act(self, i))).collect();
+        for (f, deed) in self.fighters.iter_mut().zip(deeds) {
+            if let Some(d) = deed {
+                (f.x, f.y, f.facing) = (d.x, d.y, d.facing);
+            }
+        }
+        // (f)
+        self.build_grids();
+        let pushed = pushes(self);
+        for (f, (px, py)) in self.fighters.iter_mut().zip(pushed) {
+            f.x += px;
+            f.y += py;
+        }
+        keep_on_the_field(self);
+        // (h)
+        self.step += 1;
+        self.census();
     }
 
     /// Steps until the battle is at `step`. Forwards it steps on; backwards it starts again from the setup, which
@@ -287,6 +334,13 @@ impl Battle {
     /// How the battle ended, once it has. It never changes after.
     pub fn outcome(&self) -> Option<Outcome> {
         self.outcome
+    }
+
+    /// Lists each side's living fighters by where they stand.
+    fn build_grids(&mut self) {
+        for side in Side::ALL {
+            self.grids[side as usize].build(&self.fighters, |f| f.alive && f.side == side);
+        }
     }
 
     /// Counts each squad's living fighters and finds their middle, lists them, and counts each side.
