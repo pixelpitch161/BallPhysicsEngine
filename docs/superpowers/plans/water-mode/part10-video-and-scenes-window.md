@@ -251,3 +251,9 @@ Built as planned, in one branch and one pull request. Where it differs from the 
 - **Tests**: the lone-clip and offset-clip checks and the missing-final check are one test
   (`a_water_clip_draws_as_its_scenes_own_export`, so the final is made once); the studio's water clip tests sit in
   `app/final_tests.rs` beside the part 8 ones (they make a final there with its helpers).
+- **After the review** (eight fixes, one push): a still frame gives its draft runs back whether it was made or
+  stopped; with Un-mix, coverage counts the frames an Effect's run-up draws before the clip; `water_plan` looks only
+  at the frames exported (`--frames`); a Water clip's error isn't retried on the CPU encoder (`water_trouble`); the
+  follow shot of a run gone back to a copy reads the summary only to the water's frame; `VideoFinals::refresh` waits
+  250 ms after a change, skips clip drags and reports when coverage changes, and the still frame is then drawn again;
+  the export's time left counts from when its finals were made.

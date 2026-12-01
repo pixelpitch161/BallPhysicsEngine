@@ -364,10 +364,12 @@ fn a_water_clip_plays_its_draft_until_the_final_is_made() {
     });
     studio.panels.export.open = false;
 
-    // Made: the clip plays the final, and the video exports from it.
+    // Made: the clip plays the final, its still frame is drawn again, and the video exports from it.
+    studio.video.still.pretend_asked((studio.video.revision, 0));
     make(&mut studio);
     studio.video_tick(Instant::now() + std::time::Duration::from_secs(2));
     assert_eq!(studio.video.finals.covered(clip), Some(true));
+    assert_eq!(studio.video.still.asked(), None, "the still frame is drawn again");
     assert!(studio.video.finals.scene(kept).unwrap().status.complete());
     let mut studio = look_at(studio, egui::vec2(800.0, 900.0), video_export, |h| {
         assert!(has(h, "Export") && has(h, "Made") && !has(h, "Make finals and export"));

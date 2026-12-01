@@ -224,9 +224,17 @@ impl Studio {
         // (Water clips' finals are found in the editor's finals folder: Water mode part 10.)
         let session = &mut self.video;
         let finals = &self.water_final.finals;
-        session.finals.refresh(&session.video, revision, &self.kit, finals, now);
+        if session.finals.refresh(&session.video, revision, &self.kit, finals, now, dragging) {
+            // A final made (or cleared) changes what a still frame shows.
+            session.still.ask_again();
+        }
         if session.still.finals.as_deref() != Some(finals.dir()) {
             session.still.finals = Some(finals.dir().to_path_buf());
+        }
+        if session.finals.any()
+            && let Some(ctx) = &self.repaint
+        {
+            ctx.request_repaint_after(super::finals::RECHECK);
         }
         let rested = self.video.playing.rested(revision, dragging, now);
         // While stopped the take is made only when playing starts; playing, once the video rests.

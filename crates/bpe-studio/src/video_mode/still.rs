@@ -117,6 +117,23 @@ impl Still {
         self.worker.get_or_insert_with(|| start(kit.clone(), ctx.clone()))
     }
 
+    /// Has the next [`Still::ask`] draw its frame again, even if it is the one asked last.
+    pub fn ask_again(&mut self) {
+        self.asked = None;
+    }
+
+    /// What was asked last (tests).
+    #[cfg(test)]
+    pub fn asked(&self) -> Option<(u64, u32)> {
+        self.asked
+    }
+
+    /// Pretends `asked` was asked last (tests).
+    #[cfg(test)]
+    pub fn pretend_asked(&mut self, asked: (u64, u32)) {
+        self.asked = Some(asked);
+    }
+
     /// Asks for frame `frame` of `video` at `revision`, unless that is what was asked last.
     pub fn ask(&mut self, video: &Video, revision: u64, frame: u32, kit: &Arc<Kit>, ctx: &egui::Context) {
         if self.asked == Some((revision, frame)) {

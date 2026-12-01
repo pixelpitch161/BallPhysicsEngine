@@ -2256,20 +2256,29 @@ exported. The video side is in `docs/notes/video.md` ("Water clips"). The old Li
   its fps, tempo and backing, so `MakeFinal::print` (and so the final it finds) is the kept scene's.
 - **Final or draft, per clip** (`bpe-cli water_clip.rs`): `covers(status, speeds, fps, first, frames)` asks whether the
   final is good up to the latest water frame the clip shows (`Speeds::reach`, the kit's `draft/slow.rs`: the last
-  frame's water time, or the furthest with Un-mix). A covered clip reads the take (`ClipFrom::Final`); any other plays
-  the scene's draft (`ClipFrom::Draft`, Un-mix left out and held at the water's end, as an exported draft is).
+  frame's water time, or the furthest with Un-mix). With Un-mix it also counts the `MAX_MEMORY` seconds before the clip
+  that its Effects' run-up may draw, as those can show later water. Only the frames exported count (`--frames`). A
+  covered clip reads the take (`ClipFrom::Final`); any other plays the scene's draft (`ClipFrom::Draft`, Un-mix left
+  out and held at the water's end, as an exported draft is).
 - **`WaterStore`** keeps what one graphics card needs between pictures: the water and look programs, the finals
   folder, and in the editor (`WaterStore::keeping`) up to `DRAFTS_KEPT` (3) draft runs by print, each keeping restart
   copies every 2 s (`COPY_EVERY` 120 frames) within `COPIES_MOST` (512 MB), so a scrub back restores the nearest copy
   instead of playing the draft again. `Copies<T>` moved from the studio's draft to `bpe-water copies.rs`.
 - **`DraftRun`** (`water.rs`): a draft's water, solid field, wet marks and follow summary, `run_to(k, stop)` (back
   from the newest copy at or before `k`, else from the start) and `toward(k, stop, until)` (the same with a deadline,
-  for the player's run-up). `WaterFrames::prepare/run` is the scene export's frame loop, used by its export and by the
+  for the player's run-up). The follow shot reads only the summary's frames up to the water's, so a run gone back to
+  a copy frames the shot as a fresh run does. A still frame gives its runs back however it ends (a stopped one too). `WaterFrames::prepare/run` is the scene export's frame loop, used by its export and by the
   tests that compare a clip with it.
 - **`WaterClip`** (`water_clip.rs`): `new(.., size, fps, from, store)`, `draw(n)`, `advance(n)` / `advance_until`,
   `run_up_from(first)` (the frames before `first` its look's Effects remember, the quick run-up's rule, else `first`),
   `renderer()` (the look drawing's own `bpe_gfx::Renderer`, `LookDraw::renderer`, so a water clip is composed or read
   back as a Balls clip is), `read()`, `give_back(store)`. `still(..)` is a Water scene's poster.
+- **Errors**: a Water clip's trouble (`water_clip::water_trouble`: a final or a moment not made, a course too big for
+  the card) isn't tried again on the CPU encoder, and says its own words.
+- **The editor** (`video_mode/finals.rs`): `VideoFinals::refresh` looks at the finals once a second while the video
+  stays as it is (the editor wakes for it), 250 ms after it changes and never during a clip drag. When that changes
+  which clips are covered, the still frame is drawn again. The export's "about N left" counts from when its finals
+  were made.
 - **No sound**: `bpe_sound::has_sound` is false for a Water scene, so its clips are silent in the mix, the Scene
   sound lane finds no hits for them (`hits.rs` doesn't run them) and the clip inspector hides Level, Pan, Follow video
   tempo and Scene song ("A Water scene has no sound.").
@@ -2282,7 +2291,7 @@ exported. The video side is in `docs/notes/video.md` ("Water clips"). The old Li
   `a_water_clip_plays_its_video_and_finds_its_kept_scenes_final`; `bpe-sound` `a_water_clip_is_silent`.
 - `bpe-cli --test water_clips`: a lone clip and an offset clip are the scene's own export frames to the byte, from the
   draft and from the final; a missing final is refused naming the scene, made first with the scene's name told; the
-  still frame (going back through a copy) and the player draw the export's frames; a water clip On top of a Balls
+  still frame (going back through a copy, and keeping its run when stopped) and the player draw the export's frames; a water clip On top of a Balls
   clip; the poster and preview clip; the command line making the final and rendering a video with a Water scene.
 - `bpe-studio`: `a_water_scene_goes_in_a_video`, `final_tests` (`a_water_clip_plays_its_draft_until_the_final_is_made`,
   `a_water_clip_has_no_hits_and_its_scene_opens_in_build_mode`, `the_still_frame_of_a_water_clip_comes_back`),

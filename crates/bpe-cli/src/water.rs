@@ -620,7 +620,10 @@ pub(crate) fn draw_moment(
             for m in run.water.finish_reports() {
                 run.follow.push(&m);
             }
-            let data = FollowData { frames: run.follow.frames(), parts, id: 0 };
+            // (Only the frames the water is at: a run gone back to a copy has summed further, and
+            // the shot is the same as a fresh run's.)
+            let summed = run.follow.frames();
+            let data = FollowData { frames: &summed[..summed.len().min(run.water.frames() as usize)], parts, id: 0 };
             let view = shot_view_following(scene, reg, tau, (width, height), shots, Some(data));
             let water = &run.water;
             let ahead = tau - f64::from(water.frames()) / 60.0;

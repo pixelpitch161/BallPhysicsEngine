@@ -16,6 +16,10 @@ use bpe_kit::things::water::finals::Finals;
 /// How often the finals are looked at again while the video stays as it is.
 pub const RECHECK: Duration = Duration::from_secs(1);
 
+/// How soon after the video changes they are looked at again (a slider moved changes the video
+/// every frame; the folder isn't read each time).
+pub const SOON: Duration = Duration::from_millis(250);
+
 /// The video's Water scenes' finals as last looked at.
 #[derive(Default)]
 pub struct VideoFinals {
@@ -38,17 +42,37 @@ pub struct FinalRow {
 }
 
 impl VideoFinals {
-    /// Looks at the finals in `finals` again for `video` at `revision`, unless that was done less
-    /// than [`RECHECK`] ago.
-    pub fn refresh(&mut self, video: &Video, revision: u64, kit: &Kit, finals: &Finals, now: Instant) {
-        if let Some((r, when)) = self.at
-            && r == revision
-            && now.saturating_duration_since(when) < RECHECK
-        {
-            return;
+    /// Looks at the finals in `finals` again for `video` at `revision`: [`RECHECK`] after the last
+    /// look while the video stays as it is, [`SOON`] after it once it changed, and not while a clip
+    /// is `dragging`. Whether that changed which clips their finals cover (after the first look):
+    /// the still frame is then drawn again.
+    pub fn refresh(
+        &mut self,
+        video: &Video,
+        revision: u64,
+        kit: &Kit,
+        finals: &Finals,
+        now: Instant,
+        dragging: bool,
+    ) -> bool {
+        let Some((r, when)) = self.at else {
+            self.look(video, kit, finals);
+            self.at = Some((revision, now));
+            return false;
+        };
+        let wait = if r == revision { RECHECK } else { SOON };
+        if dragging || now.saturating_duration_since(when) < wait {
+            return false;
         }
+        let before = std::mem::take(&mut self.clips);
         self.look(video, kit, finals);
         self.at = Some((revision, now));
+        self.clips != before
+    }
+
+    /// Whether any of the video's clips is a Water clip (looked at once a second).
+    pub fn any(&self) -> bool {
+        !self.clips.is_empty()
     }
 
     /// Looks at the finals now.

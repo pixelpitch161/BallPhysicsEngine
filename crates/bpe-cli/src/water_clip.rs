@@ -21,7 +21,9 @@ use bpe_kit::things::water::make::this_card;
 use bpe_water::WaterGpu;
 use bpe_water::draw::LookGpu;
 
-use crate::water::{DraftRun, Drawing, Source, TakeReader, WaterVideo, draw_moment};
+use crate::water::{
+    DRAFT_TOO_BIG, DraftRun, Drawing, FINAL_MISSING, FRAME_NOT_MADE, Source, TakeReader, WaterVideo, draw_moment,
+};
 
 /// The most room a draft run's restart copies take on the card in the editor (the editor's own
 /// draft keeps up to 1 GB beside it).
@@ -33,6 +35,13 @@ pub const DRAFTS_KEPT: usize = 3;
 /// from the finals.
 pub fn final_missing_in(name: &str) -> String {
     format!("The final of {name} isn't made for its clip yet: make it first, or export with drafts.")
+}
+
+/// Whether `error` came from a Water clip's water: a final or a moment of it not made, or a course
+/// too big for the card. The CPU encoder would fail the same way, so a video's export doesn't try it.
+pub fn water_trouble(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}");
+    [FINAL_MISSING, FRAME_NOT_MADE, DRAFT_TOO_BIG, bpe_water::TOO_BIG_FOR_CARD].iter().any(|w| text.contains(w))
 }
 
 /// Where a Water clip's pictures come from.
@@ -118,6 +127,15 @@ pub fn kept_final(scene: &Scene, kit: &Kit, finals: &Finals) -> anyhow::Result<K
 /// Whether a final with `status` covers the video frames `first..first + frames` at `fps` of a
 /// scene whose clock is `speeds`: whether it is good for the latest water frame they show.
 pub fn covers(status: &Status, speeds: &Speeds, fps: u32, first: u32, frames: u32) -> bool {
+    // With Un-mix, the frames before `first` that a clip's Effects remember (its run-up, at most
+    // `MAX_MEMORY` seconds) can show later water than the clip does, so they count too.
+    let (first, frames) = if speeds.unmix().is_some() {
+        let back = (f64::from(bpe_gfx::effects::MAX_MEMORY) * f64::from(fps.max(1))).ceil() as u32;
+        let from = first.saturating_sub(back);
+        (from, frames + (first - from))
+    } else {
+        (first, frames)
+    };
     status.good_at((speeds.reach(fps, first, frames) * 60.0).floor() as u32)
 }
 
@@ -298,4 +316,17 @@ pub fn still(
     let pixels = clip.read();
     clip.give_back(store);
     Ok((pixels, size, started.elapsed().as_secs_f32()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_water_clip_s_trouble_is_not_tried_again_on_the_cpu() {
+        for words in [FINAL_MISSING, FRAME_NOT_MADE, DRAFT_TOO_BIG, bpe_water::TOO_BIG_FOR_CARD] {
+            assert!(water_trouble(&anyhow::anyhow!(words).context("frame 12")), "{words}");
+        }
+        assert!(!water_trouble(&anyhow::anyhow!("the encoder stopped")));
+    }
 }

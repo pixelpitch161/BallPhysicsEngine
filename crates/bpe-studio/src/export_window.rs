@@ -193,6 +193,8 @@ struct Job {
     /// While a video's export makes its Water scenes' finals first: which scene, which of how
     /// many, and how far (0 to 1).
     making: Arc<Mutex<Option<MakingNow>>>,
+    /// When making finals for it last went on (the time left counts the frames from then).
+    made_at: Arc<Mutex<Option<Instant>>>,
 }
 
 /// A final a video's export is making first (Water mode part 10).
@@ -282,6 +284,7 @@ impl ExportWindow {
             receiver,
             started: Instant::now(),
             making: Arc::default(),
+            made_at: Arc::default(),
         });
         sender
     }
@@ -675,7 +678,8 @@ impl ExportWindow {
                 return;
             }
             let (done, total) = (job.done.load(Ordering::Relaxed), job.total.load(Ordering::Relaxed).max(1));
-            let elapsed = job.started.elapsed().as_secs_f32();
+            let from = job.made_at.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(job.started);
+            let elapsed = from.elapsed().as_secs_f32();
             let left = if done > 10 { elapsed / done as f32 * (total - done) as f32 } else { f32::NAN };
             let text = if left.is_finite() {
                 format!("Frame {done} of {total} · about {} left", minutes(left))
@@ -878,7 +882,8 @@ impl ExportWindow {
         let (sender, receiver) = channel();
         let (d, t, c) = (done.clone(), total.clone(), cancel.clone());
         let making: Arc<Mutex<Option<MakingNow>>> = Arc::default();
-        let making_now = making.clone();
+        let made_at: Arc<Mutex<Option<Instant>>> = Arc::default();
+        let (making_now, made_when) = (making.clone(), made_at.clone());
         std::thread::spawn(move || {
             // A complaint from the graphics card stops the export with it, instead of panicking.
             let gpu_error: Arc<Mutex<Option<String>>> = Arc::default();
@@ -899,6 +904,7 @@ impl ExportWindow {
                 let mut making = |m: &bpe_cli::arranged::Making| {
                     let now = MakingNow { scene: m.scene.to_string(), index: m.index, count: m.count, share: m.share };
                     *making_now.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+                    *made_when.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
                     ctx.request_repaint();
                     going()
                 };
@@ -918,7 +924,7 @@ impl ExportWindow {
             ctx.request_repaint();
         });
         self.finished = None;
-        self.job = Some(Job { path, done, total, cancel, receiver, started: Instant::now(), making });
+        self.job = Some(Job { path, done, total, cancel, receiver, started: Instant::now(), making, made_at });
     }
 }
 
@@ -1327,6 +1333,7 @@ mod tests {
             receiver,
             started: Instant::now(),
             making: Arc::default(),
+            made_at: Arc::default(),
         });
         assert_eq!(window.progress_percent(), Some(25));
         let kit = Arc::new(bpe_kit::kit());

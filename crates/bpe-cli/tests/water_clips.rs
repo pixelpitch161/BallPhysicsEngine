@@ -218,6 +218,11 @@ fn the_still_frame_and_the_player_draw_water_as_the_export() {
         assert!(pixels == own_draft[frame as usize], "still frame {frame} is the export's");
         assert_eq!(store.drafts_kept(), 1, "the draft run is kept for the next picture");
     }
+    // A still frame stopped part way (a new one was asked) keeps the run too.
+    let stopped = AtomicBool::new(true);
+    let err = still_frame(&device, &queue, &v, &kit, 7, 1.0, &stopped, &mut store).unwrap_err();
+    assert_eq!(err.to_string(), "stopped");
+    assert_eq!(store.drafts_kept(), 1, "a stopped still frame gives its draft run back");
     let scenes = clip_scenes(&v, &kit);
     let mut player = Player::new(&device, &v, &scenes, &kit, 1.0, &mut store);
     for f in 0..player.frame_count() {

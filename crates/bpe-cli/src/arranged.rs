@@ -22,7 +22,9 @@ use bpe_kit::video::{
 use bpe_kit::things::water::finals::Finals;
 
 use crate::water::{WaterSource, WaterVideo, final_status, finals_for};
-use crate::water_clip::{ClipFrom, KeptFinal, WaterClip, WaterStore, clip_from, covers, final_missing_in, kept_final};
+use crate::water_clip::{
+    ClipFrom, KeptFinal, WaterClip, WaterStore, clip_from, covers, final_missing_in, kept_final, water_trouble,
+};
 use crate::{
     Encoder, ExportOptions, FRAMES_IN_FLIGHT, FrameMaker, Parts, Picture, bake_for, encode_frames, export_parts,
     is_water, output_size, resolve_encoder, retry_on_cpu,
@@ -160,7 +162,8 @@ pub struct Making<'n> {
 /// `options.water` says (part 10 plan, decision 3): from the finals, refusing a clip its final
 /// doesn't cover with plain words naming the scene; making each missing final first (`making` is
 /// told how far, `false` stops it); or from the finals where they cover a clip and the drafts where
-/// not. `options.finals` (else the editor's folder) is the finals folder.
+/// not. `options.finals` (else the editor's folder) is the finals folder. Only the frames exported
+/// (`options.max_frames`) count.
 pub fn water_plan(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -172,16 +175,22 @@ pub fn water_plan(
     let finals = finals_for(options);
     let mut plan = WaterPlan::new(finals.clone());
     let fps = video.settings.fps;
-    let span = |c: &Clip| (video.frames(c.offset).max(0) as u32, video.frames(c.length).max(1) as u32);
+    let total = options.max_frames.unwrap_or(u32::MAX);
+    // A clip's frames that are exported (none: it starts after the last).
+    let span = |c: &Clip| {
+        let first = video.frames(c.offset).max(0) as u32;
+        let frames = (video.frames(c.length).max(1) as u32).min(total.saturating_sub(first));
+        (frames > 0).then_some((first, frames))
+    };
     let mut found: BTreeMap<KeptId, KeptFinal> = BTreeMap::new();
     let mut missing: Vec<KeptId> = Vec::new();
     for clip in video.all_clips() {
         let Some(kept) = video.scenes.get(&clip.scene).filter(|k| is_water(&k.scene)) else { continue };
+        let Some((first, frames)) = span(clip) else { continue };
         if let std::collections::btree_map::Entry::Vacant(e) = found.entry(clip.scene) {
             e.insert(kept_final(&kept.scene, kit, &finals)?);
         }
         let f = &found[&clip.scene];
-        let (first, frames) = span(clip);
         if covers(&f.status, &f.speeds, fps, first, frames) {
             plan.from.insert(clip.id, ClipFrom::Final);
             continue;
@@ -201,7 +210,7 @@ pub fn water_plan(
         final_status(device, queue, &kept.scene, &water, &finals, true, &mut told)?;
         let f = kept_final(&kept.scene, kit, &finals)?;
         for clip in video.all_clips().filter(|c| c.scene == *id) {
-            let (first, frames) = span(clip);
+            let Some((first, frames)) = span(clip) else { continue };
             if !covers(&f.status, &f.speeds, fps, first, frames) {
                 bail!(final_missing_in(&kept.name));
             }
@@ -456,60 +465,64 @@ pub fn still_frame(
         wanted.push((&top.clip, clip_scene(&video, &top.clip, &kit.registry), top_size(top, out), t.scene_frame));
     }
     let mut drawn: Vec<(Still<'_>, CoverFit)> = Vec::new();
-    for (clip, scene, size, scene_frame) in &wanted {
-        let ss = bpe_kit::video::scene_settings(scene, &kit.registry);
-        let fit = within(cover((ss.width, ss.height), *size), device.limits().max_texture_dimension_2d);
-        if is_water(scene) {
-            let from = clip_from(&video, clip, scene, kit, store.finals());
-            let mut water = WaterClip::new(device, queue, scene, kit, fit.draw, fps, from, store)?;
-            for k in water.run_up_from(*scene_frame)..=*scene_frame {
-                water.draw(device, queue, k, Some(stop))?;
+    // Drawn in a closure, so that every Water clip's draft run goes back to `store` whether or not
+    // the frame got made (a stopped frame keeps its run and copies for the next).
+    let made = (|| -> anyhow::Result<Vec<u8>> {
+        for (clip, scene, size, scene_frame) in &wanted {
+            let ss = bpe_kit::video::scene_settings(scene, &kit.registry);
+            let fit = within(cover((ss.width, ss.height), *size), device.limits().max_texture_dimension_2d);
+            if is_water(scene) {
+                let from = clip_from(&video, clip, scene, kit, store.finals());
+                let mut water = WaterClip::new(device, queue, scene, kit, fit.draw, fps, from, store)?;
+                let drew = (water.run_up_from(*scene_frame)..=*scene_frame)
+                    .try_for_each(|k| water.draw(device, queue, k, Some(stop)));
+                drawn.push((Still::Water(water), fit));
+                drew?;
+                continue;
             }
-            drawn.push((Still::Water(water), fit));
-            continue;
+            let mut renderer = Renderer::new(device, fit.draw.0, fit.draw.1);
+            let mut maker = FrameMaker::new(scene, kit);
+            crate::run_up(device, queue, &mut maker, &mut renderer, *scene_frame, fps, false, stop)?;
+            let samples = maker.samples(f64::from(*scene_frame) / f64::from(fps), fps, None);
+            renderer.render_samples(device, queue, &samples);
+            drawn.push((Still::Balls(renderer), fit));
         }
-        let mut renderer = Renderer::new(device, fit.draw.0, fit.draw.1);
-        let mut maker = FrameMaker::new(scene, kit);
-        crate::run_up(device, queue, &mut maker, &mut renderer, *scene_frame, fps, false, stop)?;
-        let samples = maker.samples(f64::from(*scene_frame) / f64::from(fps), fps, None);
-        renderer.render_samples(device, queue, &samples);
-        drawn.push((Still::Balls(renderer), fit));
-    }
-    let mut readback = Readback::new(device, out.0, out.1, 1);
-    // Which of `drawn` is the old picture and which the new; the On top pictures follow them.
-    let (old_at, new_at) = match (old.is_some(), m.new.is_some()) {
-        (true, true) => (Some(0), Some(1)),
-        (true, false) => (Some(0), None),
-        (false, true) => (None, Some(0)),
-        (false, false) => (None, None),
-    };
-    let mains = usize::from(old.is_some()) + usize::from(m.new.is_some());
-    let shown = |i: Option<usize>| i.map(|i| (drawn[i].0.renderer().output_view(), drawn[i].1.crop));
-    let lone = match new_at {
-        Some(i) if old.is_none() && drawn[i].1.draw == out => Some(drawn[i].0.renderer()),
-        _ => None,
-    };
-    let main = Main { old: shown(old_at), new: shown(new_at), look, progress: m.progress, lone };
-    let overlays: Vec<_> = tops
-        .iter()
-        .enumerate()
-        .map(|(k, t)| {
-            let (picture, fit) = &drawn[mains + k];
-            (picture.renderer().output_view(), top_overlay(&video, &video.on_top[t.top], out, fit, t.alpha))
-        })
-        .collect();
-    let mut compose = None;
-    let mut pixels = put_together(device, queue, &mut compose, &mut readback, out, main, &overlays)?;
-    if pixels.is_none() {
-        pixels = readback.finish(device)?.pop();
-    }
-    let pixels = pixels.ok_or_else(|| anyhow::anyhow!("the frame did not come back from the graphics card"))?;
+        let mut readback = Readback::new(device, out.0, out.1, 1);
+        // Which of `drawn` is the old picture and which the new; the On top pictures follow them.
+        let (old_at, new_at) = match (old.is_some(), m.new.is_some()) {
+            (true, true) => (Some(0), Some(1)),
+            (true, false) => (Some(0), None),
+            (false, true) => (None, Some(0)),
+            (false, false) => (None, None),
+        };
+        let mains = usize::from(old.is_some()) + usize::from(m.new.is_some());
+        let shown = |i: Option<usize>| i.map(|i| (drawn[i].0.renderer().output_view(), drawn[i].1.crop));
+        let lone = match new_at {
+            Some(i) if old.is_none() && drawn[i].1.draw == out => Some(drawn[i].0.renderer()),
+            _ => None,
+        };
+        let main = Main { old: shown(old_at), new: shown(new_at), look, progress: m.progress, lone };
+        let overlays: Vec<_> = tops
+            .iter()
+            .enumerate()
+            .map(|(k, t)| {
+                let (picture, fit) = &drawn[mains + k];
+                (picture.renderer().output_view(), top_overlay(&video, &video.on_top[t.top], out, fit, t.alpha))
+            })
+            .collect();
+        let mut compose = None;
+        let mut pixels = put_together(device, queue, &mut compose, &mut readback, out, main, &overlays)?;
+        if pixels.is_none() {
+            pixels = readback.finish(device)?.pop();
+        }
+        pixels.ok_or_else(|| anyhow::anyhow!("the frame did not come back from the graphics card"))
+    })();
     for (picture, _) in drawn {
         if let Still::Water(clip) = picture {
             clip.give_back(store);
         }
     }
-    Ok((pixels, out))
+    Ok((made?, out))
 }
 
 /// Exports `video` to an mp4, as [`crate::export_video`] does a scene: the same encoders and CPU
@@ -548,7 +561,7 @@ pub fn export_arranged_making(
     let plan = water_plan(device, queue, &video, kit, options, making)?;
     let encoder = resolve_encoder(options.encoder, &options.ffmpeg);
     match export_arranged_with(device, queue, &video, kit, options, &plan, encoder, &mut progress) {
-        Err(error) if retry_on_cpu(encoder, &error) => {
+        Err(error) if retry_on_cpu(encoder, &error) && !water_trouble(&error) => {
             export_arranged_with(device, queue, &video, kit, options, &plan, Encoder::Cpu, &mut progress)
                 .map_err(|e| e.context(format!("the {} failed first ({error:#})", encoder.name())))?;
             Ok(Encoder::Cpu)
