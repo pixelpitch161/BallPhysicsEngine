@@ -54,8 +54,8 @@ a stream.
 2. (b) The census: each squad's living count and middle, kept from the end of the last step (nothing moves between
    steps, so it is the same as counting at the start).
 3. (c) Squads think (`think.rs`), each from the squads as the last step left them and last step's contact count:
-   runners keep running; a squad down below 34 % of more than one runs (only with `can_run_away`); no enemy left is
-   Hold; contact is Fight (0.8 s without contact ends it, and riders' charges start again); a fighting squad moves at
+   runners keep running; a squad down below 34 % of more than one runs (only with `can_run_away`, and only while an
+   enemy is on the field: a winner that an arrow still in flight brings that low holds); no enemy left is Hold; contact is Fight (0.8 s without contact ends it, and riders' charges start again); a fighting squad moves at
    0.22 of its speed. Spearmen advance at the nearest enemy squad. Archers keep away (within 50, until 78) from the
    nearest enemy squad that isn't archers, measured to their anchor; shoot once the nearest enemy squad is within
    135; are cornered after half a second of hardly moving, until the threat is beyond 95. Riders pick a target by
@@ -73,7 +73,8 @@ a stream.
    squad's target, skips one further than 160, aims up to 4.5 off, and flies `ceil((0.45 + d / 190) * 60)` steps.
 5. (e) Hits land; a fighter at 0 health or less falls (a `Fallen` at its place, this step).
 6. (f) Grids again, bodies push apart (the sketch's `separate`: overlap x 0.6, shared 0.5 / 0.5, or 0.8 / 0.2 when a
-   rider meets a foot soldier; bodies at the very same place go apart along `2.399963 * lower number`), then every
+   rider meets a foot soldier; bodies at the very same place go apart along `2.399963 * lower number`), with a
+   fighter's whole push in a step at most its body's radius (so a pile-up spreads over a few steps), then every
    fighter not running is kept `body..=270 - body` x `body..=480 - body`, and a runner 6 beyond an edge is gone (not
    alive, not fallen).
 7. (g) Arrows due this step land, on the nearest living enemy within 4.5 of where they come down (grids rebuilt
@@ -85,7 +86,9 @@ a stream.
 
 Gather-then-write stages (above); one hash per draw instead of a shared stream; time is the step number; no draw at
 150 s (no time limit at all); "won" is "hold"; bodies at the same place push apart instead of staying stuck;
-arrows find their fighter through the grid; `f32`. Squads think with the others' state from the end of the last
+arrows find their fighter through the grid; a fighter's whole push in a step is capped at its body's radius (the
+sketch had no cap; in ordinary fighting a push is far below it, and the golden didn't move); a squad with no enemy
+left never runs; `f32`. Squads think with the others' state from the end of the last
 step, so a squad reacts one step (1/60 s) later than in the sketch, where squads later in the list saw the earlier
 ones' new state.
 
@@ -97,18 +100,27 @@ ones' new state.
   dropped on one spot), a crowded field (6,000) stays finite and on the field, squads meet and fall, the battle ends
   and the outcome holds, nothing to fight means no winner, archers stop in range and shoot, keep away then stand
   when cornered, arrows never hit their own side, riders never charge ready spearmen, ride down archers, wait then go
-  round a busy squad, nobody runs with the switch off (and a squad of one never runs).
+  round a busy squad, nobody runs with the switch off (and a squad of one never runs), winners never run after the
+  battle is won, no fighter jumps in one step (a crowd, blocks wider than the field, 20 units dropped on one spot).
 - `tests/ends.rs`: the eight test setups (`setups.rs`, feature `test-setups`), with running away off and on, Lucks
   1 to 4, all end within 150 s with every fighter a number and on the field; going back in time replays exactly.
 - `tests/golden.rs`, `golden-army.txt`: a hash of every fighter once a second for 40 s, `example`, `spears_riders`
   and `archers_archers` at Lucks 1 and 2. One file for debug and release (checked: they match). CI runs it in release
   in "Goldens (release)" when `bpe-army` is picked (`docs/notes/checks.md`).
 - `tests/speed.rs` (ignored; CI's card job prints it): two blocks of spearmen 60 across, 20 s of battle. In the
-  container (release): 600 fighters 0.11 ms a step (147x real time), 1,200 0.26 ms (65x), 2,400 0.49 ms (34x),
-  4,800 0.96 ms (17x). On Aedan's PC: see the part A pull request's card-job summary.
+  container (release): 600 fighters 0.11 ms a step (148x real time), 1,200 0.26 ms (64x), 2,400 0.50 ms (33x),
+  4,800 1.01 ms (17x). On Aedan's PC: see the part A pull request's card-job summary.
+- **The number of squads counts too**: every squad looks at every other squad when it thinks, so thousands of
+  single-fighter squads are slower than the same fighters in a few blocks (6,000 squads of one: about 71 ms a step,
+  four times slower than real time; 120 squads of 100: 10.9 ms). Part B's "This many may play slower than real time"
+  warning should count squads as well as fighters.
 
 ### What part B picks up
 
 The scene kind, the Squad thing and the Battle and Squad cards, a scene turned into a `Setup` (video pixels divided
 by 4, the origin moved from the screen's centre to the field's top-left corner), the drawing into a `Frame`, the
-worker thread and the transport. Hand-over: `/mnt/project-files/ballphysics/army-mode/part-a-handover.md`.
+worker thread and the transport. **Wide against the field**: only about 52 spearmen, 42 archers or 31 riders fit
+across the field's 270 units (spacing 5.2, 6.4, 8.5), and the engine turns every block to face its nearest enemy at
+the start, so a block's extent depends on that facing. A block that doesn't fit is squeezed onto the field by the
+engine (fighters kept at the edge, the push spreading them over a few steps), which looks crowded; part B decides
+whether to cap Wide per kind or move blocks in. Hand-over: `/mnt/project-files/ballphysics/army-mode/part-a-handover.md`.

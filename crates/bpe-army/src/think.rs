@@ -38,16 +38,14 @@ pub(crate) fn think(b: &Battle, n: usize) -> Thought {
         }
     }
     let q = &mut out.squad;
-    if b.setup().can_run_away && q.started > 1 && (q.alive as f32) < q.started as f32 * 0.34 {
-        // Down to about a third: run straight away from the nearest enemy, for good.
+    if b.setup().can_run_away && best.is_some() && q.started > 1 && (q.alive as f32) < q.started as f32 * 0.34 {
+        // Down to about a third with an enemy still on the field: run straight away from the nearest one, for good.
+        // With no enemy left (an arrow still in flight can bring a winner that low) it holds.
         q.state = SquadState::Run;
-        q.run_angle = match best {
-            Some((i, _)) => {
-                let o = b.squads[i].middle;
-                (q.middle.1 - o.1).det_atan2(q.middle.0 - o.0)
-            }
-            None => q.facing + std::f32::consts::PI,
-        };
+        if let Some((i, _)) = best {
+            let o = b.squads[i].middle;
+            q.run_angle = (q.middle.1 - o.1).det_atan2(q.middle.0 - o.0);
+        }
         return out;
     }
     q.target = best.map(|(i, _)| i as u32);

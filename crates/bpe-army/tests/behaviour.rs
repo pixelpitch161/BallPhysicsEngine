@@ -243,3 +243,76 @@ fn nobody_runs_unless_the_switch_is_on() {
         }
     }
 }
+
+#[test]
+fn winners_never_run_after_the_battle_is_won() {
+    // Arrows still in flight when one side is gone can bring a winning squad below a third. It still holds.
+    for (name, mut setup) in setups::all() {
+        setup.can_run_away = true;
+        for luck in 1..=10 {
+            setup.luck = luck;
+            let mut b = Battle::new(&setup);
+            while b.outcome().is_none() && b.step_no() < 9_000 {
+                b.step();
+            }
+            let Some(bpe_army::Outcome::Won(side)) = b.outcome() else { continue };
+            let running: Vec<bool> = b.squads().iter().map(|q| q.state == SquadState::Run).collect();
+            let end = b.step_no() + 10 * 60;
+            while b.step_no() < end {
+                b.step();
+                for (n, q) in b.squads().iter().enumerate() {
+                    assert!(
+                        running[n] || q.side != side || q.state != SquadState::Run,
+                        "{name} luck {luck}: winning squad {n} ran at step {}",
+                        b.step_no()
+                    );
+                }
+            }
+            assert!(b.count(side) > 0, "{name} luck {luck}: the winners are still on the field");
+        }
+    }
+}
+
+#[test]
+fn no_fighter_jumps_in_one_step() {
+    // However crowded, a fighter moves at most its own walk plus its body's radius in one step: piled-up fighters
+    // spread out over a few steps instead of being flung.
+    let one = |side, kind, x, y, wide, deep| SquadSetup { side, kind, x, y, wide, deep };
+    let mut crowded = vec![];
+    for i in 0..12 {
+        let side = if i % 2 == 0 { Side::Blue } else { Side::Red };
+        let (x, y) = (70.0 + 130.0 * (i % 2) as f32, 120.0 + 240.0 * ((i / 2) % 2) as f32);
+        crowded.push(one(side, Kind::Spearmen, x, y, 50, 10));
+    }
+    let mut piled = vec![one(Side::Red, Kind::Spearmen, 135.0, 60.0, 10, 2)];
+    for i in 0..20 {
+        let kind = if i % 2 == 0 { Kind::Spearmen } else { Kind::Riders };
+        piled.push(one(Side::Blue, kind, 135.0, 400.0, 1, 1));
+    }
+    let cases = [
+        ("crowded", crowded),
+        (
+            "wider than the field",
+            vec![
+                one(Side::Blue, Kind::Spearmen, 135.0, 420.0, 100, 10),
+                one(Side::Red, Kind::Riders, 135.0, 60.0, 100, 5),
+            ],
+        ),
+        ("piled on one spot", piled),
+    ];
+    for (name, squads) in cases {
+        let mut b = Battle::new(&Setup { squads, luck: 1, can_run_away: false });
+        // Step 1 may bring fighters placed off the field onto it; from then on nothing jumps.
+        b.step();
+        for _ in 0..120 {
+            let before = b.fighters().to_vec();
+            b.step();
+            for (i, (f, was)) in b.fighters().iter().zip(&before).enumerate() {
+                let v = f.kind.values();
+                let most = v.speed * 1.3 / 60.0 + v.body + 1e-3;
+                let moved = dist((f.x, f.y), (was.x, was.y));
+                assert!(!was.alive || moved <= most, "{name}: fighter {i} moved {moved} at step {}", b.step_no());
+            }
+        }
+    }
+}

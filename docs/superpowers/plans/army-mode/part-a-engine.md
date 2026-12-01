@@ -701,8 +701,16 @@ engine (as built)".
 - **Task 2's test**: the `example` setup has 85 Blue and 98 Red (the table and the sketch), not 190 and 99.
 - **Task 8's replay test** also checks the battle straight after going back (step 40) against a fresh run: as first
   written its end state matched even with no going back at all.
+- **From the review** (one Opus review of the whole branch): (1) a winning squad could run away after the battle
+  was won, when arrows still in flight brought it below a third (switch on; 18 of 320 battles): a squad now runs only
+  while an enemy is on the field (`think.rs`), test `winners_never_run_after_the_battle_is_won`. (2) Fighters piled
+  on one spot were flung 25 to 60 units in one step (every pair's push added up): a fighter's whole push in a step is
+  now at most its body's radius (`push.rs`), test `no_fighter_jumps_in_one_step`. This is a change to "the push is
+  the sketch's `separate`"; in ordinary fighting no push comes near the cap and the golden didn't move.
 - **Debug and release** give the one golden file (`golden-army.txt`); no `-debug` variant.
-- **Speed, in the container** (release, two blocks of spearmen 60 across, 20 s): 600 fighters 0.11 ms a step
-  (146.6x real time), 1,200 0.26 ms (65.1x), 2,400 0.49 ms (33.9x), 4,800 0.96 ms (17.4x). The owner's PC's lines are
+- **Speed, in the container** (release, two blocks of spearmen 60 across, 20 s, after the review's fixes): 600
+  fighters 0.11 ms a step (147.9x real time), 1,200 0.26 ms (64.2x), 2,400 0.50 ms (33.1x), 4,800 1.01 ms (16.6x). The owner's PC's lines are
   in the pull request (the card job's summary). No speed work was needed.
-- **Left for part B**: everything in the program (scene kind, things and cards, drawing, stage, worker thread).
+- **Left for part B**: everything in the program (scene kind, things and cards, drawing, stage, worker thread);
+  whether to cap Wide per kind (a block wider than the field can't be "moved in so that it fits"); counting squads,
+  not only fighters, for the slower-than-real-time warning (thinking costs squads times squads).

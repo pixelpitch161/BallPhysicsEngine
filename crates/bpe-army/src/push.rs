@@ -1,5 +1,5 @@
 //! Bodies push apart, and the field's edge (stage f). Every push is worked out from where fighters stood when the
-//! stage began, then all are added at once.
+//! stage began, then all are added at once; a fighter's whole push in a step is at most its body's radius.
 
 use bpe_core::maths::Maths;
 
@@ -54,7 +54,10 @@ pub(crate) fn pushes(b: &Battle) -> Vec<(f32, f32)> {
                     py += uy * push;
                 }
             }
-            (px, py)
+            // However many bodies press on it, a fighter is pushed at most its own body's radius in a step, so a
+            // pile-up spreads out over a few steps instead of flinging fighters across the field.
+            let total = (px * px + py * py).sqrt();
+            if total > body { (px / total * body, py / total * body) } else { (px, py) }
         })
         .collect()
 }
