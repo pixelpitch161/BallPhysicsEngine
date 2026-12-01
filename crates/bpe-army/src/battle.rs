@@ -253,23 +253,43 @@ impl Battle {
     ///
     /// Each stage reads the battle as the stage before left it and gathers its writes, which land after the whole
     /// stage, in fighter order: (a) the grids of the living; (b) the census (each squad's living count and middle,
-    /// kept from the end of the last step); (c) squads think; (d) fighters act; (f) bodies push apart and stay on
-    /// the field; (h) the census again.
+    /// kept from the end of the last step); (c) squads think; (d) fighters act; (e) hits land and fighters fall;
+    /// (f) bodies push apart and stay on the field; (h) the census again, and the outcome.
     pub fn step(&mut self) {
+        let n = self.step + 1;
         // (a)
         self.build_grids();
         // (c)
-        let thoughts: Vec<_> = (0..self.squads.len()).map(|n| think(self, n)).collect();
-        for (n, t) in thoughts.into_iter().enumerate() {
-            self.squads[n] = t.squad;
+        let thoughts: Vec<_> = (0..self.squads.len()).map(|q| think(self, q)).collect();
+        for (q, t) in thoughts.into_iter().enumerate() {
+            if t.fresh_charges {
+                let (first, started) = (self.squads[q].first as usize, self.squads[q].started as usize);
+                for f in &mut self.fighters[first..first + started] {
+                    f.charged = false;
+                }
+            }
+            self.squads[q] = t.squad;
         }
         // (d)
-        let deeds: Vec<_> = (0..self.fighters.len()).map(|i| self.fighters[i].alive.then(|| act(self, i))).collect();
-        for (f, deed) in self.fighters.iter_mut().zip(deeds) {
-            if let Some(d) = deed {
-                (f.x, f.y, f.facing) = (d.x, d.y, d.facing);
-            }
+        let deeds: Vec<_> = (0..self.fighters.len()).map(|i| self.fighters[i].alive.then(|| act(self, i, n))).collect();
+        for q in &mut self.squads {
+            q.contact = 0;
         }
+        let mut hits = Vec::new();
+        for (i, deed) in deeds.into_iter().enumerate() {
+            let Some(d) = deed else { continue };
+            let f = &mut self.fighters[i];
+            (f.x, f.y, f.facing, f.cool, f.charged) = (d.x, d.y, d.facing, d.cool, d.charged);
+            if d.contact {
+                self.squads[f.squad as usize].contact += 1;
+            }
+            if d.backfired {
+                hits.push((i as u32, 2));
+            }
+            hits.extend(d.hit);
+        }
+        // (e)
+        self.land(&hits, n);
         // (f)
         self.build_grids();
         let pushed = pushes(self);
@@ -279,8 +299,27 @@ impl Battle {
         }
         keep_on_the_field(self);
         // (h)
-        self.step += 1;
+        self.step = n;
         self.census();
+        if self.outcome.is_none() && self.both_sides {
+            self.outcome = match self.counts {
+                [0, 0] => Some(Outcome::NobodyLeft),
+                [0, _] => Some(Outcome::Won(Side::Red)),
+                [_, 0] => Some(Outcome::Won(Side::Blue)),
+                _ => None,
+            };
+        }
+    }
+
+    /// Hits land (summed per fighter), then every fighter at 0 health or less falls, in fighter order.
+    fn land(&mut self, hits: &[(u32, i32)], n: u32) {
+        for &(j, takes) in hits {
+            self.fighters[j as usize].health -= takes;
+        }
+        for f in self.fighters.iter_mut().filter(|f| f.alive && f.health <= 0) {
+            f.alive = false;
+            self.fallen.push(Fallen { x: f.x, y: f.y, facing: f.facing, side: f.side, kind: f.kind, step: n });
+        }
     }
 
     /// Steps until the battle is at `step`. Forwards it steps on; backwards it starts again from the setup, which

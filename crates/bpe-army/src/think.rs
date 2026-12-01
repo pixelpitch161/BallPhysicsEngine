@@ -43,8 +43,24 @@ pub(crate) fn think(b: &Battle, n: usize) -> Thought {
         return out;
     };
     let goal = b.squads[best].middle;
-    q.state = SquadState::Advance;
-    walk(q, goal, k.speed);
+    let mut speed = k.speed;
+    if q.contact > 0 {
+        q.state = SquadState::Fight;
+        q.quiet = 0.0;
+    } else if q.state == SquadState::Fight {
+        q.quiet += DT;
+        if q.quiet > 0.8 {
+            q.state = SquadState::Advance;
+            out.fresh_charges = q.kind == Kind::Riders;
+        }
+    }
+    if q.state == SquadState::Fight {
+        // A squad in the thick of it barely moves.
+        speed *= 0.22;
+    } else {
+        q.state = SquadState::Advance;
+    }
+    walk(q, goal, speed);
     out
 }
 
