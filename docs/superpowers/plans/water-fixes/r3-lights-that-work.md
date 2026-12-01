@@ -291,4 +291,23 @@ little, from decisions 11 to 13).
 
 ## As built
 
-(Filled in when the part lands.)
+Built as planned, in one pull request; the summary is in `docs/notes/water.md` ("Water review fixes R3"). Where it
+differs from the plan:
+
+- **The curtain's cause was churn, not only small lumps.** After decisions 11 and 12 the review's lamp-lit scene
+  (rendered on the software card) still showed the pale streaks under the film. Rendered with Caustics 0 they were
+  gone, so they were caustics; the lumps that threw them were the churn where the film comes into the pool, a lens
+  that holds still in the drawing but not in real water. `caustic_at` now also fades the lens where the surface
+  churns (`churn_at` over 60 px, spread 30 to 60 px/s), which needed the motion field bound in the light pass. With
+  it the streaks are gone and a steady lump keeps its focus (test 31 checks both).
+- **Strip penumbra**: each quarter's ray is as soft as its quarter is wide (`far / quarter`, not half that), or the
+  four penumbras left flat steps between them (test 29 checks the ramp is even).
+- **Test 21** keeps "no dashes" and "deepest just under the drop" (below 0.7 of the open light over the first 40 px,
+  fading further down): a few drops of murky liquid in a 6 px level take about 40 % of the light, as their size
+  says, where the old rule made any drop black.
+- **Held light** also counts a piece or wall being moved or moulded and a stroke being carved as changing the
+  course (`moulding`, `painting`), not only the preview's count, so it holds where the stage draws no preview.
+- **Flicker** is a new inspector section (`bpe-core` `SECTION_ORDER`): the inspector refuses a card group that is
+  not one.
+- The Sun box is not clipped to the course box (the walk through the rock covers the band of rock inside the
+  shot's edge).
