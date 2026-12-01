@@ -619,6 +619,10 @@ mod tests {
         // (Even with a song kept in it.)
         water.audio.insert("tone".into(), SceneAudio::new(crate::audio::sine_wav(440.0, 3.0, 48_000, 2)));
         assert!(!has_sound(&water));
+        // (An Army scene neither, Army mode part B.)
+        let mut army = bpe_kit::things::army::new_army_scene(&kit.registry, "");
+        army.audio = water.audio.clone();
+        assert!(!has_sound(&army));
         let alone = video(vec![water.clone()], &[(0, 0.0, 1.0, 0.0)]);
         assert!(!video_has_sound(&alone, &kit));
         let v = video(vec![tone_scene(&kit, 440.0, 2.0), water], &[(0, 0.0, 1.0, 0.0), (1, 1.0, 1.0, 0.0)]);

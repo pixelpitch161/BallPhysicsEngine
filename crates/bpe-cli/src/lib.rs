@@ -245,6 +245,23 @@ pub fn resolve_encoder(choice: Encoder, ffmpeg: &Path) -> Encoder {
     }
 }
 
+/// What the renderer says of an Army scene (Army mode part B): it plays in the editor only.
+pub const NO_ARMY_EXPORT: &str = "Army scenes can't be saved as a video yet. That comes in a later update.";
+
+/// Refuses, in plain words, a scene this version can't make a video or a picture of: an Army
+/// scene. Every way into the renderer asks first.
+pub fn check_exportable(scene: &Scene) -> anyhow::Result<()> {
+    if scene.sim == bpe_core::SimKind::Army {
+        bail!(NO_ARMY_EXPORT);
+    }
+    Ok(())
+}
+
+/// [`check_exportable`] for every scene kept in `video`.
+pub fn check_video_exportable(video: &bpe_core::Video) -> anyhow::Result<()> {
+    video.scenes.values().try_for_each(|kept| check_exportable(&kept.scene))
+}
+
 /// Whether `scene` is a Water scene (its pictures come from its final or its draft: [`water`],
 /// [`water_clip`]).
 pub fn is_water(scene: &Scene) -> bool {
@@ -279,6 +296,7 @@ pub fn export_video(
     options: &ExportOptions,
     mut progress: impl FnMut(u32, u32) -> bool,
 ) -> anyhow::Result<Encoder> {
+    check_exportable(scene)?;
     if is_water(scene) {
         return water::export(device, queue, scene, kit, options, &mut |_| true, &mut progress);
     }
@@ -818,6 +836,7 @@ pub fn final_frame(
     bake: Option<bool>,
     stop: &std::sync::atomic::AtomicBool,
 ) -> anyhow::Result<(Vec<u8>, (u32, u32), f32)> {
+    check_exportable(scene)?;
     if is_water(scene) {
         let finals = bpe_kit::things::water::finals::Finals::default_dir();
         return water::final_frame(device, queue, scene, kit, time, scale, &finals);
@@ -861,6 +880,7 @@ pub fn preview_clip(
     stop: &AtomicBool,
     mut each: impl FnMut(u32, Vec<u8>, (u32, u32)),
 ) -> anyhow::Result<u32> {
+    check_exportable(scene)?;
     if is_water(scene) {
         return water_preview_clip(device, queue, scene, kit, seconds, fps, scale, stop, &mut each);
     }
@@ -940,6 +960,7 @@ pub fn poster(
     scale: f32,
     stop: &AtomicBool,
 ) -> anyhow::Result<(Vec<u8>, (u32, u32), f32)> {
+    check_exportable(scene)?;
     if is_water(scene) {
         let finals = bpe_kit::things::water::finals::Finals::at(bpe_kit::things::water::finals::Finals::default_dir());
         let mut store = water_clip::WaterStore::new(finals);
@@ -1025,6 +1046,19 @@ pub(crate) fn collect_stderr(child: &mut Child) -> std::thread::JoinHandle<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_army_scene_is_refused_in_plain_words() {
+        let kit = bpe_kit::kit();
+        let army = bpe_kit::things::army::new_army_scene(&kit.registry, "");
+        assert_eq!(check_exportable(&army).unwrap_err().to_string(), NO_ARMY_EXPORT);
+        assert!(check_exportable(&bpe_kit::new_studio_scene(&kit.registry)).is_ok());
+        let mut video = bpe_core::Video::new();
+        assert!(check_video_exportable(&video).is_ok());
+        let kept = bpe_core::video::KeptScene { name: "Battle".into(), colour: bpe_core::TrackColour::TEAL, scene: army };
+        video.scenes.insert(bpe_core::video::KeptId(1), kept);
+        assert_eq!(check_video_exportable(&video).unwrap_err().to_string(), NO_ARMY_EXPORT);
+    }
 
     #[test]
     fn encoder_keys_read_back() {

@@ -1,0 +1,84 @@
+//! An Army scene becomes the setup `bpe-army` fights out: each squad's side, kind, size and place
+//! (in field units, moved in to fit), the Battle card's Luck and whether squads can run away.
+
+use bpe_army::{Setup, SquadSetup};
+use bpe_core::{Resolved, Scene, Settings, SimKind, SlotId, ThingId};
+
+use super::{SQUAD, fit, to_field};
+use crate::modules::army::{BattleCard, SquadCard};
+
+/// The battle's setup, and which squad each of its squads is (squad `i` of the battle is the
+/// `i`th id), for an Army scene; `None` for any other. Squads come in tree order; a squad that is
+/// hidden, or in a hidden folder, is left out. A squad's place is its own position, moved in so that
+/// the whole block is on the field.
+pub fn setup_of(scene: &Scene, resolved: &Resolved) -> Option<(Setup, Vec<ThingId>)> {
+    if scene.sim != SimKind::Army {
+        return None;
+    }
+    let battle = resolved
+        .things
+        .get(&ThingId::ROOT)
+        .and_then(|r| r.slots.get(&SlotId::Battle))
+        .map(|c| BattleCard::from_params(&c.params))
+        .unwrap_or_default();
+    let mut squads = Vec::new();
+    let mut ids = Vec::new();
+    for &id in &scene.order {
+        let (Some(thing), Some(r)) = (scene.things.get(&id), resolved.things.get(&id)) else { continue };
+        if thing.kind != SQUAD {
+            continue;
+        }
+        let card = r.slots.get(&SlotId::Squad).map(|c| SquadCard::from_params(&c.params)).unwrap_or_default();
+        let (side, kind) = (card.side.to_engine(), card.kind.to_engine());
+        let at = fit(kind, card.wide, card.deep, to_field(thing.transform.position));
+        squads.push(SquadSetup { side, kind, x: at.x, y: at.y, wide: card.wide, deep: card.deep });
+        ids.push(id);
+    }
+    Some((Setup { squads, luck: battle.luck, can_run_away: battle.can_run_away }, ids))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::things::army::{add_squad, new_army_scene, to_world};
+    use bpe_army::{Kind, Side};
+    use bpe_core::Value;
+    use glam::Vec2;
+
+    #[test]
+    fn a_scene_becomes_the_engines_setup() {
+        let reg = crate::registry();
+        let mut scene = new_army_scene(&reg, "");
+        let blue = add_squad(&mut scene, &reg, Side::Blue, Kind::Spearmen, 9, 3, to_world(Vec2::new(135.0, 400.0)))
+            .unwrap();
+        let red =
+            add_squad(&mut scene, &reg, Side::Red, Kind::Riders, 3, 3, to_world(Vec2::new(100.0, 90.0))).unwrap();
+        let card = scene.card_mut(ThingId::ROOT, SlotId::Battle).unwrap();
+        card.params.set("luck", Value::Int(7));
+        card.params.set("can_run_away", Value::Bool(true));
+        // A squad standing past the edge (moved there in the inspector) is fitted.
+        scene.things.get_mut(&red).unwrap().transform.position = to_world(Vec2::new(300.0, 90.0));
+        let resolved = crate::resolve_scene(&scene, &reg);
+        let (setup, ids) = setup_of(&scene, &resolved).unwrap();
+        assert_eq!(ids, [blue, red]);
+        assert_eq!((setup.luck, setup.can_run_away), (7, true));
+        let want = [
+            SquadSetup { side: Side::Blue, kind: Kind::Spearmen, x: 135.0, y: 400.0, wide: 9, deep: 3 },
+            SquadSetup { side: Side::Red, kind: Kind::Riders, x: 270.0 - 8.5 - 3.1, y: 90.0, wide: 3, deep: 3 },
+        ];
+        for (got, want) in setup.squads.iter().zip(want) {
+            assert_eq!((got.side, got.kind, got.wide, got.deep), (want.side, want.kind, want.wide, want.deep));
+            assert!((got.x - want.x).abs() < 1e-3 && (got.y - want.y).abs() < 1e-3, "{got:?}");
+        }
+        // Hidden, or in a hidden folder: left out.
+        scene.things.get_mut(&blue).unwrap().enabled = false;
+        let folder = scene.make_folder(&reg, &[red]).unwrap();
+        scene.things.get_mut(&folder).unwrap().enabled = false;
+        let resolved = crate::resolve_scene(&scene, &reg);
+        let (setup, ids) = setup_of(&scene, &resolved).unwrap();
+        assert!(setup.squads.is_empty() && ids.is_empty());
+        // Not an Army scene: nothing.
+        let balls = crate::new_studio_scene(&reg);
+        assert!(setup_of(&balls, &crate::resolve_scene(&balls, &reg)).is_none());
+    }
+}

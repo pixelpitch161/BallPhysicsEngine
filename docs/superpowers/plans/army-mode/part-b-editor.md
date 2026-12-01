@@ -97,8 +97,8 @@ Inputs the spec implies but no step spells out. Each has a test in the task that
    false, `single` false, `in_sim(sim) = sim == Army`.
 6. **`modules/army/mod.rs`**: `BATTLE = "army.battle"` (slot Battle, fits `"scene"`) and `SQUAD_CARD =
    "army.squad"` (slot Squad, fits `SQUAD`), registered as `ModuleKind`s the same way `modules/water` does
-   (`WaterCard`'s shape: id, name, help, slot, defs, fits; `vary` returns `None`). Settings, with no `keyframe`,
-   no `pulse`, and `no_vary` on every field:
+   (`WaterCard`'s shape: id, name, help, slot, defs, fits; `vary` returns `None`). Settings, with no `keyframe`
+   and no `pulse` (Vary comes only from a card kind's `vary`, which stays `None`):
    - `BattleCard { luck: u32 (label "Luck", range(1, 999999), simple, default 1, group "Battle"),
      can_run_away: bool (label "Squads can run away", simple, default false, group "Battle") }`. Help on Luck:
      "Every number gives its own battle. The same setup and Luck always give the same battle."
@@ -124,7 +124,10 @@ Inputs the spec implies but no step spells out. Each has a test in the task that
 10. **Field units** (`things/army/field.rs`): `pub const SCALE: f32 = 4.0` (1080 / 270). `to_field(world: Vec2) ->
     Vec2 = (world + (540, 960)) / 4`; `to_world(field: Vec2) -> Vec2 = field * 4 - (540, 960)`. World units are the
     Balls scenes' (video pixels of a 1080 × 1920 video, origin at the centre, y down).
-11. **`fit(kind: Kind, wide: u32, deep: u32, at: Vec2) -> Vec2`** (field units): the block as it is laid out facing
+11. **Wide stays 1 to 100 for every kind** (the design's range), though only about 52 spearmen, 42 archers or 31
+    riders fit across the field: a block too wide for the field stands in its middle across, and the engine
+    squeezes it in (part A: an edge clamp plus a push of at most a body a step).
+    **`fit(kind: Kind, wide: u32, deep: u32, at: Vec2) -> Vec2`** (field units): the block as it is laid out facing
     straight up or down (wide along x, deep along y; part A's slot layout with facing `UP`/`DOWN`). Half extents
     `hx = (wide - 1) / 2 * spacing + body`, `hy = (deep - 1) / 2 * spacing + body` (`Kind::values()`); x is clamped
     to `hx ..= 270 - hx`, or 135 when `hx > 135`; y to `hy ..= 480 - hy`, or 240 when `hy > 240`. Wide and deep
@@ -289,8 +292,10 @@ Inputs the spec implies but no step spells out. Each has a test in the task that
     - over: "Blue won." / "Red won." / "Nobody is left.";
     - the playhead at the video's end with no outcome yet: "The video ended before the fight was over. Make the
       video longer to see the end."
-    `SLOW_PAST: u32` is the largest count part A measured running at real time on Aedan's PC
-    (`part-a-handover.md`); until part A merges it is 4,800 (the design's target), marked as an estimate.
+    The warning shows when `status::slow(setup)`: more fighters than `SLOW_FIGHTERS` or more squads than
+    `SLOW_SQUADS` (part A: thinking costs squads times squads, so 6,000 squads of one take about 71 ms a step
+    while 4,800 fighters in two blocks take about 1 ms). Both are set from what part A measured on Aedan's PC
+    (`part-a-handover.md`); until then 4,800 fighters and 1,000 squads, marked as estimates.
 36. **Overlays while not in Setup** (painted over the picture with egui, in style's Army colours): with Show what
     squads are doing on, each squad with fighters left gets a pill with `state.word()` at its middle, 11 field
     units above, text in the side's `lite`; when the battle has an outcome, a large pill in the field's middle:
@@ -431,7 +436,7 @@ to_field, to_world, fit}}`, `modules::army::{BATTLE, SQUAD_CARD, BattleCard, Squ
     place is `fit(..)` of it (inside the field by the half extents).
   - `fit_keeps_the_block_on_the_field` (`field.rs`): a 1 × 1 spearman at (0, 0) goes to (2.2, 2.2); 9 × 3 at
     (270, 480) goes to (247.0, 472.6) (half extents 4 × 5.2 + 2.2 = 23.0 and 1 × 5.2 + 2.2 = 7.4); 100 × 50 riders
-    anywhere is centred on (135, 240) on both axes; Wide 0 is taken as 1; `to_world(to_field(p)) == p`.
+    at (3, 470) go to (135, 268.65) (too wide: the middle across); Wide 0 is taken as 1; `to_world(to_field(p)) == p`.
   - `bpe-sound` `offline.rs`: `has_sound` is false for an Army scene (one assert added to the Water test there).
 - [ ] **Step 2:** `cargo test -p bpe-kit --lib army` fails.
 - [ ] **Step 3:** Implement decisions 5 to 11 and 16. Register in `registry()` after Water. Extend

@@ -229,7 +229,9 @@ impl ThingKind for CameraKind {
         // (By key: the inspector may blank a def's group.)
         match sim {
             bpe_core::SimKind::Water => WATER_KEYS.contains(&def.key),
-            _ => !WATER_ONLY.contains(&def.key),
+            // The field is the camera's one fixed screen: nothing to set yet.
+            bpe_core::SimKind::Army => false,
+            bpe_core::SimKind::Balls => !WATER_ONLY.contains(&def.key),
         }
     }
 }
