@@ -1,8 +1,11 @@
 //! The New scene chooser: Balls or Water, shown when the app opens and by New. A Water scene
-//! then picks one of the seven looks or Plain (`ReadyLook`), and starts in it
-//! (`start_water_scene`).
+//! then picks one of the seven looks or Plain (`ReadyLook`) and a room to start carving from
+//! (`StartingRoom`, water fixes R2), and starts in them (`start_water_scene_in`).
+
+use std::sync::Arc;
 
 use bpe_core::SimKind;
+use bpe_kit::modules::water::{CarveMask, SCREEN, StartingRoom};
 use bpe_kit::things::water::{NEW_NAME, ReadyLook};
 use eframe::egui::{self, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 
@@ -17,6 +20,8 @@ pub struct NewScene {
     pub sim: SimKind,
     /// A Water scene's starting look (Plain for a Balls scene).
     pub look: ReadyLook,
+    /// A Water scene's starting room (All rock for a Balls scene).
+    pub room: StartingRoom,
     pub name: String,
 }
 
@@ -24,13 +29,13 @@ impl NewScene {
     /// The blank Balls project.
     #[cfg(test)]
     pub fn balls() -> Self {
-        Self { sim: SimKind::Balls, look: ReadyLook::Plain, name: BALLS_NAME.into() }
+        Self { sim: SimKind::Balls, look: ReadyLook::Plain, room: StartingRoom::AllRock, name: BALLS_NAME.into() }
     }
 
-    /// A Water scene with `look`.
+    /// A Water scene with `look`, all rock.
     #[cfg(test)]
     pub fn water(look: ReadyLook) -> Self {
-        Self { sim: SimKind::Water, look, name: NEW_NAME.into() }
+        Self { sim: SimKind::Water, look, room: StartingRoom::AllRock, name: NEW_NAME.into() }
     }
 }
 
@@ -49,6 +54,7 @@ pub struct Chooser {
     pub step: Step,
     pub sim: SimKind,
     pub look: ReadyLook,
+    pub room: StartingRoom,
     pub name: String,
     /// The name was typed, so picking the other kind leaves it alone.
     pub named: bool,
@@ -63,6 +69,7 @@ impl Chooser {
             step: Step::Kind,
             sim: SimKind::Balls,
             look: ReadyLook::Plain,
+            room: StartingRoom::AllRock,
             name: BALLS_NAME.into(),
             named: false,
             at_start: true,
@@ -82,10 +89,12 @@ impl Chooser {
     }
 
     fn made(&self) -> NewScene {
-        let look = if self.sim == SimKind::Water { self.look } else { ReadyLook::Plain };
+        let water = self.sim == SimKind::Water;
+        let look = if water { self.look } else { ReadyLook::Plain };
+        let room = if water { self.room } else { StartingRoom::AllRock };
         let name = self.name.trim();
         let name = if name.is_empty() { default_name(self.sim) } else { name };
-        NewScene { sim: self.sim, look, name: name.into() }
+        NewScene { sim: self.sim, look, room, name: name.into() }
     }
 }
 
@@ -110,6 +119,11 @@ const KIND_PICTURE: f32 = 132.0;
 const LOOK_TILE: Vec2 = Vec2::new(162.0, 150.0);
 const LOOK_PICTURE: f32 = 78.0;
 const WIDTH: f32 = 2.0 * KIND_TILE.x + 12.0;
+/// The seven rooms in one row across the page.
+const ROOM_TILE: Vec2 = Vec2::new(90.0, 146.0);
+const ROOM_GAP: f32 = (WIDTH - 7.0 * ROOM_TILE.x) / 6.0;
+/// A room's picture: the course, upright.
+const ROOM_PICTURE: Vec2 = Vec2::new(56.25, 100.0);
 
 /// Shows the chooser as a dialog and says how it was answered, if it was.
 pub fn show(ctx: &egui::Context, chooser: &mut Chooser) -> Option<ChooserOutcome> {
@@ -225,7 +239,21 @@ fn look_page(ui: &mut Ui, chooser: &mut Chooser) -> Option<ChooserOutcome> {
         });
         ui.add_space(8.0);
     }
-    ui.add_space(4.0);
+    ui.label(RichText::new("Start from").font(style::semibold(13.0)));
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = ROOM_GAP;
+        for room in StartingRoom::ALL {
+            let tile = room_tile(ui, room, chooser.look, chooser.room == room);
+            if tile.clicked() {
+                chooser.room = room;
+            }
+            if tile.double_clicked() {
+                outcome = Some(ChooserOutcome::Create(chooser.made()));
+            }
+        }
+    });
+    ui.add_space(12.0);
     ui.horizontal(|ui| {
         if ui.button("Back").clicked() {
             chooser.step = Step::Kind;
@@ -255,19 +283,8 @@ fn tile(
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    let fill = if on { style::SELECTED } else { style::RAISED };
-    ui.painter().rect_filled(rect, style::RADIUS, fill);
     let top = Rect::from_min_size(rect.min, Vec2::new(rect.width(), picture_height));
-    picture(ui, top);
-    let ring = if on {
-        Stroke::new(1.5, style::TEXT)
-    } else if response.hovered() {
-        Stroke::new(1.0, style::MUTED)
-    } else {
-        Stroke::new(1.0, style::LINE)
-    };
-    ui.painter().rect_stroke(rect, style::RADIUS, ring, egui::StrokeKind::Inside);
-    let ink = if on { style::TEXT_STRONG } else { style::TEXT };
+    let ink = tile_frame(ui, rect, &response, on, |ui| picture(ui, top));
     let left = rect.left() + 10.0;
     let width = rect.width() - 20.0;
     let big = size.x > 200.0;
@@ -278,6 +295,83 @@ fn tile(
     let text = ui.painter().layout(words.to_owned(), small, style::MUTED, width);
     ui.painter().galley(Pos2::new(left, under), text, style::MUTED);
     response
+}
+
+/// A tile's ground and ring, with `inside` drawn between them; says the ink its words take.
+fn tile_frame(ui: &Ui, rect: Rect, response: &egui::Response, on: bool, inside: impl FnOnce(&Ui)) -> egui::Color32 {
+    let fill = if on { style::SELECTED } else { style::RAISED };
+    ui.painter().rect_filled(rect, style::RADIUS, fill);
+    inside(ui);
+    let ring = if on {
+        Stroke::new(1.5, style::TEXT)
+    } else if response.hovered() {
+        Stroke::new(1.0, style::MUTED)
+    } else {
+        Stroke::new(1.0, style::LINE)
+    };
+    ui.painter().rect_stroke(rect, style::RADIUS, ring, egui::StrokeKind::Inside);
+    if on { style::TEXT_STRONG } else { style::TEXT }
+}
+
+/// A starting room's tile: its course in small, in the look's colours, and its name (what it is
+/// shows on hover).
+fn room_tile(ui: &mut Ui, room: StartingRoom, look: ReadyLook, on: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(ROOM_TILE, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, room.title()));
+    if ui.is_rect_visible(rect) {
+        let picture =
+            Rect::from_min_size(Pos2::new(rect.center().x - ROOM_PICTURE.x / 2.0, rect.top() + 8.0), ROOM_PICTURE);
+        let ink = tile_frame(ui, rect, &response, on, |ui| room_picture(ui, picture, room, look));
+        // (Each line centred under the picture.)
+        let mut job =
+            egui::text::LayoutJob::simple(room.title().to_owned(), style::semibold(11.5), ink, rect.width() - 12.0);
+        job.halign = egui::Align::Center;
+        let name = ui.painter().layout_job(job);
+        ui.painter().galley(Pos2::new(rect.center().x, picture.bottom() + 6.0), name, ink);
+    }
+    response.on_hover_text(room.words())
+}
+
+/// How open each pixel of a room's picture is (0 rock to 1 open), worked out once a run.
+fn room_openness(ctx: &egui::Context, room: StartingRoom) -> Arc<Vec<f32>> {
+    let id = egui::Id::unique(("starting room openness", room));
+    if let Some(kept) = ctx.data(|d| d.get_temp::<Arc<Vec<f32>>>(id)) {
+        return kept;
+    }
+    let [w, h] = ROOM_PIXELS;
+    let mask = CarveMask::build(SCREEN, &room.strokes(SCREEN));
+    let texel = SCREEN.x / w as f32;
+    let open: Vec<f32> = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let p = (glam::Vec2::new(x as f32 + 0.5, y as f32 + 0.5) * texel) - SCREEN / 2.0;
+            (0.5 + mask.at(p) / texel).clamp(0.0, 1.0)
+        })
+        .collect();
+    let open = Arc::new(open);
+    ctx.data_mut(|d| d.insert_temp(id, open.clone()));
+    open
+}
+
+/// A room's picture's size in pixels (twice what it shows at, for sharp screens).
+const ROOM_PIXELS: [usize; 2] = [(ROOM_PICTURE.x * 2.0) as usize, (ROOM_PICTURE.y * 2.0) as usize];
+
+/// A starting room in small: its course, rock in the look's solid colour round the open room.
+fn room_picture(ui: &Ui, rect: Rect, room: StartingRoom, look: ReadyLook) {
+    let ctx = ui.ctx();
+    let id = egui::Id::unique(("starting room picture", room, look));
+    let texture = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let solid = style::video_bytes(look.swatch().1);
+        let pixels =
+            room_openness(ctx, room).iter().map(|t| solid.lerp_to_gamma(style::chooser::WATER_BACK, *t)).collect();
+        let image = egui::ColorImage::new(ROOM_PIXELS, pixels);
+        let texture = ctx.load_texture(format!("starting room {}", room.title()), image, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+        texture
+    });
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    ui.painter().image(texture.id(), rect, uv, style::UNTINTED);
+    ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, style::LINE), egui::StrokeKind::Outside);
 }
 
 /// A Balls scene in small: a ring on a dark ground with three balls in it.
@@ -376,7 +470,7 @@ mod tests {
         click(&mut h, "Next");
         click(&mut h, "Neon in the dark");
         click(&mut h, "Create Water scene");
-        let want = NewScene { sim: SimKind::Water, look: ReadyLook::Neon, name: "Water course".into() };
+        let want = NewScene { look: ReadyLook::Neon, ..NewScene::water(ReadyLook::Plain) };
         assert_eq!(h.state().1, Some(ChooserOutcome::Create(want)));
     }
 
@@ -403,6 +497,44 @@ mod tests {
         assert_eq!(chooser.made(), NewScene::balls());
         chooser.sim = SimKind::Water;
         assert_eq!(chooser.made(), NewScene::water(ReadyLook::Molten));
+    }
+
+    #[test]
+    fn the_looks_page_offers_the_seven_rooms_all_rock_first() {
+        let mut h = harness(Chooser::for_new());
+        click(&mut h, "Water");
+        click(&mut h, "Next");
+        for room in StartingRoom::ALL {
+            assert!(has(&h, room.title()), "{}", room.title());
+        }
+        assert_eq!(h.state().0.room, StartingRoom::AllRock, "All rock is picked until another is");
+        click(&mut h, "Tall jar");
+        click(&mut h, "Molten");
+        click(&mut h, "Create Water scene");
+        let want = NewScene {
+            sim: SimKind::Water,
+            look: ReadyLook::Molten,
+            room: StartingRoom::TallJar,
+            name: NEW_NAME.into(),
+        };
+        assert_eq!(h.state().1, Some(ChooserOutcome::Create(want)));
+        // A room never rides along on a Balls scene.
+        let mut chooser = Chooser::for_new();
+        chooser.room = StartingRoom::Zigzag;
+        assert_eq!(chooser.made(), NewScene::balls());
+    }
+
+    #[test]
+    fn a_rooms_picture_is_its_course() {
+        let ctx = egui::Context::default();
+        let all_rock = room_openness(&ctx, StartingRoom::AllRock);
+        assert!(all_rock.iter().all(|t| *t == 0.0));
+        let open = room_openness(&ctx, StartingRoom::OpenBox);
+        let [w, h] = ROOM_PIXELS;
+        assert_eq!(open.len(), w * h);
+        assert_eq!(open[h / 2 * w + w / 2], 1.0, "the middle is open");
+        assert_eq!(open[0], 0.0, "the corner is rock");
+        assert!(Arc::ptr_eq(&open, &room_openness(&ctx, StartingRoom::OpenBox)), "worked out once");
     }
 
     #[test]

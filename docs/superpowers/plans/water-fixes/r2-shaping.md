@@ -1,7 +1,7 @@
 # Water fixes R2: shaping (plan)
 
 > **For agentic workers:** built natively in one thread (Aedan's project rule: one Opus review per part, no approval
-> stops after the design). Steps use checkbox (`- [ ]`) syntax for tracking.
+> stops after the design). Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** carving a Water course stops being one brush. Beside the brush the Carve strip gets **Box** (with a Corner
 radius), **Oval**, **Polygon** and **Lasso**, each digging or filling as the brush does; **Fill area** flips a closed
@@ -145,13 +145,13 @@ helpers).
 
 ### Task 1: closed strokes (`bpe-core value.rs`, `bpe-kit modules/water/carve.rs`)
 
-- [ ] `Stroke.closed: bool` (`#[serde(default, skip_serializing_if = "is_false")]`), in `Default`, hashed only when on
+- [x] `Stroke.closed: bool` (`#[serde(default, skip_serializing_if = "is_false")]`), in `Default`, hashed only when on
   (as `square`). Doc: "Water carving: the points are closed outlines and the stroke is what is inside them".
-- [ ] Update the few literal `Stroke { .. }` without `..Default::default()` (value.rs tests, `look/layers/gpu.rs`,
+- [x] Update the few literal `Stroke { .. }` without `..Default::default()` (value.rs tests, `look/layers/gpu.rs`,
   `paint/brush.rs` test, `carve_tool.rs`, `tests/water_draft.rs`).
-- [ ] `carve.rs`: `Brush::of` allows `size == 0` when `closed`; `fn rings_of(points) -> Vec<Vec<Vec2>>` (decision 1);
+- [x] `carve.rs`: `Brush::of` allows `size == 0` when `closed`; `fn rings_of(points) -> Vec<Vec<Vec2>>` (decision 1);
   `fn shape_inside(&self, rings, size, reach, area) -> Vec<f32>` (decision 5); `apply` takes the closed path.
-- [ ] `CarvePaint` holds `strokes: Vec<Stroke>`, `gs: Vec<Vec<f32>>`, `mirror: Option<f32>`;
+- [x] `CarvePaint` holds `strokes: Vec<Stroke>`, `gs: Vec<Vec<f32>>`, `mirror: Option<f32>`;
   `start_mirrored(base, stroke, mirror)`, `start` = no mirror; `push` (open: a segment each; closed: worked out
   whole); `reset`; `stroke()` (the first) and `strokes()`.
 - **Checks:** `value.rs` test that `closed` saves and hashes only when on; carve tests: a closed box digs a box
@@ -162,10 +162,10 @@ helpers).
 
 ### Task 2: shape builders and regions (`modules/water/carve_shapes.rs`, `carve_region.rs`)
 
-- [ ] `carve_shapes`: `box_stroke(a, b, corner, fill)`, `oval_stroke(a, b, fill)`, `outline_stroke(points, grow,
+- [x] `carve_shapes`: `box_stroke(a, b, corner, fill)`, `oval_stroke(a, b, fill)`, `outline_stroke(points, grow,
   fill)` (drops repeats of the first point and closes it), `rings_stroke(rings, grow, fill)`, `mirrored(&Stroke, x)`,
   `course_outline(size)` (for Clear to open).
-- [ ] `carve_region`: `CarveMask::region_at(p) -> Option<Region { open, rings }>` (flood fill + marching squares +
+- [x] `carve_region`: `CarveMask::region_at(p) -> Option<Region { open, rings }>` (flood fill + marching squares +
   simplify), `CarveMask::smoothed(by) -> Strokes` (blur + contours of all), `fn simplify(ring, tol)` (Douglas-Peucker
   on a closed ring), the marching-squares walk shared by both.
 - **Checks:** an oval's outline is within 0.3 px of the ellipse; a box with too big a corner is a stadium; a dug
@@ -178,7 +178,7 @@ helpers).
 
 ### Task 3: starting rooms (`modules/water/rooms.rs`, `things/water/mod.rs`)
 
-- [ ] `StartingRoom` { AllRock, OpenBox, TallJar, WideBasin, FunnelIntoJar, SteppedCascade, Zigzag }, `ALL`,
+- [x] `StartingRoom` { AllRock, OpenBox, TallJar, WideBasin, FunnelIntoJar, SteppedCascade, Zigzag }, `ALL`,
   `title()`, `words()`, `strokes(size) -> Strokes` (shapes for one screen, scaled evenly round the middle):
   - Open box: dig a box 60 px in from every edge, corners 40.
   - Tall jar: an open band at the top (y −900 to −520), a neck 220 wide down to −330, a body 520 wide down to 880 with
@@ -191,7 +191,7 @@ helpers).
     its front), leaving a pit 220 wide at the right.
   - Zigzag: the open box, then four slanted shelves filled with a 40 px round brush, from the left and right walls
     in turn, each stopping 240 px short of the other wall and falling about 160 px across.
-- [ ] `things::water::start_water_scene_in(reg, look, room, name)`: the bare scene, the room's strokes on the
+- [x] `things::water::start_water_scene_in(reg, look, room, name)`: the bare scene, the room's strokes on the
   Course's Carving card, then the Liquid and `apply_look` as now; `start_water_scene` calls it with All rock.
 - **Checks:** every room but All rock carves, all its open samples are one region, (0, −800) is open (a pour at the
   top has room), and the strokes are finite; All rock carves nothing; `start_water_scene_in` carries the strokes,
@@ -199,15 +199,15 @@ helpers).
 
 ### Task 4: the editor's shape tools (`bpe-studio water_mode/carve_tool.rs`, new `carve_shapes.rs`)
 
-- [ ] `CarveBrush` gains `tool: CarveTool { Brush, Box, Oval, Polygon, Lasso, FillArea }`, `corner`, `mirror`,
+- [x] `CarveBrush` gains `tool: CarveTool { Brush, Box, Oval, Polygon, Lasso, FillArea }`, `corner`, `mirror`,
   `working_light` (true), `smooth_by` (8).
-- [ ] `Painting` gains the tool and, for a polygon, its corners; `paint()` dispatches by tool; the brush code keeps
+- [x] `Painting` gains the tool and, for a polygon, its corners; `paint()` dispatches by tool; the brush code keeps
   its behaviour and now starts `CarvePaint::start_mirrored`. Letting go puts every stroke of the paint on the card in
   one undo step (`carve`).
-- [ ] Box, Oval, Lasso (drag), Polygon (clicks), Fill area (click) per decisions 8, 12 and 13; the outline and the
+- [x] Box, Oval, Lasso (drag), Polygon (clicks), Fill area (click) per decisions 8, 12 and 13; the outline and the
   size pill; the crosshair at the landing point for shape tools (the brush keeps its circle).
-- [ ] The strip (decision 15) with painted icons; the Whole course menu; Smooth all, Clear to rock, Clear to open.
-- [ ] `stage.rs`: the strip call takes the studio; after `look_now` in `water()`, `carve_tool::working_light`; the
+- [x] The strip (decision 15) with painted icons; the Whole course menu; Smooth all, Clear to rock, Clear to open.
+- [x] `stage.rs`: the strip call takes the studio; after `look_now` in `water()`, `carve_tool::working_light`; the
   mirror line drawn with the other Carve marks.
 - **Checks (kittest, `water_mode/carve_tests.rs`):** each tool is on the strip and picking it shows its settings;
   a Box drag makes one closed stroke with the dragged corners (and snapped ones with the grid on), Shift a square,
@@ -220,14 +220,34 @@ helpers).
 
 ### Task 5: the New Water scene page (`water_mode/chooser.rs`, `app/files.rs`)
 
-- [ ] `Chooser.room` and `NewScene.room` (All rock by default); the look page gets a "Start from" row of seven room
+- [x] `Chooser.room` and `NewScene.room` (All rock by default); the look page gets a "Start from" row of seven room
   tiles (picture of the room's mask in the look's colours, title, hover words); double-click a room creates.
-- [ ] `new_scene` calls `start_water_scene_in`.
+- [x] `new_scene` calls `start_water_scene_in`.
 - **Checks:** the page shows the seven rooms, All rock picked first, picking Tall jar and creating gives a
   `NewScene` with it; `answer_chooser` with a room gives a scene whose carving is the room's strokes.
 
 ### Task 6: notes, full checks, review, merge
 
-- [ ] `docs/notes/water.md` "R2: shaping (as built)"; this plan's "As built".
+- [x] `docs/notes/water.md` "R2: shaping (as built)"; this plan's "As built".
 - [ ] `cargo fmt`, clippy with warnings as errors, the focused tests; push; one Opus review; fix; full CI green;
   merge; message the coordinator (R2 unblocks R5).
+
+## As built
+
+Built as planned, with these changes (the full picture is in `docs/notes/water.md`, "R2: shaping"):
+
+- **Fill area joins, not grows** (decision 8): `Region::flipped()` is a closed stroke of the region and everything of
+  the other kind touching it (`Region.joined`), grown by 0, instead of the region's own rings grown 2 px. Growing
+  left a 2 px dip in the distance field where the old face was (the max of two distance fields underestimates inside
+  their union), which the water would feel as a face. The joined outline keeps every remaining face where it was and
+  gives the old face's place the joined area's own distance (tests check 24 px there on a ring 24 px wide).
+- **Fill area with Mirror** flips the area under the mirrored click on the course after the first flip, and only when
+  it is still of the kind clicked, instead of mirroring the first flip's stroke (which, as a stroke of everything the
+  area joins, would carve the mirror image of the whole room on an uneven course).
+- **The strip** (decision 15): Dig | Fill became one Fill toggle, Round | Square one Square toggle, "Brush size"
+  "Size", the icons 22 px, and Mirror and Working light went into the **Helpers…** menu with Smooth all and the
+  clears ("Whole course…" would have read as the top bar's Whole course switch). With them on the strip it took a row
+  more than before at every width; now it takes the same rows as before at all seven widths measured.
+- **Working light** is applied to the draft's look only (not the Final view's picture of the final) and never in
+  Grade mode, whose stage draws through the same `stage::water`.
+- **The chooser's room tiles** are 90 px wide, seven in one row under the looks, the words on hover.

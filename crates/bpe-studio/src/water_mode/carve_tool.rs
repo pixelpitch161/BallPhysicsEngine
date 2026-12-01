@@ -238,8 +238,10 @@ fn helpers_menu(ui: &mut Ui, studio: &mut Studio) {
             }
             let label = ui.label(RichText::new("by").color(style::MUTED));
             let by = &mut studio.water_stage.brush.smooth_by;
-            ui.add(egui::DragValue::new(by).range(SMOOTH_BY.0..=SMOOTH_BY.1).speed(0.5).suffix(" px"))
-                .labelled_by(label.id);
+            ui.add(
+                egui::DragValue::new(by).range(SMOOTH_BY.0..=SMOOTH_BY.1).speed(0.5).fixed_decimals(0).suffix(" px"),
+            )
+            .labelled_by(label.id);
         });
         if ui.button("Clear to rock").on_hover_text("Put the whole course back to solid rock").clicked() {
             act = Some(super::carve_shapes::clear_to_rock);
@@ -320,8 +322,12 @@ pub fn paint(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &Cou
     let typing = ui.ctx().text_edit_focused();
     let (alt, shift, escape) =
         ui.input(|i| (i.modifiers.alt, i.modifiers.shift, !typing && i.key_pressed(egui::Key::Escape)));
-    if escape {
+    // (What another tool was making when the tool changed doesn't carry on.)
+    let other = studio.water_stage.painting.as_ref().is_some_and(|p| p.tool != studio.water_stage.brush.tool);
+    if escape || other {
         drop_stroke(studio);
+    }
+    if escape {
         return;
     }
     match studio.water_stage.brush.tool {
@@ -407,10 +413,14 @@ fn with_twin(stroke: Stroke, mirror: Option<f32>) -> Vec<Stroke> {
 }
 
 /// Puts `strokes` on the end of the carving as one undo step (on the course as it is now: an undo made
-/// while painting is kept).
+/// while painting is kept). Strokes with no points are left out, and none at all is no step.
 pub(super) fn add_strokes(studio: &mut Studio, strokes: &[Stroke]) {
+    let strokes: Vec<Stroke> = strokes.iter().filter(|s| !s.points.is_empty()).cloned().collect();
+    if strokes.is_empty() {
+        return;
+    }
     let mut all = water::carving_of(&studio.scene);
-    all.list.extend(strokes.iter().cloned());
+    all.list.extend(strokes);
     carve(studio, all);
 }
 
