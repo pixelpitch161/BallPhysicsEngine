@@ -14,6 +14,11 @@ Every number marked *estimate* or *target* is unmeasured. Lines marked **(My cal
 about. They are cheap to change before the part that builds them. Aedan asked for this design to go to a new thread
 for a review and another round of brainstorming (2026-12-01), so it is a draft for that round, not yet approved.
 
+That review round ran on 2026-12-01 in a second thread. It added the calls marked **(Review call)**, which fill gaps
+the first draft left. It also put six choices and eight quick calls to Aedan on
+https://claude.ai/artifact/8eAhLQGhhPkQqo3PnDfcrU (copy in the project files at
+`ballphysics/new-modes/army-design-review.html`). "The review round" at the end lists what is waiting on Aedan.
+
 ## Intent
 
 Aedan liked the army clash idea and asked for a more advanced version of it. Then:
@@ -178,7 +183,13 @@ From Aedan's "No", "Later" and unpicked choices:
 
 **Scale.** Sizes are in metres and times in seconds, taken from real figures, with missile ranges shortened so a
 one-screen field reads well on a phone. A one-screen field is about 100 m wide (*estimate*; part 2a tunes it against
-the sketches).
+the sketches, and Aedan's pick on "how close" in the review round sets it).
+
+- **(Review call.)** At that size one screen holds hundreds to a few thousand fighters. Tens of thousands need the
+  bigger fields and the moving camera of part 11.
+- **(Review call.)** A one-screen battle of a few hundred fighters with ordinary minds should last about a minute
+  (*target*). Strike rates, health and morale are tuned towards that at the checkpoint, because a battle that is over
+  in ten seconds or drags for five minutes makes a poor video.
 
 **The step.** A fixed step of 1/60 s (*estimate*; part 2a may choose 1/120 s if the crush needs it). Each step runs
 in stages in a fixed order:
@@ -226,6 +237,11 @@ table says what each kind is for.
   apart by weight, so heavy pushes light. A moving heavy body hands on its momentum. It shoves fighters and knocks
   them down, and a knocked-down fighter is out of the fight for a moment. The charger slows with every body it hits
   until the charge bogs down.
+- **Passing through friends.** **(Review call.)** Fighters in Loose formation (archers, slingers and other
+  skirmishers) can filter through a friendly squad that is not in a fight. The two squads' bodies push apart softly
+  instead of hard, and the squad passed through loses a little of its order for a moment. Without this, archers
+  placed in front of spearmen could never fall back behind them, and one of the most common setups would jam. Bodies
+  of enemies, and of friends who are fighting, stay hard.
 - **Facing.** Each fighter turns at its kind's rate: infantry quickly, riders slower, chariots and elephants slowly.
   Walking backwards is slow. A block that wheels round loses its order for a moment.
 - **The crush.** Each body keeps track of the push it is under, and in a packed fight the push from behind builds up
@@ -235,10 +251,15 @@ table says what each kind is for.
   a fighter near that squad's middle, with a spread that grows with range. Missiles fly in an arc, drawn with height
   and a shadow. They drift with the wind and hit an enemy where they come down, never a friend. Shields facing the
   shot stop most arrows, and a Turtle stops nearly all. Missed arrows stay in the ground for a while.
+- **Shooting into a fight.** **(Review call.)** A missile that comes down within a body's width of a friend is a
+  miss, and a shooting squad scores a target lower when that target is tangled up with friends. With no friendly
+  fire, shooting into a close fight would otherwise be a free win for whoever has archers.
 
 **Level 2: each squad.** The squad's leader thinks about three times a second, each squad on its own beat so they
 don't all think on the same step.
 
+- **The leader is not a body.** **(Review call.)** The squad thinks as long as one of its fighters is alive. No
+  single fighter is the leader, so nothing special happens when any one of them falls.
 - **What it knows.** What this squad can see, and what its side has passed on to it (section 4).
 - **What it weighs.**
   - Nearby enemy squads: their kind, strength, order and morale, and which way they face relative to us (are we on
@@ -251,6 +272,7 @@ don't all think on the same step.
   - Shoot, or keep away (for skirmishers when something closes in).
   - Wait out of range for a chance, as the sketch's riders do.
   - Fall back, regroup, guard (stay by another squad), or chase the runners.
+  - Look for the fight, when it knows of no enemy (section 4).
   - Run away and rally, which are forced on the squad by its morale.
 - **How it chooses.** Every choice gets a score from the situation and the squad's Mind, and the best one wins.
   - A charge, for example, scores higher with more Aggression and with better odds in the clash. The odds are our
@@ -280,6 +302,10 @@ don't all think on the same step.
   Mind judges that its side needs it: a friend near its edge is losing, or its goal's place is under attack.
   "Not before" only stops it coming on sooner.
 
+**The edge of the field.** **(Review call.)** Only a squad that is running away, or a body that is pushed, crosses
+the edge. Every other choice treats the edge as a wall. A skirmishing squad that keeps away from an enemy slides along
+the edge and can be cornered there.
+
 **Morale.** Each squad has its own.
 
 - It drops with the squad's own losses (recent and in all), with hits to its flank and rear, with a charge landing on
@@ -300,9 +326,16 @@ run in a straight line, trampling whoever is in the way, on either side. A War e
 
 **The end of a battle.** A battle ends at the first of these:
 
-- A side has no squad still fighting on the field (all fallen, run away or gone).
-- Every squad with a goal of its own has reached it, for example the castle is held for long enough.
-- The Battle card's longest time.
+- **One side is left.** Every squad of every other side has fallen, left the field, or been running away for ten
+  seconds without rallying (*estimate*). The side that is left has won.
+- **The castle goal is met** (part 8): the castle is taken, or it is held for the Battle card's time.
+- **A standoff.** **(Review call.)** For 15 seconds (*estimate*) nobody has struck, shot or moved to attack. Two
+  sides that both only hold their ground would otherwise stare at each other until the time ran out.
+- **The Battle card's longest time.**
+
+**(Review call.)** A standoff, or running out of time, is a **draw**. Hold a place and Guard a squad never end a
+battle by themselves; they only shape what a squad chooses. The first draft ended a battle when "every squad with a
+goal of its own has reached it", which had no clear meaning for those goals.
 
 The end is an event, so the record (section 5) and the video's length can use it.
 
@@ -345,6 +378,13 @@ The end is an event, so the record (section 5) and the video's length can use it
     with distance (the time a runner would take).
   - There is no general collecting it all (Aedan, 2026-12-01).
   - A squad acts on what it sees itself and on what it has heard.
+  - **At the start.** **(Review call.)** Every squad begins knowing where each enemy squad stood when the battle
+    began, as armies that have watched each other form up would. The exceptions are enemy squads that start hidden:
+    in a forest, out of sight behind a hill, or in reserve. From then on that knowledge ages like any other.
+  - **Nothing known.** **(Review call.)** A squad that knows of no enemy looks for the fight. It heads for the
+    nearest fighting it can hear (fighting is heard further than it is seen, *estimate* three times as far) or the
+    dust it can see. If there is neither, it holds. Without this, a squad on a quiet flank would stand still for the
+    whole battle, and a battle could fail to end.
 - **Ambush.** A squad hidden in a forest, with a Mind that waits (the Ambush ready-made mind), stays still until
   enemies pass close by, then hits their flank.
 - **Goals** live on each squad's Mind card:
@@ -357,6 +397,13 @@ The end is an event, so the record (section 5) and the video's length can use it
 
   A place is a ring on the stage that can be dragged.
 
+  **(Review calls.)**
+  - A place is a setting on the squad's own Mind card (a point and a size), drawn as a ring while the squad is
+    selected. Several selected squads can be given the same place, and each then owns its own copy of it.
+  - Guard a squad on a copy made by Repeat, Duplicate or Mirror points at the copy of the guarded squad when that
+    squad was copied in the same step, and otherwise at the original.
+  - When the guarded squad has fallen, left or been deleted, the goal acts as Win the fight.
+
 ### 5. Drafts, the record and playback
 
 - **Luck.** The Battle card has a **Luck** number (the seed). The same setup and the same Luck always give the same
@@ -368,7 +415,7 @@ The end is an event, so the record (section 5) and the video's length can use it
     moment after editing stops.
   - An edit to the look, the camera, the sound, Effects or Grade never makes them out of date.
 - **The drafts strip** on the timeline.
-  - It has one bar per draft, coloured by the side that won and as long as that battle lasted.
+  - It has one bar per draft, coloured by the side that won and as long as that battle lasted. A draw is grey.
   - It shows the win count, such as "Blue won 27 of 40". That count is the part of Fair fights that comes for free.
   - Clicking a bar opens that draft: its Luck becomes the scene's Luck, as one undo step.
 - **The record.**
@@ -552,6 +599,14 @@ The editor sketch Aedan picked from is the second idea page.
   - No squad flips its choice more than a set number of times a minute.
   - Two different minds give clearly different battles.
   - A lone elephant against 200 slingers plays out without anything breaking, because odd setups are the point.
+  - **(Review calls.)**
+    - Every dial matters: moving any one Mind dial from 0 to 100, with everything else the same, changes the record
+      of what squads chose by more than a set amount. A dial that changes nothing is noise on the card.
+    - Archers placed in front of spearmen fall back through them when the enemy closes, without a jam.
+    - Slingers that keep away from spearmen do not make a battle last to the longest time: they are cornered, the
+      spearmen give up the chase and it ends as a standoff, or one side wins.
+    - A squad that starts with no enemy in sight reaches the fighting.
+    - Two sides that only hold end as a standoff, and the drafts strip shows a draw.
 - **The same battle every time.** A hash of a battle's state at set times is pinned in golden files, in debug and in
   release, like the physics goldens. Running a battle on 1 core and on 16 gives the same hash.
 - **Edits.** A test changes every setting of every Army thing kind. It checks that the change restarts the battle
@@ -642,6 +697,10 @@ review. Each part ends with something Aedan can open.
   judged by listening.
 - **Same battle on every computer.** Any platform maths, or any order that depends on threads, breaks drafts. The
   clippy rule and the 1-core and 16-core check guard against it.
+- **Shooters that can't be caught.** **(Review round.)** Aedan chose no tiredness and arrows that never run out. A
+  fast shooting squad that keeps away from a slower one can then never be caught and never has to stop. The edge of
+  the field, shields that stop most arrows from the front, and the standoff ending keep this from spoiling battles.
+  The checkpoint watches for it, and if it still looks wrong the choice goes back to Aedan.
 
 ## Answered by Aedan
 
@@ -663,19 +722,50 @@ review. Each part ends with something Aedan can open.
   - **Not picked:** ready squads, the brush, the card on the field and mind names with a stamp.
 - **2026-12-01:** "The purpose is to have the freedom to place whatever units on either side however I want."
 
-## For the review round
+## The review round (2026-12-01)
 
-Aedan asked for a new thread to review this design and brainstorm again. These are the calls most worth a second
-look, with mockups where the look is Aedan's to decide:
+A second thread read this design against Aedan's picks and against the code. It found nothing that goes against what
+Aedan asked for, and the engine choice (approach 1) stands. It filled the gaps marked **(Review call)** above. The
+rest is waiting on Aedan, on https://claude.ai/artifact/8eAhLQGhhPkQqo3PnDfcrU (picks in the page's `picks` store).
+This section is replaced by Aedan's answers when they come.
 
-- Top-down view of the field (the sketches are top-down) against a tilted view.
-- One plain look first, with more looks later.
-- How the fallen are drawn.
-- How a side without generals still fights like an army: news between squads, Teamwork and Guard a squad.
-- Reserves deciding for themselves when to come on.
-- War elephants going wild and trampling both sides.
-- Drafts running again on their own after an edit, and 40 as the count.
-- Video length following the battle.
-- Where the starting sounds come from.
-- Whether there are ever more than two sides.
-- The part order, and whether sound should come sooner.
+**Six choices with sketches** (the review's suggestion in brackets):
+
+1. **The view.** Straight down; straight down with shadows and light (suggested); or tilted, seen from a hill. The
+   engine is the same for all three, so this decides which is drawn first.
+2. **How close one screen is.** About 60 m, 120 m (suggested) or 240 m across. It sets the size the plain look is
+   drawn for and the scale section 2 is tuned at.
+3. **Fighting as an army with no general.** Three habits that grow with Teamwork, each a yes or no (all suggested):
+   - *Keep the line you placed:* squads that start side by side stay level as they advance, and squads placed
+     behind stay behind until the one in front is in trouble. The setup is the plan.
+   - *Go in together:* when a squad charges, neighbours with high Teamwork charge with it. This spreads a choice,
+     not fear, so it is not the panic spreading Aedan turned down.
+   - *Come to help:* a squad that has beaten its own enemy turns to the nearest friend in trouble before it chases
+     runners, unless Chase the runners is high.
+4. **How many sides.** Two; up to four with everyone against everyone (suggested); or up to four where each Side
+   card lists the sides it fights. More than two changes section 1's Side thing, the tray's side picker, Mirror
+   (it becomes Copy to a side) and the drafts strip's colours, so it is cheaper to decide before part 1.
+5. **What is drawn over squads in the video.** Nothing (the first draft); a banner for each squad that falls when
+   the squad breaks (suggested, and it can be switched off); or the Show thinking words, arrows and strength, off to
+   start with.
+6. **What the fallen leave.** Marks that fade (the first draft, suggested), a puff of dust, a splash of paint that
+   stays, or marks that stay to the end. All four stay on the Look card; this picks the one a new battle starts
+   with.
+
+**Eight quick calls** (each is what the review would do):
+
+- **Drafts run when asked.** The first draft re-runs all drafts by themselves after every edit, which keeps every
+  core busy while Aedan is placing squads. Run drafts would start them, an edit would only mark them out of date,
+  and a Keep drafts fresh switch would give the automatic way back.
+- **Elephants can go wild** and trample their own side. Aedan said no to friendly fire, and this is the one thing
+  that would hurt a squad's own side, so it is Aedan's call. The review would keep it, with the switch.
+- **Battle speed in the video.** New: a setting that plays the whole battle at 2 or 4 times speed in the video, with
+  the sound following. The battle does not change. It is not the slow motion and replays Aedan turned down.
+- **The video ends with the battle**, as the first draft has it.
+- **Reserves pick their own moment**, as the first draft has it.
+- **Sound sooner.** Move the first battle sounds (weapons, arrows, hooves, the roar) to right after part 4, and let
+  siege and weather sounds join in parts 8 and 10.
+- **Starting sounds** from recordings that are free to ship, checked one by one, with code-made sounds only where no
+  good recording exists.
+- **Try it at the checkpoint.** As well as the three clips, Aedan gets a build to place fights with, because odd
+  setups placed by hand are the best test of the minds. (A build is only made when Aedan asks for it.)
