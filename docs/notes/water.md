@@ -2375,7 +2375,28 @@ makes the final by itself in the background while the scene rests, so the stage 
 
 ### Measured on the card
 
-(Filled in from the card job's "Timings on the card" step: `water_final_beside_the_draft`.)
+The card job's "Timings on the card" step (`water_final_beside_the_draft`, CI run 46759536056, AMD Radeon RX 9070 XT,
+Vulkan 26.11.2): one screen two thirds full and a tap, Normal final detail (2 px).
+
+| Draft cell | Slowest second, ms a frame | p95 | Drops | Steps a frame |
+| --- | --- | --- | --- | --- |
+| 12 px | 4.18 | 4.37 | 37,007 | 8 |
+| 8 px | 10.14 | 10.59 | 83,264 | 16 |
+| 6 px | 13.52 | 13.96 | 148,018 | 16 |
+| 4 px | 24.72 | 30.82 | 330,042 | 16 |
+| 3 px | 76.44 | 77.26 | 592,063 | 32 |
+| 2 px (the final) | 173.13 | 174.78 | 1,332,168 | 32 |
+
+- **What Auto does with it**: a frame is 16.7 ms, so this scene settles at 8 px (12 px is under half a frame, 8 px
+  between half and a whole). The draft is the final only for scenes with far less water (a drop-step costs about 4 ns
+  at the fine cells, 7.6 ns at 8 px, so a scene of about 60,000 drops at 2 px plays in time). The prediction reckons
+  `min(32, 128 / cell)` steps a frame where this scene took 16 at 4 to 6 px, so it errs coarse, as meant.
+- **The stage beside a make** (the 6 px draft played live, frame to frame): alone p50 15.10 ms, p95 15.54 ms; beside a
+  make as Make final makes p95 33.35 ms, paced p95 33.16 ms, **held p95 15.56 ms**. A held make costs the stage
+  nothing, and the make by itself is held whenever you work, so decision 14's fallback (napping the make while the
+  window is focused) isn't needed and isn't built.
+- **A make's wall time**: 5 s made unpaced in 54.2 s (10.8 a scene second), paced in 56.0 s (11.2): pacing costs
+  about 3 %.
 
 ### Tests
 

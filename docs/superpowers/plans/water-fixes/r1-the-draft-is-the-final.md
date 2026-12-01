@@ -431,3 +431,5 @@ whole as-built summary):
   the final makes itself; a held make keeps its take's lock fresh and doesn't count its held time; a scene opened
   clears the superseded list; the course as it will be (carving's preview) at a grid of more than 150,000 nodes is
   worked out on its own thread, since Auto can make it the Final cell (11 ms at 2 px a screen, more on big courses).
+- **Decision 14's fallback isn't built**: on the owner's card a held make leaves the stage's p95 at 15.56 ms (15.54 ms
+  alone), so no nap is needed (`docs/notes/water.md`, R1 "Measured on the card").
