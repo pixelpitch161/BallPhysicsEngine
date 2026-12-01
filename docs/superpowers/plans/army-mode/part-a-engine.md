@@ -685,3 +685,24 @@ fn the_pinned_battles_keep_their_hashes() { /* as described above */ }
 - Don't change `bpe_core::dice` or `bpe_core::maths`.
 - Don't bless a golden to hide a difference between debug and release.
 - Don't tell Aedan a habit "wins". Say what squads do.
+
+## As built
+
+Built 2026-12-01 as planned, in ten commits on one branch. The notes are `docs/notes/army.md`, "Part A: the battle
+engine (as built)".
+
+- **No number moved.** Every kind value, odds, distance and wait is the sketch's; no test needed tuning.
+- **The census** (stage b) runs at the end of `Battle::new` and of every step rather than at the start of the next
+  step: the same numbers (nothing moves between steps), and `squads()` and `count()` are then current.
+- **Grids**: one per side, so an enemy search scans only the other side's fighters; a query scans exactly the cells
+  its radius touches. Ties in "nearest" go to the lower fighter number. Arrows due in a step use grids rebuilt after
+  the push.
+- **A rider's charge flag** (`charged`) was built with the strike in task 5, not in task 7.
+- **Task 2's test**: the `example` setup has 85 Blue and 98 Red (the table and the sketch), not 190 and 99.
+- **Task 8's replay test** also checks the battle straight after going back (step 40) against a fresh run: as first
+  written its end state matched even with no going back at all.
+- **Debug and release** give the one golden file (`golden-army.txt`); no `-debug` variant.
+- **Speed, in the container** (release, two blocks of spearmen 60 across, 20 s): 600 fighters 0.11 ms a step
+  (146.6x real time), 1,200 0.26 ms (65.1x), 2,400 0.49 ms (33.9x), 4,800 0.96 ms (17.4x). The owner's PC's lines are
+  in the pull request (the card job's summary). No speed work was needed.
+- **Left for part B**: everything in the program (scene kind, things and cards, drawing, stage, worker thread).

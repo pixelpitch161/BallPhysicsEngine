@@ -68,6 +68,7 @@ Each area's detailed notes are in `docs/notes/`; its design is in `docs/superpow
 | Liquid thing (GPU liquid, fill and pours, colour mixing, walls band, drops drawn from the card) | `liquid.md` | `specs/2026-11-17-liquid-thing-design.md`, `plans/liquid/` |
 | Video arrangement (several scenes in one video, transitions, the mix) | `video.md` | `specs/2026-11-24-video-arrangement-design.md`, `plans/video/` |
 | Water mode (a scene is Balls or Water, the chooser, Water things and cards, the Water stage) | `water.md` | `specs/2026-11-24-water-mode-design.md`, `plans/water-mode/`; the December review's fixes: `specs/2026-12-01-water-review-fixes-design.md`, `plans/water-fixes/` |
+| Army mode (a scene of squads that fight on their own; the `bpe-army` engine) | `army.md` | `specs/2026-12-01-army-first-build-design.md`, `plans/army-mode/` |
 | Checks, picture tests, this guide | this file, `checks.md` (CI layout, focused test runs) | `plans/2026-11-08-safety-nets-lean-guide.md`, `plans/2026-11-21-faster-checks.md` |
 
 ## Crate map
@@ -88,6 +89,9 @@ Dependencies go bottom to top. `docs/notes/engine.md`, `sound.md` and `editor.md
   neighbours, frames of steps it picks itself, deep water held up by a pressure solved on a grid in `drops/deep.rs`),
   its solid field, and the plain drawing on the card (`draw/`). The editor plays a Water scene's draft on it
   (part 2b; `docs/notes/water.md`, parts 2a, C1, C3, C2, 2b).
+- `bpe-army`: Army mode's own battle engine, on the processor: a `Setup` of squads (spearmen, archers, riders; Blue
+  and Red) becomes a `Battle` that steps itself at 60 steps a second in field units (270 x 480), the same on every
+  computer (`docs/notes/army.md`). Not wired into the program yet (Army part B).
 - `bpe-kit`: every plugin: one folder per thing kind in `src/things/`, per card kind in `src/modules/`, rule blocks
   in `src/rules/`, the text engine in `src/text/`, paint and gradients in `src/paint/`, starting cards in
   `starters.rs`, test scenes in `scenes.rs`.
