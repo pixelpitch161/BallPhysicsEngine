@@ -3,8 +3,8 @@
 
 use super::*;
 
-/// The scene the ball engine runs: `scene` itself when it is a Balls scene, and for a Water
-/// scene the empty stand-in `none` (a blank Balls scene). Everything built from a scene for the
+/// The scene the ball engine runs: `scene` itself when it is a Balls scene, and for a Water or
+/// Army scene the empty stand-in `none` (a blank Balls scene). Everything built from a scene for the
 /// balls (the playback, the aiming, the particle playback, the sound, the Follow sound sampler,
 /// the light probe, and the fingerprints that restart them) is built from this, so in a Water
 /// scene they all stay empty and no edit restarts any of them.
@@ -15,7 +15,7 @@ pub(crate) fn ball_side<'a>(
 ) -> (&'a Scene, &'a Resolved) {
     match scene.sim {
         bpe_core::SimKind::Balls => (scene, resolved),
-        bpe_core::SimKind::Water => (&none.0, &none.1),
+        bpe_core::SimKind::Water | bpe_core::SimKind::Army => (&none.0, &none.1),
     }
 }
 
@@ -85,6 +85,14 @@ impl Studio {
     /// Puts a new thing in the middle of whatever the preview is looking at. A thing stuck to
     /// the screen goes in the middle of the picture, which is where the camera isn't.
     pub fn place_added(&mut self, id: ThingId) {
+        // A squad is named from its card and stands in the field's middle.
+        if self.scene.things.get(&id).is_some_and(|t| t.kind == bpe_kit::things::army::SQUAD) {
+            if let Some(thing) = self.scene.things.get_mut(&id) {
+                thing.transform.position = glam::Vec2::ZERO;
+            }
+            bpe_kit::things::army::name_and_fit(&mut self.scene, id);
+            return;
+        }
         let stuck = self
             .scene
             .things
@@ -144,6 +152,8 @@ impl Studio {
     /// and noted due ([`Studio::runs_due`]): the preview shows the old run drawn with the new
     /// looks until the drag is let go or rests ([`Studio::settle_runs`]).
     pub(super) fn restart_runs(&mut self) {
+        // An Army scene's battle follows its setup at once, even during a drag: the stage shows it.
+        self.follow_army_setup();
         // A Water scene's ball engine runs an empty stand-in, so nothing below ever changes there.
         let none = self.no_balls.clone();
         let (ball, ball_resolved) = ball_side(&self.scene, &self.resolved, &none);
@@ -243,6 +253,10 @@ impl Studio {
     pub(crate) fn record_frame(&mut self, before: Scene) {
         let recorded = std::mem::take(&mut self.recorded);
         let separate = std::mem::take(&mut self.separate_edit);
+        // A squad made wider, or typed to a place past the edge, is moved in with the same edit.
+        if !recorded && self.army() && self.scene != before {
+            bpe_kit::things::army::fit_squads(&mut self.scene);
+        }
         if self.scene == before {
             self.snapshot = Some(before);
         } else {

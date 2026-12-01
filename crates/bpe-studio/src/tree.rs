@@ -1071,6 +1071,7 @@ fn icon_shape(kind: &str) -> Icon {
         bpe_kit::things::water::DRAIN => Icon::Emitter,
         bpe_kit::things::water::FORCE => Icon::Specks,
         bpe_kit::things::water::LAMP => Icon::Lamp,
+        bpe_kit::things::army::SQUAD => Icon::Specks,
         _ => Icon::Diamond,
     }
 }

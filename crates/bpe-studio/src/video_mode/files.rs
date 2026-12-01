@@ -53,13 +53,19 @@ impl Studio {
         }
     }
 
-    /// A new video with the scene open in Build mode as its first clip, in Video mode.
+    /// A new video with the scene open in Build mode as its first clip, in Video mode. An Army
+    /// scene can't go in a video yet: the video starts empty, and the status line says why.
     pub fn new_video(&mut self) {
-        let video = arrange::new_video_from(&self.scene, &self.kit.registry);
+        let army = self.army();
+        let video = if army { Video::new() } else { arrange::new_video_from(&self.scene, &self.kit.registry) };
         self.replace_video(video, None);
         self.video.saved = Video::new();
         self.mode = EditorMode::Video;
-        self.status = "Started a new video with the open scene as its first clip.".into();
+        self.status = if army {
+            crate::army_mode::NO_ARMY_VIDEO.into()
+        } else {
+            "Started a new video with the open scene as its first clip.".into()
+        };
     }
 
     /// Puts `video` (as saved at `path`) in the session in place of the one there.

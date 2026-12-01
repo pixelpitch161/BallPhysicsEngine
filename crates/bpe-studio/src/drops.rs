@@ -90,12 +90,14 @@ impl Studio {
     /// Keeps the font in the scene and sets the selected Texts in it.
     /// Whether a dropped picture, song or font is let go, with the status line saying why:
     /// behind the New scene chooser (the blank project there is not the person's yet), and in a
-    /// Water scene, which uses none of them yet. Nothing is kept in the scene, so it is no edit.
+    /// Water or Army scene, which use none of them yet. Nothing is kept in the scene, so it is no edit.
     fn lets_go_of_drop(&mut self) -> bool {
         let why = if self.chooser.is_some() {
             DROP_AFTER_CHOOSING
         } else if self.water() {
             NO_WATER_DROPS
+        } else if self.army() {
+            crate::army_mode::NO_ARMY_DROPS
         } else {
             return false;
         };

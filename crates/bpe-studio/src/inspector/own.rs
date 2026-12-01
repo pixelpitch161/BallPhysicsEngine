@@ -22,10 +22,13 @@ pub(super) fn kind_card(
             }
             root_card(ui, inspector, cx, name, edits);
         }
-        ui.add_space(6.0);
-        grade_summary(ui, inspector, cx, edits);
+        // (An Army scene can't be graded yet.)
+        if cx.scene.sim != bpe_core::SimKind::Army {
+            ui.add_space(6.0);
+            grade_summary(ui, inspector, cx, edits);
+        }
     } else if !has_own_card(kind) {
-        // A Water thing has no settings of its own: everything is on its cards.
+        // A Water or Army thing has no settings of its own: everything is on its cards.
     } else if kind.id() == EMITTER {
         card(ui, |ui| {
             let title = kind.name().to_owned();

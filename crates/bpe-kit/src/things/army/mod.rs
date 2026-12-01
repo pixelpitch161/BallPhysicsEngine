@@ -141,10 +141,45 @@ pub fn name_and_fit(scene: &mut Scene, id: ThingId) {
     }
 }
 
+/// Moves every squad of an Army scene in so that its whole block is on the field (after its Wide,
+/// Deep or Kind changed, or a Position was typed past the edge), so a squad is never kept at a place
+/// the battle doesn't show it. Whether any moved.
+pub fn fit_squads(scene: &mut Scene) -> bool {
+    if scene.sim != SimKind::Army {
+        return false;
+    }
+    let ids: Vec<ThingId> = scene.things.values().filter(|t| t.kind == SQUAD).map(|t| t.id).collect();
+    let mut moved = false;
+    for id in ids {
+        let card = squad_card(scene, id);
+        let Some(thing) = scene.things.get_mut(&id) else { continue };
+        let at = to_world(fit(card.kind.to_engine(), card.wide, card.deep, to_field(thing.transform.position)));
+        if (at - thing.transform.position).abs().max_element() > 1e-3 {
+            thing.transform.position = at;
+            moved = true;
+        }
+    }
+    moved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::things::scene::root_cards;
+
+    #[test]
+    fn a_squad_made_too_wide_for_where_it_stands_is_moved_in() {
+        let reg = crate::registry();
+        let mut scene = new_army_scene(&reg, "");
+        let id = add_squad(&mut scene, &reg, Side::Blue, Kind::Spearmen, 1, 1, to_world(Vec2::new(260.0, 240.0))).unwrap();
+        assert!(!fit_squads(&mut scene), "it fits as it is");
+        scene.card_mut(id, SlotId::Squad).unwrap().params.set("wide", bpe_core::Value::Int(30));
+        assert!(fit_squads(&mut scene));
+        let at = to_field(scene.things[&id].transform.position);
+        // 30 spearmen reach 14.5 x 5.2 + 2.2 = 77.6 each way.
+        assert!((at - Vec2::new(270.0 - 77.6, 240.0)).length() < 1e-3, "{at}");
+        assert!(!fit_squads(&mut scene), "and stays");
+    }
 
     #[test]
     fn a_new_army_scene_is_settings_and_a_camera() {

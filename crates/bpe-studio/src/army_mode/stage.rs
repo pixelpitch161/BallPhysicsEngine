@@ -1,0 +1,182 @@
+//! An Army scene's stage, in place of the ball preview: a strip with the side, the piece, Back to
+//! setup and what is happening, then the field as the video shows it, where squads are placed in
+//! Setup and the battle plays.
+
+use std::sync::Arc;
+
+use bpe_army::{Battle, Kind, Outcome, Side};
+use eframe::egui::{self, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use glam::Vec2;
+
+use super::field_view::FieldView;
+use super::{LEAD, placing, step_at};
+use crate::app::Studio;
+use crate::style;
+
+/// The height of a row of the strip's buttons.
+const STRIP_H: f32 = 32.0;
+/// The height of the strip's line of words under them.
+const STATUS_H: f32 = 18.0;
+/// How far above a squad's middle (field units) its word sits.
+const WORD_ABOVE: f32 = 11.0;
+
+/// The strip (`strip_h` high, at least a row) and the field's room inside `full`.
+fn rooms(full: Rect, strip_h: f32) -> (Rect, Rect) {
+    let strip = Rect::from_min_size(full.min, vec2(full.width(), strip_h.max(STRIP_H)));
+    let room = Rect::from_min_max(pos2(full.left(), strip.bottom()), full.max);
+    (strip, room)
+}
+
+/// "Working out the battle… 12 s".
+pub fn working_words(time: f64) -> String {
+    format!("Working out the battle… {} s", time.max(0.0).floor() as u64)
+}
+
+/// The words for an ended battle on the field.
+pub fn outcome_words(outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Won(side) => format!("{} won", side.name()),
+        Outcome::NobodyLeft => "Nobody is left".into(),
+    }
+}
+
+pub fn stage(ui: &mut Ui, studio: &mut Studio) {
+    let (strip, room) = rooms(ui.available_rect_before_wrap(), studio.army_stage.strip_h);
+    // The battle shown: the start in Setup, else the one worked out nearest the playhead.
+    let setup = studio.army_setup();
+    let shown: Option<Arc<Battle>> = if setup {
+        studio.army_run.job = None;
+        studio.army_run.start.clone()
+    } else {
+        studio.army_run.battle_at(step_at(studio.time))
+    };
+    strip_ui(ui, studio, strip, shown.as_deref());
+
+    let response = ui.allocate_rect(room, Sense::click_and_drag());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Field"));
+    let root = studio.resolved.things.get(&bpe_core::ThingId::ROOT);
+    let s = root.map(|r| <bpe_kit::SceneSettings as bpe_core::Settings>::from_params(&r.params)).unwrap_or_default();
+    let (picture, view) = FieldView::fit(room.shrink(8.0), (s.width, s.height));
+    studio.army_stage.view = Some(view);
+    placing::handle(ui, &response, studio, &view);
+
+    match &shown {
+        Some(battle) => {
+            let render = studio.panels.inspector.render.clone();
+            let generation = studio.army_run.generation;
+            super::picture::show(
+                ui,
+                &mut studio.army_stage.picture,
+                render.as_ref(),
+                &studio.resolved,
+                battle,
+                generation,
+                picture,
+            );
+        }
+        None => {
+            ui.painter_at(room).rect_filled(picture, 0.0, style::army::ground());
+        }
+    }
+    placing::paint(ui, studio, &view, room);
+    if !setup && let Some(battle) = &shown {
+        overlays(ui, studio, &view, room, battle);
+        if battle.step_no() != step_at(studio.time) {
+            // (The thread publishes on its own: look again soon.)
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+}
+
+/// The strip: the side and piece a click places, Back to setup, and what is happening.
+fn strip_ui(ui: &mut Ui, studio: &mut Studio, strip: Rect, shown: Option<&Battle>) {
+    ui.painter().rect_filled(strip, 0.0, style::PANEL);
+    ui.painter().hline(strip.x_range(), strip.bottom(), Stroke::new(1.0, style::LINE_SOFT));
+    // (One row's height: more rows wrap below it.)
+    let inside = strip.shrink2(vec2(10.0, 0.0));
+    let first = Rect::from_min_size(inside.min, vec2(inside.width(), STRIP_H));
+    let layout = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
+    let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(first).layout(layout));
+    bar.label(RichText::new("Side:").font(style::semibold(13.0)));
+    for side in Side::ALL {
+        let on = studio.army_stage.side == side;
+        if bar.add(style::toggle_button(side.name(), on)).on_hover_text(side_hover(side)).clicked() {
+            studio.army_stage.side = side;
+        }
+    }
+    bar.add_space(12.0);
+    for kind in Kind::ALL {
+        let on = studio.army_stage.piece == kind;
+        if bar.add(style::toggle_button(kind.name(), on)).on_hover_text(piece_hover(kind)).clicked() {
+            studio.army_stage.piece = kind;
+        }
+    }
+    if !studio.army_setup() {
+        bar.add_space(12.0);
+        if bar.button("Back to setup").on_hover_text("Stop the battle and go back to placing squads").clicked() {
+            studio.set_playing(false);
+            studio.seek(0.0);
+        }
+    }
+    // What is happening, on a line of its own under the buttons, so a longer sentence never moves the
+    // field: cut short with "…" when it doesn't fit.
+    let said = super::status::status(studio, shown);
+    let line = Rect::from_min_size(pos2(inside.left(), bar.min_rect().bottom()), vec2(inside.width(), STATUS_H));
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let mut status = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(layout));
+    status.add(egui::Label::new(RichText::new(said.words).color(style::TEXT)).truncate());
+    if !said.hint.is_empty() {
+        status.add(egui::Label::new(RichText::new(said.hint).color(style::MUTED)).truncate());
+    }
+    // (More rows of buttons when the stage is narrow. Never while a button is held, so the field
+    // doesn't move under a drag.)
+    let strip_h = (line.bottom() + 4.0 - strip.top()).max(STRIP_H);
+    let held = ui.input(|i| i.pointer.any_down());
+    if (strip_h - studio.army_stage.strip_h.max(STRIP_H)).abs() > 0.5 && !held {
+        studio.army_stage.strip_h = strip_h;
+        ui.ctx().request_repaint();
+    }
+}
+
+fn side_hover(side: Side) -> &'static str {
+    match side {
+        Side::Blue => "Place Blue squads: they start facing up the field",
+        Side::Red => "Place Red squads: they start facing down the field",
+    }
+}
+
+fn piece_hover(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Spearmen => "Spearmen: slow and tough, hard for riders to break",
+        Kind::Archers => "Archers: shoot from afar, weak up close",
+        Kind::Riders => "Riders: fast and hard-hitting, weak against spears",
+    }
+}
+
+/// Over the picture while the battle shows: the squads' words (with Show what squads are doing on),
+/// the winner, and a note while the battle is still being worked out.
+fn overlays(ui: &mut Ui, studio: &Studio, view: &FieldView, room: Rect, battle: &Battle) {
+    if studio.army_stage.show_doing {
+        for squad in battle.squads().iter().filter(|s| s.alive > 0) {
+            let at = view.to_screen(Vec2::new(squad.middle.0, squad.middle.1 - WORD_ABOVE));
+            pill(ui, room, at, squad.state.word(), 11.0, style::army::lite(squad.side));
+        }
+    }
+    let middle = view.field.center();
+    if let Some(outcome) = battle.outcome() {
+        pill(ui, room, middle, &outcome_words(outcome), 22.0, style::army::WORDS);
+    } else if battle.step_no() + LEAD < step_at(studio.time) {
+        pill(ui, room, middle, &working_words(studio.time), 13.0, style::army::WORDS);
+    }
+}
+
+/// Words on the dark pill, centred at `at` (inside `room`). A label that senses nothing, so the
+/// field under it still takes the clicks, and screen readers (and tests) find the words.
+fn pill(ui: &mut Ui, room: Rect, at: egui::Pos2, words: &str, size: f32, colour: egui::Color32) {
+    let painter = ui.painter_at(room);
+    let galley = painter.layout_no_wrap(words.to_owned(), egui::FontId::proportional(size), colour);
+    let r = Rect::from_center_size(at, galley.size() + vec2(size, size * 0.5));
+    painter.rect_filled(r, r.height() / 2.0, style::army::PILL);
+    let label = egui::Label::new(RichText::new(words).size(size).color(colour)).selectable(false);
+    ui.put(Rect::from_center_size(at, galley.size()), label);
+}
