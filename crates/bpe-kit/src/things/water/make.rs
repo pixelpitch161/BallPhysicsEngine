@@ -257,9 +257,17 @@ impl MakeFinal {
         water.capture_now(&mut capture);
         wet.mark(&water.drop_buffers(), water.frames());
         for k in from..self.frames {
-            // (Held: the card is the editor's until it lets go.)
-            while progress.hold.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+            // (Held: the card is the editor's until it lets go. The take stays locked meanwhile, and
+            // the wait isn't counted as making time.)
+            if progress.hold.load(Ordering::Acquire) {
+                let held = Instant::now();
+                while progress.hold.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
+                    if let Ok(mut take) = take.lock() {
+                        take.keep_lock();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                mark += held.elapsed();
             }
             if stop.load(Ordering::Acquire) {
                 break;

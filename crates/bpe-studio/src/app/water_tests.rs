@@ -443,6 +443,14 @@ fn auto_detail_picks_before_plays_and_says_so() {
     studio.set_playing(true);
     studio.set_playing(false);
     assert_eq!(cell(&studio), 8.0);
+    // A physics edit while paused moves it too, after the frames played before it (6 px was too
+    // slow for these drops, so over a frame now goes coarser).
+    studio.water_draft.pretend_pace = Some(DraftPace::timed_at(8.0, 3, 20.0, 10_000, 16.0));
+    let before = studio.scene.clone();
+    let water = &mut studio.scene.things.get_mut(&ThingId::ROOT).unwrap().slots.get_mut(&SlotId::Water).unwrap();
+    water.params.set("gravity", Value::Vec2([0.0, 3000.0]));
+    studio.after_edit(before);
+    assert_eq!(cell(&studio), 12.0, "the edit's water at the cell moved to");
     // A fixed detail is as it was.
     let before = studio.scene.clone();
     let water = &mut studio.scene.things.get_mut(&ThingId::ROOT).unwrap().slots.get_mut(&SlotId::Water).unwrap();

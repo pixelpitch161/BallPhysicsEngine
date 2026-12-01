@@ -41,6 +41,9 @@ pub struct WaterStage {
     pub field_version: u64,
     /// The strip's height last frame (it grows to more rows when the stage is too narrow).
     strip_h: f32,
+    /// The course as it will be, being worked out on a thread of its own (at a fine draft cell it
+    /// takes longer than a frame; Water fixes R1).
+    preview_work: Option<PreviewWork>,
     /// The Carve tool's brush, and the stroke it is painting.
     pub brush: super::carve_tool::CarveBrush,
     pub painting: Option<super::carve_tool::Painting>,
@@ -97,6 +100,18 @@ struct Preview {
     moulded: bool,
     field: SolidField,
 }
+
+/// The course as it will be, being worked out off the editor's thread, and what it is for.
+struct PreviewWork {
+    stroke: u64,
+    print: u64,
+    moulded: bool,
+    ended: std::sync::mpsc::Receiver<SolidField>,
+}
+
+/// The most nodes a course as it will be is worked out for on the editor's thread (about 2 ms):
+/// a finer grid is worked out on a thread of its own, and the stage shows the last one made.
+const PREVIEW_HERE: u64 = 150_000;
 
 /// What the stage says over a course with nothing carved.
 pub const ALL_ROCK: &str = "The course is solid rock. Pick Carve and paint to dig it out.";
@@ -337,7 +352,7 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
 pub(super) fn water(ui: &Ui, studio: &mut Studio, view: &CourseView, room: Rect) -> Option<Shown> {
     let render = studio.panels.inspector.render.clone()?;
     studio.water_draft.start_on(&render);
-    update_preview(studio);
+    update_preview(studio, ui.ctx());
     let painter = ui.painter_at(room);
     let look_here = look_now(studio, view);
     // The draft always follows the playhead, also while the final shows, so leaving the made
@@ -434,9 +449,26 @@ fn pill(ui: &Ui, painter: &egui::Painter, at: Pos2, words: String) {
 /// again only when the stroke or the scene's physics changes. A moved or moulded course is kept
 /// once it is let go until the draft plays it, so the piece never jumps back meanwhile; a stroke's
 /// is let go with it (the carving's own rule).
-fn update_preview(studio: &mut Studio) {
-    let (painting, moulding) = (studio.water_stage.painting.is_some(), studio.water_stage.moulding);
+fn update_preview(studio: &mut Studio, ctx: &egui::Context) {
+    let stage = &mut studio.water_stage;
+    // (One worked out meanwhile is shown, even if the stroke has gone on since: the next starts now.)
+    if let Some(work) = &stage.preview_work {
+        match work.ended.try_recv() {
+            Ok(field) => {
+                let PreviewWork { stroke, print, moulded, .. } = stage.preview_work.take().expect("in hand");
+                stage.preview = Some(Preview { stroke, print, moulded, field });
+                stage.preview_version += 1;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => stage.preview_work = None,
+        }
+    }
+    let (painting, moulding) = (stage.painting.is_some(), stage.moulding);
     if !painting && !moulding {
+        // (A stroke's let go or dropped is no longer wanted; a move's is shown until the draft plays it.)
+        if stage.preview_work.as_ref().is_some_and(|work| !work.moulded) {
+            stage.preview_work = None;
+        }
         let draft = &studio.water_draft;
         let keep = studio.water_stage.preview.as_ref().is_some_and(|p| {
             let played = draft.job.as_ref().is_none_or(|job| job.plays() == p.print);
@@ -450,16 +482,45 @@ fn update_preview(studio: &mut Studio) {
     }
     let Some(setup) = studio.water_draft.setup_of(&studio.scene, &studio.resolved) else { return };
     let stroke = studio.water_stage.field_version;
-    if studio.water_stage.preview.as_ref().is_some_and(|p| p.stroke == stroke && p.print == setup.print) {
+    let stage = &mut studio.water_stage;
+    if stage.preview.as_ref().is_some_and(|p| p.stroke == stroke && p.print == setup.print)
+        || stage.preview_work.is_some()
+    {
         return;
     }
-    let field = match &studio.water_stage.painting {
-        Some(painting) => setup.field_with(painting.mask()),
-        None => setup.field(),
-    };
     let moulded = moulding && !painting;
-    studio.water_stage.preview = Some(Preview { stroke, print: setup.print, moulded, field });
-    studio.water_stage.preview_version += 1;
+    let layout = setup.layout();
+    if u64::from(layout.cols) * u64::from(layout.rows) <= PREVIEW_HERE {
+        let field = match &stage.painting {
+            Some(painting) => setup.field_with(painting.mask()),
+            None => setup.field(),
+        };
+        stage.preview = Some(Preview { stroke, print: setup.print, moulded, field });
+        stage.preview_version += 1;
+        return;
+    }
+    let (print, mask) = (setup.print, stage.painting.as_ref().map(|p| p.mask().clone()));
+    let (send, ended) = std::sync::mpsc::channel();
+    let worked = std::thread::Builder::new().name("water preview".into()).spawn(move || {
+        let field = match mask {
+            Some(mask) => setup.field_with(&mask),
+            None => setup.field(),
+        };
+        let _ = send.send(field);
+    });
+    if worked.is_ok() {
+        stage.preview_work = Some(PreviewWork { stroke, print, moulded, ended });
+        ctx.request_repaint();
+    }
+}
+
+/// The course as it will be, as a frame works it out: its cell and print, and whether one is being
+/// worked out (tests).
+#[cfg(test)]
+pub(crate) fn preview_for_tests(studio: &mut Studio, ctx: &egui::Context) -> (Option<(f32, u64)>, bool) {
+    update_preview(studio, ctx);
+    let stage = &studio.water_stage;
+    (stage.preview.as_ref().map(|p| (p.field.layout.cell, p.print)), stage.preview_work.is_some())
 }
 
 /// The Use a look menu (decision 40): the eight looks, then the two switches.

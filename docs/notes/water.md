@@ -2335,8 +2335,12 @@ makes the final by itself in the background while the scene rests, so the stage 
   x drops at the cell x steps, `min(32, 128 / cell)`), else 8 px; never a rung `bpe_water::too_big` refuses. When a
   play stops, and before a physics edit starts the draft over while paused: a slowest second over a frame steps one
   rung coarser (and marks that rung too slow at these drops), under half a frame one finer unless that rung was found
-  too slow with about as many drops (more than 0.8 of them); no whole second timed, no move. A draft too big for the
-  card at its rung steps coarser at once. The cost learned is kept with the editor's settings for the window's card.
+  too slow with about as many drops (more than 0.8 of them) or the card can't hold it; no whole second timed, no move.
+  A draft too big for the card at its rung steps coarser at once, and that rung is never tried again for the scene.
+  While paused, drops estimated well past what Auto picked for (1.25 times) pick again, coarser only
+  (`AutoDetail::drops_grew`). The drops are estimated at 8 px at the finest (a finer draft's count is no slower to
+  read), and from a part-made own take when it holds more. The cost learned is kept with the editor's settings for
+  the window's card.
 - **The status line** says `· Water: 52,300 drops (draft 3 px, Auto)`, and at the Final cell `(draft 2 px, Auto: the
   same as the final)`.
 - **Finals made by themselves** (kit `finals.rs`, `make.rs`): a take made by itself has a `by-itself` file in its
@@ -2345,13 +2349,15 @@ makes the final by itself in the background while the scene rests, so the stage 
   `MakeProgress.hold` makes a make wait before its next frame (10 ms naps); `paced` waits for the card after each frame.
 - **The final made by itself** (`water_mode/final_job.rs` `WaterFinal::by_itself_frame`, `final_ui.rs`): starts when
   the switch is on, the scene is a Water scene in Build mode with no export running, nothing is being made, its final
-  isn't whole, it isn't one that's not to make itself (`auto_off`: stopped by hand, failed, or a make by itself that ran
-  to its end), the budget has room, and the scene has rested `QUIET` (1.5 s, no edit and no pointer held) with nothing
+  isn't whole, it isn't one that's not to make itself (`auto_off`: stopped by hand, cleared by hand, or failed), a make
+  by itself didn't already run to its end for what it needs now (`ran`, by `Found::need`: a longer scene or new slow
+  motion makes the rest), the budget has room, and the scene has rested `QUIET` (1.5 s, no edit and no pointer held) with nothing
   going on (not playing, no pointer held, no run due, the draft not catching up). It is held while you work and paced
   always. It stops at once when the scene's final's print changes (worked out per revision while it runs), the switch
   goes off, Video mode opens, an export starts, or another scene opens. A take an edit stopped is removed once the next
-  make by itself has begun, unless the scene is back at it. Make final asked for meanwhile takes over (`then_make`).
-  Owner's makes behave as before: not held, not paced, not stopped by an edit.
+  make by itself has begun, unless the scene is back at it. The toolbar shows Make final beside Stop making while it
+  makes itself; Make final takes over (`then_make`). Owner's makes behave as before: not held, not paced, not stopped
+  by an edit. A held make keeps its take's lock fresh while it waits, and its time held isn't counted as making.
 - **The Finals menu** has **Make the final by itself** and **Room for finals made by themselves** (GB, 2 to 1000, 20 by
   default), kept in `water-finals-next.txt` in the settings folder with the card's cost (`settings::WaterPrefs`).
   Words: `· Making the final by itself: 40 %` (` (waiting while you work)` while held), `· The final couldn't make
@@ -2361,6 +2367,11 @@ makes the final by itself in the background while the scene rests, so the stage 
   made and right for the scene as it is (no pill), the draft elsewhere; the Final view is as before. The draft follows
   the playhead always. During any make the finals folder is looked in again each second of water made, so made frames
   appear as they are made.
+- **Carving at a fine cell** (`stage.rs` `update_preview`): the course as it will be (while a stroke is painted or a
+  solid moved) is worked out at the draft's cell, which Auto can make the Final cell. Measured in the container (one
+  screen, release): 0.5 ms at 8 px, 2 ms at 4 px, 6 ms at 3 px, 11 ms at 2 px, 22 ms at 1.5 px, and it grows with the
+  course. A grid of up to `PREVIEW_HERE` (150,000) nodes is worked out at once as before; a finer one on a thread of
+  its own (one at a time; the stage shows the last one made until the next comes), so a drag never waits for it.
 
 ### Measured on the card
 
@@ -2380,7 +2391,11 @@ makes the final by itself in the background while the scene rests, so the stage 
   `an_edit_stops_it_and_a_look_edit_does_not`, `it_holds_while_you_work`,
   `it_waits_for_video_mode_exports_and_the_switch`, `a_final_too_big_for_the_budget_waits_for_make_final`,
   `the_finals_menu_has_the_switch_and_the_room`, `an_export_keeps_the_final`,
-  `make_final_takes_over_from_a_make_by_itself`).
+  `make_final_takes_over_from_a_make_by_itself`, `make_final_shows_beside_stop_making_while_it_makes_itself`,
+  `one_that_ran_to_its_end_waits_for_a_longer_scene`, `a_final_cleared_by_hand_doesnt_make_itself_again`).
+  `water_mode::auto` also has `finer_never_goes_past_what_the_card_holds` and
+  `drops_grown_while_paused_pick_again_coarser`; `auto_detail_picks_before_plays_and_says_so` covers a paused physics
+  edit; `water_mode::tests::a_fine_course_as_it_will_be_is_worked_out_off_the_editors_thread`.
 
 ### Known, left for later
 

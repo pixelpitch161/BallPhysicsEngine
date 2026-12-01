@@ -14,23 +14,32 @@ impl Studio {
         self.panels.inspector.render.as_ref().map(|r| r.adapter.get_info().name).unwrap_or_default()
     }
 
-    /// Auto's first pick for the scene once the final's drops are estimated (again when the
-    /// scene's Final detail changes), and a draft too big for the card one cell coarser. Every
-    /// frame; the first pick waits while the scene plays.
+    /// Whether the scene's course at `cell` pixels a cell fits the window's card (no card: it
+    /// fits).
+    fn water_fits(&self) -> impl Fn(f32) -> bool + use<> {
+        let size = water_world(&self.scene, &self.resolved).course_size();
+        let limits = self.panels.inspector.render.as_ref().map(|r| r.device.limits());
+        move |cell: f32| limits.as_ref().is_none_or(|l| bpe_water::too_big(l, &layout_for(size, cell)).is_none())
+    }
+
+    /// Every frame: Auto's first pick for the scene once the final's drops are estimated (again
+    /// when the scene's Final detail changes), a pick again (coarser only) when the drops grow well
+    /// past what it was picked for, both only while paused; and a draft too big for the card one
+    /// cell coarser at once.
     pub(crate) fn pick_water_detail(&mut self) {
         let Some(final_detail) = WaterRun::auto_of(&self.scene, &self.resolved) else { return };
-        let auto = &mut self.water_draft.auto;
-        auto.final_is(final_detail);
-        let moved = if auto.step.is_none() {
-            let Some(found) = self.water_final.found.as_ref().filter(|_| !self.playing) else { return };
-            let size = water_world(&self.scene, &self.resolved).course_size();
-            let limits = self.panels.inspector.render.as_ref().map(|r| r.device.limits());
-            let fits =
-                |cell: f32| limits.as_ref().is_none_or(|l| bpe_water::too_big(l, &layout_for(size, cell)).is_none());
-            auto.first_pick(final_detail, found.drops_about, fits)
-        } else if self.water_draft.too_big() {
-            let card = self.water_card();
-            self.water_draft.auto.after_frames(final_detail, None, 0, true, &card)
+        self.water_draft.auto.final_is(final_detail);
+        let revision = self.revision;
+        let drops = self.water_final.found.as_ref().filter(|f| f.is_for(revision)).map(|f| f.drops_about);
+        let moved = if self.water_draft.too_big() {
+            let (card, fits) = (self.water_card(), self.water_fits());
+            self.water_draft.auto.after_frames(final_detail, None, drops.unwrap_or(0), true, &card, fits)
+        } else if let Some(drops) = drops.filter(|_| !self.playing) {
+            let fits = self.water_fits();
+            match self.water_draft.auto.step {
+                None => self.water_draft.auto.first_pick(final_detail, drops, fits),
+                Some(_) => self.water_draft.auto.drops_grew(final_detail, drops, fits),
+            }
         } else {
             false
         };
@@ -46,18 +55,24 @@ impl Studio {
         let Some(final_detail) = WaterRun::auto_of(&self.scene, &self.resolved) else { return false };
         let drops = self.water_final.found.as_ref().map_or(0, |f| f.drops_about);
         let (pace, too_big, card) = (self.water_draft.pace(), self.water_draft.too_big(), self.water_card());
-        let known = self.water_draft.auto.cost.clone();
-        let moved = self.water_draft.auto.after_frames(final_detail, pace, drops, too_big, &card);
+        let (known, fits) = (self.water_draft.auto.cost.clone(), self.water_fits());
+        let moved = self.water_draft.auto.after_frames(final_detail, pace, drops, too_big, &card, fits);
         if self.water_draft.auto.cost != known {
             self.save_water_prefs();
         }
         moved
     }
 
-    /// Starts the draft over at the cell Auto picks now, when that plays other water.
+    /// Starts the draft over at the cell Auto picks now, when that plays other water (while a drag
+    /// holds the runs, once it rests, as an edit's restart does).
     pub(crate) fn retune_water_draft(&mut self) {
         let water = self.water_draft.setup_of(&self.scene, &self.resolved);
-        if self.water_draft.changes(water.as_ref()) {
+        if !self.water_draft.changes(water.as_ref()) {
+            return;
+        }
+        if self.hold_runs {
+            self.runs_due = Some(std::time::Instant::now());
+        } else {
             self.water_draft.set(water, self.panels.inspector.render.as_ref());
         }
     }

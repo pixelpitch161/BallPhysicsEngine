@@ -456,11 +456,7 @@ fn rested(studio: &mut Studio) {
 fn pretend_by_itself(
     studio: &mut Studio,
 ) -> std::sync::mpsc::Sender<Result<bpe_kit::things::water::finals::TakeHead, String>> {
-    let print = studio.water_final.found.as_ref().unwrap().make.print();
-    let (mut job, ended) = FinalJob::pretend(print, 0, 3, 15);
-    job.by_itself = true;
-    studio.water_final.job = Some(job);
-    ended
+    studio.water_final.pretend_by_itself()
 }
 
 fn idle() -> crate::water_mode::final_job::Working {
@@ -699,4 +695,73 @@ fn make_final_takes_over_from_a_make_by_itself() {
     let job = studio.water_final.job.as_ref().expect("Make final's make starts");
     assert!(!job.by_itself && !studio.water_final.then_make);
     studio.water_final.stop_make();
+}
+
+#[test]
+fn one_that_ran_to_its_end_waits_for_a_longer_scene() {
+    let mut studio = small("ran");
+    studio.water_final.by_itself = true;
+    let ctx = egui::Context::default();
+    // A make by itself that ran to its end, yet the scene's final isn't whole (the frames it made
+    // are gone again here).
+    let (device, queue) = bpe_gfx::test_device().expect("this test makes a final on the graphics card");
+    let gpu = bpe_water::WaterGpu::new(&device, &queue);
+    let make = studio.water_final.found.as_ref().unwrap().make.clone();
+    let head = make.make(&gpu, &studio.water_final.finals, &MakeProgress::default(), &AtomicBool::new(false)).unwrap();
+    studio.water_final.finals.clear(make.print()).unwrap();
+    let ended = pretend_by_itself(&mut studio);
+    ended.send(Ok(head)).unwrap();
+    studio.follow_water_final(&ctx);
+    assert!(studio.water_final.job.is_none());
+    assert!(!studio.water_final.found.as_ref().unwrap().status.complete());
+    rested(&mut studio);
+    studio.follow_water_final(&ctx);
+    assert!(studio.water_final.job.is_none(), "not over and over for the same scene");
+    // The scene made longer: the rest makes itself.
+    let before = studio.scene.clone();
+    studio.scene.things.get_mut(&ThingId::ROOT).unwrap().params.set("duration", Value::Number(0.5));
+    studio.after_edit(before);
+    find(&mut studio);
+    rested(&mut studio);
+    studio.follow_water_final(&ctx);
+    assert!(studio.water_final.job.as_ref().is_some_and(|job| job.by_itself), "a longer scene makes the rest");
+    studio.water_final.stop_make();
+}
+
+#[test]
+fn a_final_cleared_by_hand_doesnt_make_itself_again() {
+    let mut studio = small("cleared");
+    studio.water_final.by_itself = true;
+    let ctx = egui::Context::default();
+    studio.water_final.clear_this().unwrap();
+    rested(&mut studio);
+    studio.follow_water_final(&ctx);
+    assert!(studio.water_final.job.is_none(), "cleared by hand: not again");
+    // A physics edit is another final: that one makes itself.
+    bigger_fill(&mut studio, 170.0);
+    find(&mut studio);
+    rested(&mut studio);
+    studio.follow_water_final(&ctx);
+    assert!(studio.water_final.job.as_ref().is_some_and(|job| job.by_itself));
+    studio.water_final.stop_make();
+}
+
+#[test]
+fn make_final_shows_beside_stop_making_while_it_makes_itself() {
+    let mut studio = small("buttons");
+    studio.water_final.by_itself = true;
+    let _ended = pretend_by_itself(&mut studio);
+    let mut h = harness(studio, egui::vec2(1700.0, 300.0), |ui, s| s.toolbar(ui));
+    h.run();
+    assert!(has(&h, "Stop making"));
+    assert!(!disabled(&h, "Make final"), "Make final takes over from it");
+    h.get_by_label("Make final").click();
+    h.run();
+    assert!(h.state().water_final.then_make && h.state().water_final.job.as_ref().unwrap().stopping());
+    // Make final's own make shows Stop making alone.
+    let print = h.state().water_final.found.as_ref().unwrap().make.print();
+    h.state_mut().water_final.job = Some(FinalJob::pretend(print, 0, 3, 15).0);
+    h.state_mut().water_final.then_make = false;
+    h.run();
+    assert!(has(&h, "Stop making") && !has(&h, "Make final"));
 }

@@ -26,6 +26,9 @@ pub enum WaterView {
 /// The shortest time between two looks in the finals folder while the scene is being edited.
 const FIND_EVERY: Duration = Duration::from_millis(250);
 
+/// The finest cell the drops are estimated at (on the window's thread).
+const ESTIMATE_CELL: f32 = 8.0;
+
 /// How long the scene rests (no edit, no pointer held) before its final makes itself (Water fixes
 /// R1).
 pub const QUIET: Duration = Duration::from_millis(1500);
@@ -60,6 +63,11 @@ pub struct Found {
 }
 
 impl Found {
+    /// Whether it was found for the scene at `revision`.
+    pub fn is_for(&self, revision: u64) -> bool {
+        self.revision == revision
+    }
+
     /// The frames of the scene's video.
     pub fn video_frames(&self, fps: u32) -> u32 {
         (self.video_seconds * f64::from(fps.max(1))).round().max(1.0) as u32
@@ -146,9 +154,15 @@ pub struct WaterFinal {
     pub budget: u64,
     /// The scene's revision last seen, and since when it has rested.
     pub quiet: (u64, Instant),
-    /// The finals that don't make themselves again: stopped by hand, a make by itself failed, or
-    /// one ran to its end.
+    /// The finals that don't make themselves again: stopped by hand, cleared by hand, or a make by
+    /// itself of it failed.
     pub auto_off: Vec<u64>,
+    /// What the finals made by themselves that ran to their end needed (`Found::need`): not made
+    /// by themselves again for the same need, so one that ends short never starts over and over,
+    /// while a longer scene or new slow motion makes the rest.
+    ran: Vec<u64>,
+    /// The need of the final the make by itself in hand was started for.
+    making_need: Option<u64>,
     /// The finals made by themselves that an edit stopped: removed once the next one has begun,
     /// unless the scene is back at one.
     pub superseded: Vec<u64>,
@@ -191,6 +205,8 @@ impl WaterFinal {
             budget: u64::from(crate::settings::BUDGET_GB) << 30,
             quiet: (0, Instant::now()),
             auto_off: Vec::new(),
+            ran: Vec::new(),
+            making_need: None,
             superseded: Vec::new(),
             over_budget: None,
             problem_by_itself: false,
@@ -244,26 +260,34 @@ impl WaterFinal {
         }
         self.stale = false;
         let status = make.status(&self.finals, this_card());
-        let drops_about = match (&status.take, draft) {
-            (Some(take), _) if status.own => take.drops,
-            (_, Some(draft)) => {
-                // (The course laid out at the draft's cell only when the draft changed.)
+        // (An own take's drops once it is whole; else the estimate, and at least what a part-made
+        // take holds already.)
+        let own = status.take.as_ref().filter(|_| status.own).map(|t| t.drops);
+        let drops_about = match (own, draft) {
+            (Some(drops), _) if status.complete() => drops,
+            (own, Some(draft)) => {
+                // (The course laid out only when the draft changed, and at 8 px at the finest:
+                // Auto's draft can be at the Final cell, and this is on the window's thread.)
                 let mut h = DefaultHasher::new();
                 (draft.print, make.setup.cell.to_bits(), length.to_bits(), make.most).hash(&mut h);
                 let key = h.finish();
-                match self.estimate {
+                let estimate = match self.estimate {
                     Some((k, drops)) if k == key => drops,
                     _ => {
-                        let field = draft.field();
-                        let finer = f64::from(draft.cell / make.setup.cell.max(0.5)).powi(2);
-                        let about = f64::from(draft.drops_about(&field, length)) * finer;
+                        let coarse =
+                            (draft.cell < ESTIMATE_CELL).then(|| WaterSetup::draft_at(scene, resolved, ESTIMATE_CELL));
+                        let at = coarse.as_ref().unwrap_or(draft);
+                        let field = at.field();
+                        let finer = f64::from(at.cell / make.setup.cell.max(0.5)).powi(2);
+                        let about = f64::from(at.drops_about(&field, length)) * finer;
                         let drops = about.min(f64::from(make.most)) as u32;
                         self.estimate = Some((key, drops));
                         drops
                     }
-                }
+                };
+                estimate.max(own.unwrap_or(0))
             }
-            _ => 0,
+            (own, None) => own.unwrap_or(0),
         };
         self.found = Some(Found { revision, need, make, status, length, video_seconds, drops_about, slow });
         false
@@ -338,19 +362,34 @@ impl WaterFinal {
         let Some(found) = self.found.as_ref().filter(|f| f.revision == revision) else { return };
         let own = found.make.print();
         let tried = self.over_budget.is_some_and(|(print, budget, _)| print == own && budget == self.budget);
-        if found.status.complete() || self.auto_off.contains(&own) || tried {
+        if found.status.complete() || self.auto_off.contains(&own) || self.ran.contains(&found.need) || tried {
             return;
         }
         let room = found.room();
-        if !self.finals.room_by_itself(self.budget, room, &[own]) {
+        // (Never the take it would go on from, nor the one the stage shows made.)
+        let from = found.status.take.as_ref().map_or(own, |t| t.print);
+        if !self.finals.room_by_itself(self.budget, room, &[own, from]) {
             self.over_budget = Some((own, self.budget, room));
             return;
         }
         self.over_budget = None;
         let make = MakeFinal { by_itself: true, ..found.make.clone() };
+        self.making_need = Some(found.need);
         self.problem = None;
         self.size = None;
         self.job = Some(FinalJob::start(make, self.finals.clone(), ctx.cloned()));
+    }
+
+    /// A pretend make by itself of the scene's final as it is, as one started when the scene
+    /// rested is (tests; its sender ends it).
+    #[cfg(test)]
+    pub fn pretend_by_itself(&mut self) -> std::sync::mpsc::Sender<Result<TakeHead, String>> {
+        let found = self.found.as_ref().expect("a scene's final");
+        let (mut job, ended) = FinalJob::pretend(found.make.print(), 0, 3, 15);
+        job.by_itself = true;
+        self.making_need = Some(found.need);
+        self.job = Some(job);
+        ended
     }
 
     /// Looks in the finals folder again each time the make has made another second of water, so
@@ -394,16 +433,22 @@ impl WaterFinal {
         self.size = None;
         self.seen_second = 0;
         self.ended_quietly = job.by_itself && stopped && !self.auto_off.contains(&job.print);
-        // (A make by itself that ran to its end doesn't start again for its final, made whole or
-        // not, nor after Clear this scene's final.)
-        if job.by_itself && !stopped && !self.auto_off.contains(&job.print) {
-            self.auto_off.push(job.print);
-        }
+        let need = self.making_need.take();
         match ended {
             Ok(_) if stopped => Some(false),
-            Ok(_) => Some(true),
+            Ok(_) => {
+                // (A make by itself that ran to its end doesn't start again for the same need.)
+                if let Some(need) = need.filter(|_| job.by_itself) {
+                    self.ran.push(need);
+                }
+                Some(true)
+            }
             Err(_) if stopped => Some(false),
             Err(why) => {
+                // (Nor one that failed, for its final.)
+                if job.by_itself && !self.auto_off.contains(&job.print) {
+                    self.auto_off.push(job.print);
+                }
                 self.problem_by_itself = job.by_itself;
                 self.problem = Some(why);
                 Some(false)
@@ -416,6 +461,10 @@ impl WaterFinal {
         let Some(found) = &self.found else { return Ok(()) };
         let print = found.make.print();
         self.finals.clear(print)?;
+        // (Cleared by hand, it doesn't make itself again.)
+        if !self.auto_off.contains(&print) {
+            self.auto_off.push(print);
+        }
         self.stale = true;
         self.size = None;
         self.over_budget = None;
@@ -425,6 +474,11 @@ impl WaterFinal {
     /// Removes every final; gives back the bytes it freed.
     pub fn clear_all(&mut self) -> anyhow::Result<u64> {
         let freed = self.finals.clear_all()?;
+        if let Some(print) = self.found.as_ref().map(|f| f.make.print())
+            && !self.auto_off.contains(&print)
+        {
+            self.auto_off.push(print);
+        }
         self.stale = true;
         self.size = None;
         self.over_budget = None;

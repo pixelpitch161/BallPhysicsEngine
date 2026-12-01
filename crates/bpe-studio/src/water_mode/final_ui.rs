@@ -58,6 +58,8 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, studio: &mut Studio) {
         studio.water_stage.zoom = None;
     }
     ui.separator();
+    // (While the final makes itself, Make final takes over from it, not held and at full speed.)
+    let by_itself = studio.water_final.job.as_ref().is_some_and(|job| job.by_itself && !job.stopping());
     if studio.water_final.job.is_some() {
         let stop = ui
             .add(Button::new("Stop making").frame_when_inactive(false))
@@ -65,7 +67,8 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, studio: &mut Studio) {
         if stop.clicked() {
             studio.water_final.stop_by_hand();
         }
-    } else {
+    }
+    if studio.water_final.job.is_none() || by_itself {
         let found = studio.water_final.found.as_ref();
         let can = found.is_some_and(|f| !f.status.complete());
         let hover = found.map_or(String::new(), |f| {

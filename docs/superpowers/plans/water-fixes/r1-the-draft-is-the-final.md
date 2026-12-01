@@ -417,10 +417,17 @@ whole as-built summary):
   the card steps coarser there too. `WaterRun::pace()` reads the thread's pace (tests set `pretend_pace`).
 - **`WaterPrefs`** lives in `settings.rs` with `budget_gb: u32`; `WaterFinal::new` starts with the switch off and
   `Studio::new` turns it on from the prefs (default on), so tests opt in.
-- **`auto_off` is a list** of prints (stopped by hand, failed, or a make by itself that ran to its end, so a final
-  cleared by hand isn't made again by itself); a budget refusal is remembered per (print, budget) so the folder isn't
+- **`auto_off` is a list** of prints (stopped by hand, cleared by hand, or failed); a make by itself that ran to its end
+  is remembered by what it needed (`ran`, `Found::need`) instead, so a longer scene or new slow motion makes the rest
+  (review fix); a budget refusal is remembered per (print, budget) so the folder isn't
   read every frame (cleared by Clear this scene's final and Clear every final).
 - **Make final while the final makes itself** (`then_make`): the make by itself stops and Make final's starts from where
   it got to; Make final and export waits for that.
 - **The timing test** prints the draft at each of Auto's cells, the 6 px draft played live alone and beside an owner's,
   a paced and a held make on a second device, and a make's wall time unpaced and paced.
+- **Review fixes** (one Opus review): Auto never steps finer to a cell the card can't hold and a too-big rung is never
+  tried again; drops estimated well past Auto's pick (1.25 times) pick again while paused, coarser only; the drops are
+  estimated at 8 px at the finest and from a part-made own take; the toolbar shows Make final beside Stop making while
+  the final makes itself; a held make keeps its take's lock fresh and doesn't count its held time; a scene opened
+  clears the superseded list; the course as it will be (carving's preview) at a grid of more than 150,000 nodes is
+  worked out on its own thread, since Auto can make it the Final cell (11 ms at 2 px a screen, more on big courses).

@@ -14,8 +14,13 @@ impl Studio {
         // And a mixer card, for its sound.
         bpe_kit::ensure_mixer(&mut scene, &self.kit.registry);
         self.saved = scene.clone();
-        // (Auto draft detail picks again for the new scene.)
+        // (Auto draft detail picks again for the new scene, the last play's frames still teaching it
+        // what the card costs; the finals an edit stopped were the last scene's.)
+        if self.playing {
+            self.water_frames_played();
+        }
         self.water_draft.auto.forget_scene();
+        self.water_final.superseded.clear();
         self.scene = scene;
         self.path = path;
         self.history = History::default();

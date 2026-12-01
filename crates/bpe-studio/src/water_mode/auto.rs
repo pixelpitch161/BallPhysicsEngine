@@ -18,6 +18,10 @@ pub const FIRST_CELL: f32 = 8.0;
 /// were then.
 pub const TRY_AGAIN: f64 = 0.8;
 
+/// The drops grown past this share of what the rung was picked for: Auto predicts again (paused,
+/// coarser only), so pours added to an empty course never first play at a rung far too fine.
+pub const GREW: f64 = 1.25;
+
 /// The steps a frame takes at `cell` pixels a cell, about: 16 at 8 px (part 2b's measure), more
 /// as the cells shrink, at most 32.
 pub fn steps_at(cell: f32) -> f32 {
@@ -75,8 +79,11 @@ pub struct AutoDetail {
     pub step: Option<usize>,
     /// The Final detail the rung and the too-slow marks are for.
     final_detail: Option<FinalDetail>,
-    /// Each rung found too slow, with the drops the scene made then.
+    /// Each rung found too slow, with the drops the scene made then (0: too big for the card,
+    /// never tried again for the scene).
     too_slow: Vec<Option<u32>>,
+    /// The drops the rung in use was picked for.
+    picked_at: Option<u32>,
     /// What this card's frames cost (kept with the editor's settings).
     pub cost: Option<CardCost>,
 }
@@ -96,6 +103,7 @@ impl AutoDetail {
         self.step = None;
         self.final_detail = None;
         self.too_slow.clear();
+        self.picked_at = None;
     }
 
     /// Starts again (a first pick to come) when the scene's Final detail is no longer the one the
@@ -127,26 +135,47 @@ impl AutoDetail {
         }
         let before = self.cell(final_detail);
         let ladder = self.ladder(final_detail);
-        let last = *ladder.last().expect("a ladder has the Final cell");
         let first = ladder.iter().position(|c| *c == FIRST_CELL).unwrap_or(0);
-        let mut pick = match &self.cost {
-            Some(cost) => {
-                let quick = |c: f32| cost.predict(drops, last, c) <= FRAME_MS / 2.0;
-                ladder.iter().rposition(|c| quick(*c)).unwrap_or(0)
-            }
-            None => first,
-        };
-        while pick > 0 && !fits(ladder[pick]) {
-            pick -= 1;
-        }
+        let pick = self.predicted(&ladder, drops, &fits).unwrap_or(first);
+        let pick = (0..=pick).rev().find(|k| fits(ladder[*k])).unwrap_or(0);
         self.step = Some(pick);
+        self.picked_at = Some(drops);
         ladder[pick] != before
+    }
+
+    /// The finest rung of `ladder` predicted at most half a frame for `drops` drops and that
+    /// `fits` lets through (`None` without a card cost).
+    fn predicted(&self, ladder: &[f32], drops: u32, fits: impl Fn(f32) -> bool) -> Option<usize> {
+        let cost = self.cost.as_ref()?;
+        let last = *ladder.last()?;
+        let quick = |c: f32| cost.predict(drops, last, c) <= FRAME_MS / 2.0 && fits(c);
+        Some(ladder.iter().rposition(|c| quick(*c)).unwrap_or(0))
+    }
+
+    /// The scene's drops grown well past what the rung was picked for (pours added while paused):
+    /// predicted again from the card's cost, and one coarser taken at once where it says so (never
+    /// finer: the frames say that). Whether the cell changed.
+    pub fn drops_grew(&mut self, final_detail: FinalDetail, drops: u32, fits: impl Fn(f32) -> bool) -> bool {
+        let (Some(step), Some(at)) = (self.step, self.picked_at) else { return false };
+        if f64::from(drops) <= f64::from(at) * GREW || self.final_detail != Some(final_detail) {
+            return false;
+        }
+        self.picked_at = Some(drops);
+        let ladder = self.ladder(final_detail);
+        match self.predicted(&ladder, drops, fits) {
+            Some(pick) if pick < step => {
+                self.step = Some(pick);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// After frames at the rung in use (a play stopped, or a physics edit starts the draft over),
     /// from their `pace` (`None` or another cell's: no move) with the scene making about `drops`
-    /// drops at its Final cell; a draft `too_big` for the card at its rung goes one coarser at
-    /// once. Learns what the card `card` costs. Whether the cell changed.
+    /// drops at its Final cell; never finer to a rung `fits` refuses. A draft `too_big` for the card
+    /// at its rung goes one coarser at once, and that rung isn't tried again for the scene. Learns
+    /// what the card `card` costs. Whether the cell changed.
     pub fn after_frames(
         &mut self,
         final_detail: FinalDetail,
@@ -154,14 +183,16 @@ impl AutoDetail {
         drops: u32,
         too_big: bool,
         card: &str,
+        fits: impl Fn(f32) -> bool,
     ) -> bool {
         let Some(step) = self.step else { return false };
         let ladder = self.ladder(final_detail);
         let step = step.min(ladder.len() - 1);
         if too_big {
             if step > 0 {
-                self.too_slow[step] = Some(drops);
+                self.too_slow[step] = Some(0);
                 self.step = Some(step - 1);
+                self.picked_at = Some(drops);
                 return true;
             }
             return false;
@@ -171,18 +202,19 @@ impl AutoDetail {
             self.cost = Some(cost);
         }
         let finer_too_slow = self.too_slow.get(step + 1).copied().flatten();
-        match move_after(pace.worst_ms, finer_too_slow, drops) {
+        let moved = match move_after(pace.worst_ms, finer_too_slow, drops) {
             Move::Coarser if step > 0 => {
                 self.too_slow[step] = Some(drops);
-                self.step = Some(step - 1);
-                true
+                Some(step - 1)
             }
-            Move::Finer if step + 1 < ladder.len() => {
-                self.step = Some(step + 1);
-                true
-            }
-            _ => false,
+            Move::Finer if step + 1 < ladder.len() && fits(ladder[step + 1]) => Some(step + 1),
+            _ => None,
+        };
+        if let Some(to) = moved {
+            self.step = Some(to);
+            self.picked_at = Some(drops);
         }
+        moved.is_some()
     }
 }
 
@@ -232,36 +264,83 @@ mod tests {
     #[test]
     fn no_whole_second_means_no_move() {
         let mut auto = AutoDetail { step: Some(2), ..AutoDetail::default() };
-        assert!(!auto.after_frames(FinalDetail::Normal, None, 10, false, "card"));
+        assert!(!auto.after_frames(FinalDetail::Normal, None, 10, false, "card", |_| true));
         let short = DraftPace::timed_at(6.0, 0, 40.0, 50_000, 16.0);
-        assert!(!auto.after_frames(FinalDetail::Normal, Some(short), 10, false, "card"));
-        assert!(!auto.after_frames(FinalDetail::Normal, Some(pace(8.0, 40.0)), 10, false, "card"), "another cell's");
+        assert!(!auto.after_frames(FinalDetail::Normal, Some(short), 10, false, "card", |_| true));
+        assert!(
+            !auto.after_frames(FinalDetail::Normal, Some(pace(8.0, 40.0)), 10, false, "card", |_| true),
+            "another cell's"
+        );
         assert_eq!(auto.step, Some(2));
         let mut unpicked = AutoDetail::default();
-        assert!(!unpicked.after_frames(FinalDetail::Normal, Some(pace(8.0, 2.0)), 10, false, "card"));
+        assert!(!unpicked.after_frames(FinalDetail::Normal, Some(pace(8.0, 2.0)), 10, false, "card", |_| true));
         assert_eq!(unpicked.step, None);
+    }
+
+    /// Review Focus 1: a move finer never lands on a rung too big for the card, and a rung found too
+    /// big isn't tried again however the drops fall.
+    #[test]
+    fn finer_never_goes_past_what_the_card_holds() {
+        let normal = FinalDetail::Normal;
+        let mut auto = AutoDetail { step: Some(4), ..AutoDetail::default() };
+        assert!(!auto.after_frames(normal, Some(pace(3.0, 2.0)), 10, false, "card", |c| c >= 3.0));
+        assert_eq!(auto.cell(normal), 3.0, "2 px is too big for this card");
+        let mut big = AutoDetail { step: Some(5), ..AutoDetail::default() };
+        assert!(big.after_frames(normal, None, 50_000, true, "card", |_| true));
+        assert!(!big.after_frames(normal, Some(pace(3.0, 2.0)), 10, false, "card", |_| true), "never again");
+        assert_eq!(big.cell(normal), 3.0);
+    }
+
+    /// Pours added to an empty course while paused: Auto predicts again, coarser only.
+    #[test]
+    fn drops_grown_while_paused_pick_again_coarser() {
+        let normal = FinalDetail::Normal;
+        let cost = CardCost { card: "card".into(), ms_per_mega: 3.0 };
+        let mut auto = AutoDetail { cost: Some(cost.clone()), ..AutoDetail::default() };
+        auto.first_pick(normal, 0, |_| true);
+        assert_eq!(auto.cell(normal), 2.0, "an empty course plays at the Final cell");
+        assert!(!auto.drops_grew(normal, 0, |_| true));
+        assert!(auto.drops_grew(normal, 1_000_000, |_| true));
+        let cell = auto.cell(normal);
+        assert!(cell > 2.0 && cost.predict(1_000_000, 2.0, cell) <= FRAME_MS / 2.0, "{cell} px");
+        assert!(!auto.drops_grew(normal, 1_100_000, |_| true), "not grown a quarter since");
+        let before = auto.step;
+        assert!(!auto.drops_grew(normal, 100, |_| true), "fewer drops never go finer");
+        assert_eq!(auto.step, before);
+        let mut unknown = AutoDetail::default();
+        unknown.first_pick(normal, 0, |_| true);
+        assert!(!unknown.drops_grew(normal, 1_000_000, |_| true), "no card cost: the frames decide");
     }
 
     #[test]
     fn too_big_steps_coarser_at_once() {
         let mut auto = AutoDetail { step: Some(5), ..AutoDetail::default() };
-        assert!(auto.after_frames(FinalDetail::Normal, None, 10, true, "card"));
+        assert!(auto.after_frames(FinalDetail::Normal, None, 10, true, "card", |_| true));
         assert_eq!(auto.cell(FinalDetail::Normal), 3.0);
         let mut coarsest = AutoDetail { step: Some(0), ..AutoDetail::default() };
-        assert!(!coarsest.after_frames(FinalDetail::Normal, None, 10, true, "card"));
+        assert!(!coarsest.after_frames(FinalDetail::Normal, None, 10, true, "card", |_| true));
     }
 
     #[test]
     fn a_rung_found_too_slow_is_not_tried_again() {
         let normal = FinalDetail::Normal;
         let mut auto = AutoDetail { step: Some(2), ..AutoDetail::default() };
-        assert!(auto.after_frames(normal, Some(pace(6.0, 5.0)), 100_000, false, "card"));
+        assert!(auto.after_frames(normal, Some(pace(6.0, 5.0)), 100_000, false, "card", |_| true));
         assert_eq!(auto.cell(normal), 4.0);
-        assert!(auto.after_frames(normal, Some(pace(4.0, 20.0)), 100_000, false, "card"));
+        assert!(auto.after_frames(normal, Some(pace(4.0, 20.0)), 100_000, false, "card", |_| true));
         assert_eq!(auto.cell(normal), 6.0, "too slow: back to 6 px");
-        assert!(!auto.after_frames(normal, Some(pace(6.0, 5.0)), 100_000, false, "card"), "4 px was too slow");
-        assert!(!auto.after_frames(normal, Some(pace(6.0, 5.0)), 85_000, false, "card"), "with about as many");
-        assert!(auto.after_frames(normal, Some(pace(6.0, 5.0)), 70_000, false, "card"), "with fewer drops it tries");
+        assert!(
+            !auto.after_frames(normal, Some(pace(6.0, 5.0)), 100_000, false, "card", |_| true),
+            "4 px was too slow"
+        );
+        assert!(
+            !auto.after_frames(normal, Some(pace(6.0, 5.0)), 85_000, false, "card", |_| true),
+            "with about as many"
+        );
+        assert!(
+            auto.after_frames(normal, Some(pace(6.0, 5.0)), 70_000, false, "card", |_| true),
+            "with fewer drops it tries"
+        );
         assert_eq!(auto.cell(normal), 4.0);
         // (Each move learns the card's cost.)
         let cost = auto.cost.clone().expect("learned");
@@ -269,7 +348,7 @@ mod tests {
         assert!((cost.ms_per_mega - 5.0 / (50_000.0 * 16.0 / 1e6)).abs() < 1e-3, "{cost:?}");
         // (Another Final detail forgets the marks.)
         auto.step = Some(2);
-        auto.after_frames(FinalDetail::Fine, Some(pace(6.0, 5.0)), 100_000, false, "card");
+        auto.after_frames(FinalDetail::Fine, Some(pace(6.0, 5.0)), 100_000, false, "card", |_| true);
         assert_eq!(auto.cell(FinalDetail::Fine), 4.0);
         // (And in the editor it picks again from the start.)
         auto.final_is(FinalDetail::Fine);
