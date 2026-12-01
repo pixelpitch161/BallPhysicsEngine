@@ -19,6 +19,7 @@ use std::time::Instant;
 use bpe_gfx::wgpu;
 use bpe_kit::things::water::draft::WaterSetup;
 use bpe_water::draw::{LookDraw, LookGpu, WetField};
+use bpe_water::follow::{FollowFrame, Summary};
 use bpe_water::{SolidField, Water, WaterGpu};
 
 /// Frames between two restart copies (2 s).
@@ -138,6 +139,11 @@ struct Shared {
     count: AtomicU32,
     full: AtomicBool,
     failed: AtomicBool,
+    /// The newest setup's course is too big for the card at its detail: no body plays (part 9b).
+    too_big: AtomicBool,
+    /// What the camera follows at the end of each frame the body has played (part 9c), and the
+    /// body's generation they are of.
+    follow: Mutex<(u64, Vec<FollowFrame>)>,
 }
 
 /// The water draft's thread.
@@ -164,6 +170,8 @@ impl DraftJob {
             count: AtomicU32::new(0),
             full: AtomicBool::new(false),
             failed: AtomicBool::new(false),
+            too_big: AtomicBool::new(false),
+            follow: Mutex::new((0, Vec::new())),
         });
         let (device, queue, theirs) = (device.clone(), queue.clone(), shared.clone());
         let handle = std::thread::Builder::new()
@@ -178,6 +186,7 @@ impl DraftJob {
                     copies: Copies::default(),
                     most,
                     generation: 0,
+                    summary: None,
                 };
                 while !theirs.stop.load(Ordering::Relaxed) {
                     if run.work(&theirs) {
@@ -271,11 +280,22 @@ impl DraftJob {
         self.shared.failed.load(Ordering::Acquire)
     }
 
+    /// What the camera follows at the end of each frame the body has played so far, and a number
+    /// that changes with each new body (part 9c).
+    pub fn follow_frames(&self) -> Option<MutexGuard<'_, (u64, Vec<FollowFrame>)>> {
+        self.shared.follow.lock().ok()
+    }
+
+    /// Whether the setup's course is too big for the card at its detail, so no water plays.
+    pub fn too_big(&self) -> bool {
+        self.shared.too_big.load(Ordering::Acquire)
+    }
+
     /// Whether it still has a frame or a setup to get to.
     pub fn busy(&self) -> bool {
         let asked = self.shared.pending.lock().map(|p| p.1).unwrap_or(0);
         let built = self.shared.built.load(Ordering::Acquire);
-        !self.failed() && (built != asked || self.reached() != Some(self.target()))
+        !self.failed() && (built != asked || (!self.too_big() && self.reached() != Some(self.target())))
     }
 }
 
@@ -324,9 +344,28 @@ struct Run {
     copies: Copies<Water>,
     most: u32,
     generation: u64,
+    /// The body's follow maps, summed (part 9c).
+    summary: Option<Summary>,
 }
 
 impl Run {
+    /// Sums the follow maps `water` has handed out since the last time, and shows the new frames
+    /// to the stage.
+    fn sum_follow(&mut self, shared: &Shared, maps: Vec<bpe_water::follow::FollowMap>) {
+        let Some(summary) = self.summary.as_mut() else { return };
+        let before = summary.frames().len();
+        for m in &maps {
+            summary.push(m);
+        }
+        if summary.frames().len() > before
+            && let Ok(mut follow) = shared.follow.lock()
+        {
+            let from = follow.1.len().min(before);
+            follow.1.truncate(from);
+            follow.1.extend_from_slice(&summary.frames()[from..]);
+        }
+    }
+
     /// Does one piece of work: a new body, a step back or a frame on. `false` when there is
     /// nothing to do.
     fn work(&mut self, shared: &Shared) -> bool {
@@ -355,6 +394,7 @@ impl Run {
             let water = &mut live.water;
             water.frame();
             let now = water.frames();
+            let maps = water.follow_maps();
             live.wet.mark(&live.water.drop_buffers(), now);
             let water = &mut live.water;
             if now % COPY_EVERY == 0 && !self.copies.has(now) {
@@ -362,6 +402,11 @@ impl Run {
                 self.copies.keep(now, size, water.copy());
                 self.copies.prune(COPIES_MOST);
             }
+            self.sum_follow(shared, maps);
+        } else if self.summary.as_ref().is_some_and(|s| (s.frames().len() as u32) < at) {
+            // (At the playhead: the last frames' follow maps, so the shot there is the water's.)
+            let maps = live.water.finish_reports();
+            self.sum_follow(shared, maps);
         } else {
             return false;
         }
@@ -374,6 +419,25 @@ impl Run {
     /// A new body for `setup`, built with the body's lock let go, then swapped in.
     fn begin(&mut self, shared: &Shared, setup: Arc<WaterSetup>) {
         let field = setup.field();
+        // (A course too big for the card at the draft's detail plays nothing and says so.)
+        let too_big = bpe_water::too_big(&self.water_gpu.device().limits(), &field.layout).is_some();
+        shared.too_big.store(too_big, Ordering::Release);
+        if too_big {
+            if let Ok(mut live) = shared.live.lock() {
+                *live = None;
+            }
+            self.copies = Copies::default();
+            self.setup = None;
+            self.summary = None;
+            if let Ok(mut follow) = shared.follow.lock() {
+                *follow = (0, Vec::new());
+            }
+            shared.plays.store(setup.print, Ordering::Release);
+            shared.reached.store(u32::MAX, Ordering::Release);
+            shared.count.store(0, Ordering::Release);
+            shared.full.store(false, Ordering::Release);
+            return;
+        }
         let water = setup.start(self.water_gpu.clone(), &field, self.most);
         let wet = WetField::new(self.water_gpu.device(), self.water_gpu.queue(), field.layout);
         wet.mark(&water.drop_buffers(), water.frames());
@@ -381,6 +445,10 @@ impl Run {
         self.copies.keep(0, copy_size(&water), water.copy());
         self.generation += 1;
         let (count, generation) = (water.liquid(), self.generation);
+        self.summary = Some(Summary::new(water.follow_grid()));
+        if let Ok(mut follow) = shared.follow.lock() {
+            *follow = (generation, Vec::new());
+        }
         let in_rock = setup.taps_in_rock(&field);
         if let Ok(mut live) = shared.live.lock() {
             let rest = setup.numbers().wall_off;
@@ -405,10 +473,9 @@ impl Run {
     }
 }
 
-/// About how much card memory a copy of `water` takes: its drops' buffers (as roomy as the
-/// body's) and its grid's.
+/// About how much card memory a copy of `water` takes (`Water::card_bytes`).
 fn copy_size(water: &Water) -> u64 {
-    u64::from(water.room().max(water.count())) * 128 + water.layout().nodes() as u64 * 64
+    water.card_bytes()
 }
 
 /// The restart copies, oldest first, by the frame they are at.

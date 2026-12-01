@@ -14,7 +14,7 @@ use egui_kittest::{
 };
 use glam::Vec2;
 
-const SIZE: egui::Vec2 = egui::Vec2::new(700.0, 900.0);
+pub(super) const SIZE: egui::Vec2 = egui::Vec2::new(700.0, 900.0);
 
 /// The stage alone, recording each frame's edit as the editor's frame does.
 pub(super) fn harness<'a>(studio: Studio) -> Harness<'a, Studio> {
@@ -179,27 +179,25 @@ fn the_stage_follows_the_courses_size_on_the_water_card() {
 }
 
 #[test]
-fn the_rail_has_the_nine_tools_and_only_the_built_ones_work() {
+fn the_rail_has_the_nine_tools_and_every_one_works() {
     let mut h = harness(water_studio());
     let mut last = f32::MIN;
     for tool in Tool::ALL {
         let node = h.get_by_role_and_label(Role::Button, tool.name());
         assert!(node.rect().min.y > last, "{} is below the tool before it", tool.name());
         last = node.rect().min.y;
-        assert_eq!(node.accesskit_node().is_disabled(), !tool.ready(), "{}", tool.name());
+        assert!(!node.accesskit_node().is_disabled(), "{}", tool.name());
     }
-    let disabled: Vec<&str> = Tool::ALL.into_iter().filter(|t| !t.ready()).map(Tool::name).collect();
-    assert_eq!(disabled, ["Camera path"]);
     // The strip says what the tool in hand does.
     assert!(h.query_by_label(Tool::Select.hint()).is_some());
     h.get_by_role_and_label(Role::Button, "Pour").click();
     h.run();
     assert_eq!(h.state().water_stage.tool, Tool::Pour);
     assert!(h.query_by_label(Tool::Pour.hint()).is_some());
-    // A tool that is not built yet stays out of hand.
+    // The last tool to be built, Camera path, is taken in hand too.
     h.get_by_role_and_label(Role::Button, "Camera path").click();
     h.run();
-    assert_eq!(h.state().water_stage.tool, Tool::Pour);
+    assert_eq!(h.state().water_stage.tool, Tool::CameraPath);
 }
 
 #[test]
@@ -315,7 +313,6 @@ fn carve_studio<'a>() -> Harness<'a, Studio> {
 
 #[test]
 fn carve_is_ready_on_the_rail() {
-    assert!(Tool::Carve.ready());
     let h = carve_studio();
     assert!(h.query_by_label("Brush size").is_some() && h.query_by_label("Hardness").is_some());
 }

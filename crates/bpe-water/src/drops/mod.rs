@@ -23,8 +23,10 @@ mod movers;
 pub mod numbers;
 mod passes;
 pub mod state;
+pub mod tiles;
 
 use crate::drop::{AIR, Drop, Pour, Poured};
+use crate::follow::{FOLLOW_WORDS, FollowGrid, FollowMap};
 use crate::lumps::Timed;
 use crate::parts::MOST_MOVERS;
 use crate::solid::{Layout, SolidField};
@@ -39,8 +41,31 @@ use forces::ForceGpu;
 pub use forces::{Force, MOST_FORCES, Push};
 use movers::{MoverGpu, Moving};
 use numbers::{FRAME, Feel, FeelGpu, HEAVIEST, HIT, MOST_LIQUIDS, Numbers, STIR, mix_root};
-use passes::{ENTRIES, P, Pipelines, STEP_ROOM};
+use passes::{ENTRIES, P, Pipelines, STEP_ROOM, TILE_LIST, TILE_TABLE};
 pub use state::WaterState;
+use tiles::{TILE_CELLS, Tiles};
+
+/// What a course too big for the card says (part 9b).
+pub const TOO_BIG_FOR_CARD: &str =
+    "This course is too big for this graphics card at this detail: pick a coarser Final detail or fewer screens.";
+
+/// Whether a body on `layout` is too big for a card with `limits` (and why, in plain words): its solid
+/// field (four sections of 4 bytes a node) in one buffer, the drawing's pictures (a node a texel) on a
+/// side, and the deep water's tiles. The deep water and trapped air are kept only round the drops, so
+/// they fit at every course size.
+pub fn too_big(limits: &wgpu::Limits, layout: &Layout) -> Option<&'static str> {
+    let nodes = layout.nodes() as u64;
+    let binding = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
+    let side = limits.max_texture_dimension_2d;
+    let tiles = u64::from(layout.cols.div_ceil(tiles::TILE)) * u64::from(layout.rows.div_ceil(tiles::TILE));
+    let rows = layout.rows.div_ceil(tiles::TILE);
+    let fits = nodes * 16 <= binding
+        && layout.cols <= side
+        && layout.rows <= side
+        && tiles <= u64::from(tiles::MOST_TILES)
+        && rows <= tiles::MOST_TILE_ROWS;
+    (!fits).then_some(TOO_BIG_FOR_CARD)
+}
 
 /// The engine's shader, as it is built (what a take's engine print hashes).
 pub fn engine_source() -> &'static str {
@@ -103,6 +128,7 @@ struct FrameGpu {
     movers: [MoverGpu; MOST_MOVERS],
     forces_n: [u32; 4],
     forces: [ForceGpu; MOST_FORCES],
+    follow: [u32; 4],
 }
 
 /// Where the deep water's pressure passes' numbers start among the step numbers' slots (after
@@ -199,10 +225,19 @@ pub struct Water {
     /// body, can read the reports still on their way).
     clock: Mutex<Clock>,
     last: Option<wgpu::SubmissionIndex>,
-    /// The deep water's cells and pressure.
+    /// The deep water's cells and pressure, in tiles; the cells of trapped air found at a frame's
+    /// last step, in the same tiles; which tiles are live (part 9a) and their uniforms on the card
+    /// (each tile's slot, and the live tiles).
     deep: Deep,
-    /// The cells of trapped air found at a frame's last step.
     air: Air,
+    tiles: Tiles,
+    tile_table: wgpu::Buffer,
+    tile_list: wgpu::Buffer,
+    /// The fastest the water may move in the coming frame (pixels a second, [`Water::steps_now`]):
+    /// how far round the drops the tiles reach.
+    fastest_now: f32,
+    /// The follow map's blocks over the course (part 9c).
+    follow_grid: FollowGrid,
     /// Whether the last frame ran the deep part, its step then (the kept pressure is that step's
     /// pressure times it), whether drops were added since (the next deep frame primes), the frames
     /// still to run it whatever the reports say (an add's frame and the next: their reports come
@@ -234,6 +269,10 @@ impl Water {
     pub fn new(gpu: Arc<WaterGpu>, field: &SolidField, gravity: glam::Vec2, numbers: Numbers, feels: &[Feel]) -> Water {
         let device = &gpu.device;
         let layout = field.layout;
+        // (Callers check first, [`too_big`]: a body past the card's limits would fail on the card.)
+        if let Some(why) = too_big(&device.limits(), &layout) {
+            panic!("{why} ({} x {} nodes)", layout.cols, layout.rows);
+        }
         // (The bins and the card's kernel take the same reach.)
         let numbers = Numbers { reach: numbers.reach.max(0.5), ..numbers };
         let reach = numbers.reach;
@@ -265,6 +304,17 @@ impl Water {
             usage: buffers::STORE,
         });
         let room = room_for(0);
+        let card = tiles::most_slots(device.limits().max_storage_buffer_binding_size);
+        let most = if numbers.tiles_most > 0 { numbers.tiles_most.min(card) } else { card };
+        let tiles = Tiles::new(&layout, most, numbers.tiles_all != 0);
+        let uniform = |label, size| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
         let mut water = Water {
             layout,
             numbers,
@@ -298,10 +348,15 @@ impl Water {
             groups: Vec::new(),
             report_groups: Vec::new(),
             drained_groups: Vec::new(),
-            clock: Mutex::new(Clock::new(device)),
+            clock: Mutex::new(Clock::new(device, FollowGrid::of(&layout).blocks() * FOLLOW_WORDS)),
             last: None,
-            deep: Deep::new(device, &layout),
-            air: Air::new(device, &layout),
+            deep: Deep::new(device, &layout, tiles.room),
+            air: Air::new(device, tiles.room),
+            tile_table: uniform("water tile table", tiles::TABLE_BYTES),
+            tile_list: uniform("water tile list", tiles::LIST_BYTES),
+            tiles,
+            fastest_now: 0.0,
+            follow_grid: FollowGrid::of(&layout),
             deep_last: false,
             deep_dt: 0.0,
             prime_next: false,
@@ -315,38 +370,67 @@ impl Water {
         };
         water.set_feels(feels);
         water.bind();
-        water.put_walls();
+        water.put_ticks();
+        water.write_tiles();
         water
     }
 
-    /// The pressure passes' numbers (twice the level, plus the colour), each at its own slot, and
-    /// the solids by cell for the deep water: once, as the body is made.
-    fn put_walls(&mut self) {
-        let gpu = self.gpu.clone();
+    /// The pressure passes' numbers (twice the level, plus the colour), each at its own slot, and a
+    /// first frame's numbers (what a moment kept before any frame is played packs by: a new body's
+    /// first moment, or a body made from a restart point's): once, as the body is made. (The solids
+    /// by cell are worked out as each tile is made.)
+    fn put_ticks(&mut self) {
         let mut ticks = vec![0u8; (TICKS * STEP_ROOM as u32) as usize];
         for k in 0..TICKS {
             let at = (k * STEP_ROOM as u32) as usize;
             ticks[at..at + 4].copy_from_slice(&k.to_le_bytes());
         }
-        gpu.queue.write_buffer(&self.step_uniform, u64::from(TICK_SLOT) * STEP_ROOM, &ticks);
+        self.gpu.queue.write_buffer(&self.step_uniform, u64::from(TICK_SLOT) * STEP_ROOM, &ticks);
         let n = self.numbers.floor.max(1);
-        gpu.queue.write_buffer(
-            &self.frame_uniform,
-            0,
-            bytemuck::bytes_of(&self.frame_gpu(FRAME / n as f32, false, 0.0)),
-        );
-        let mut encoder =
-            gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("water walls") });
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("water walls"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&gpu.pipes.list[P::DeepWalls as usize].0);
-            pass.set_bind_group(0, &self.groups[(P::DeepWalls as usize * 2) * 2], &[0]);
-            pass.dispatch_workgroups((self.layout.nodes() as u32).div_ceil(WORKGROUP).max(1), 1, 1);
+        let frame = self.frame_gpu(FRAME / n as f32, false, 0.0);
+        self.gpu.queue.write_buffer(&self.frame_uniform, 0, bytemuck::bytes_of(&frame));
+    }
+
+    /// Writes the tiles' uniforms when they changed.
+    fn write_tiles(&mut self) {
+        if !self.tiles.changed {
+            return;
         }
-        gpu.queue.submit([encoder.finish()]);
+        let queue = &self.gpu.queue;
+        queue.write_buffer(&self.tile_table, 0, &self.tiles.table_bytes());
+        queue.write_buffer(&self.tile_list, 0, &self.tiles.list_bytes(self.deep.dense));
+        self.tiles.changed = false;
+    }
+
+    /// Picks the coming frame's tiles ([`Tiles::plan`]), growing the pool first when it must; returns
+    /// whether tiles were made (the fresh pass empties them first).
+    fn plan_tiles(&mut self) -> bool {
+        let cell = self.layout.cell;
+        let (_, _, depth) = self.numbers.deep_window(cell);
+        let air = if self.numbers.air != 0 { self.numbers.air_window(cell) } else { 0 };
+        let ring = tiles::ring(depth, air, cell, self.fastest_now);
+        let seen = *self.clock.get_mut().expect("the clock").tiles;
+        let plan = self.tiles.plan(&seen, ring);
+        if let Some(room) = plan.grow {
+            self.grow_tiles(room);
+        }
+        self.write_tiles();
+        plan.fresh
+    }
+
+    /// Makes room in the pool for `room` tile slots, keeping what the slots hold.
+    fn grow_tiles(&mut self, room: u32) {
+        if room <= self.deep.room {
+            return;
+        }
+        let device = &self.gpu.device;
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("water tiles grow") });
+        self.deep = self.deep.grown(device, &self.layout, room, &mut encoder);
+        self.gpu.queue.submit([encoder.finish()]);
+        self.air = Air::new(device, room);
+        self.tiles.changed = true;
+        self.bind();
     }
 
     /// Makes the bind groups (again, after a buffer was replaced): every step pass's and the
@@ -381,6 +465,8 @@ impl Water {
                             25 => self.deep.count.as_entire_binding(),
                             28 => self.air.blocks.as_entire_binding(),
                             34 => self.push_buf.as_entire_binding(),
+                            TILE_TABLE => self.tile_table.as_entire_binding(),
+                            TILE_LIST => self.tile_list.as_entire_binding(),
                             _ => clock.on_card(slot).as_entire_binding(),
                         };
                         wgpu::BindGroupEntry { binding: b, resource }
@@ -463,6 +549,8 @@ impl Water {
                     32 => self.still_buf.as_entire_binding(),
                     33 => self.shapes_buf.as_entire_binding(),
                     34 => self.push_buf.as_entire_binding(),
+                    TILE_TABLE => self.tile_table.as_entire_binding(),
+                    TILE_LIST => self.tile_list.as_entire_binding(),
                     _ => self.deep.count.as_entire_binding(),
                 };
                 wgpu::BindGroupEntry { binding: b, resource }
@@ -645,6 +733,7 @@ impl Water {
         let mut fastest = 0.0f32;
         for d in &born[..n as usize] {
             fastest = fastest.max(glam::Vec2::from(d.v).length() * self.layout.cell);
+            self.tiles.mark(self.frames, d.x[0], d.x[1]);
             xv.push([d.x[0], d.x[1], d.v[0], d.v[1]]);
             nf.push([0.0f32, 0.0, 1.0, 0.0]);
             // (Air and a drop that carries its own liquid carry nothing.)
@@ -742,6 +831,7 @@ impl Water {
             movers,
             forces_n: [self.forces.len().min(MOST_FORCES) as u32, 0, 0, 0],
             forces,
+            follow: [self.follow_grid.across, self.follow_grid.down, 0, 0],
         }
     }
 
@@ -798,6 +888,7 @@ impl Water {
         let fastest = fastest + (self.gravity.length() * pull + pushed) * 2.0 * FRAME;
         // (No point of a moving part goes further in a step than the water's fastest drop may.)
         let fastest = fastest.max(self.moving.as_ref().map_or(0.0, Moving::fastest));
+        self.fastest_now = fastest;
         self.numbers.steps_for(fastest, &self.feels, self.layout.cell).min(MOST_STEPS)
     }
 
@@ -813,6 +904,39 @@ impl Water {
     /// The frames that ran the deep part (deep water held up from below).
     pub fn deep_frames(&self) -> u32 {
         self.deep_frames
+    }
+
+    /// The follow maps of the frames read back since the last call (part 9c), in frame order, each once:
+    /// the newest frames' come a frame or two later, as their reports do.
+    pub fn follow_maps(&mut self) -> Vec<FollowMap> {
+        let device = &self.gpu.device;
+        self.clock.get_mut().expect("the clock").follow_maps(device, false)
+    }
+
+    /// Every follow map not handed out yet, up to the last frame played (waiting for the card).
+    pub fn finish_reports(&mut self) -> Vec<FollowMap> {
+        let device = &self.gpu.device;
+        self.clock.get_mut().expect("the clock").follow_maps(device, true)
+    }
+
+    /// The follow map's blocks over this body's course.
+    pub fn follow_grid(&self) -> FollowGrid {
+        self.follow_grid
+    }
+
+    /// About how much of the card a copy of this body takes (bytes): its drops' buffers (as roomy as
+    /// the body's), its solid field and its deep water's tiles.
+    pub fn card_bytes(&self) -> u64 {
+        let per_slot = u64::from(TILE_CELLS) * (32 + 16 + 4 + 4 + 8 + 16) + u64::from(tiles::SLOT_CELLS) * 32;
+        u64::from(self.room.max(self.count)) * 128
+            + self.layout.nodes() as u64 * 16
+            + u64::from(self.deep.room) * per_slot
+    }
+
+    /// The deep water's live tiles, of all the course's (part 9a), and the slots the pool has room
+    /// for.
+    pub fn deep_tiles(&self) -> (u32, u32, u32) {
+        (self.tiles.live(), self.tiles.count(), self.tiles.room)
     }
 
     /// The spots of trapped air the card found at the end of the frame two before the last one
@@ -904,7 +1028,10 @@ impl Water {
         // (What the fed pours poured comes out of the tank.)
         let poured_fed: u64 = budget.iter().zip(&left).map(|(b, l)| b - l).sum();
         self.tank = self.tank.saturating_sub(poured_fed);
-        // (The reports of the next two frames do not see these drops yet.)
+        // (The reports of the next two frames do not see these drops yet: their tiles are kept.)
+        for b in &born {
+            self.tiles.mark(self.frames, b.xv[0], b.xv[1]);
+        }
         let fastest = born.iter().map(|b| glam::Vec2::new(b.xv[2], b.xv[3]).length()).fold(0.0f32, f32::max);
         if !born.is_empty() {
             self.clock.get_mut().expect("the clock").added(self.frames, fastest * self.layout.cell);
@@ -976,6 +1103,10 @@ impl Water {
         frame.dgrid[2] = self.serial;
         frame.dgrid[3] = slots;
         let mut done = None;
+        // (The deep part's tiles for the frame, from the report two frames back and the drops born
+        // since.)
+        let fresh = deep_on && self.plan_tiles();
+        let live = self.tiles.live();
         if end > 0 {
             self.grow_to(end + slots);
             self.births_room(born.len() as u32);
@@ -999,7 +1130,7 @@ impl Water {
             queue.write_buffer(&self.step_uniform, 0, &steps);
             let by_bin = self.bins().div_ceil(WORKGROUP);
             let by_block = self.bins().div_ceil(BLOCK);
-            let by_cell = (self.layout.nodes() as u32).div_ceil(WORKGROUP);
+            let by_cell = (live * TILE_CELLS).div_ceil(WORKGROUP);
             let iters = self.numbers.iters.clamp(1, 16) as usize;
             // (While parts move, each step lays them over the still field before its drops fall, so
             // a step's fall is never joined with the last one's end.)
@@ -1017,7 +1148,7 @@ impl Water {
             });
             let thick = frame.mixf[2];
             let top = self.deep.levels.len() - 1;
-            let tiles: Vec<(u32, u32)> = (0..=top).map(|l| self.deep.tiles(l)).collect();
+            let tiles: Vec<(u32, u32)> = (0..=top).map(|l| (self.deep.groups(l, live), 1)).collect();
             let (pre, post, coarse) = (self.numbers.pre, self.numbers.post, self.numbers.coarse);
             let drains_on = !self.drains.is_empty();
             let mix_passes = self.mix_passes();
@@ -1033,7 +1164,7 @@ impl Water {
             if pushing {
                 encoder.clear_buffer(&self.push_buf, 0, None);
             }
-            let by_air_block = (self.layout.nodes() as u32).div_ceil(BLOCK);
+            let by_air_block = 2 * live;
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("water frame"),
@@ -1066,6 +1197,10 @@ impl Water {
                             }
                         }
                     };
+                }
+                // (The tiles made this frame, emptied and their solids worked out, first.)
+                if fresh {
+                    go!(P::DeepFresh, self.now, 0, 0, by_cell);
                 }
                 for j in 0..n {
                     let now = self.now ^ (j as usize & 1);
@@ -1221,7 +1356,9 @@ impl Water {
         self.count = end;
         let ran = done.is_some();
         let feeds = self.drains.iter().enumerate().filter(|(_, d)| d.feeds).fold(0u32, |m, (i, _)| m | (1 << i));
-        self.clock.get_mut().expect("the clock").sent(k, end, self.poured, feeds, done, n);
+        let parts = self.poses_at_share(1.0).iter().map(|p| p.0.at).collect();
+        let device = &self.gpu.device;
+        self.clock.get_mut().expect("the clock").sent(device, k, end, self.poured, feeds, done, n, parts);
         // (The parts are at the frame's end; with no drops, nothing laid them there on the card.)
         if let Some(m) = &mut self.moving {
             let moved = m.moved_box().is_some();
@@ -1232,6 +1369,8 @@ impl Water {
             }
         }
         self.steps += u64::from(n);
+        self.tiles.played();
+        self.tiles.end_frame(self.frames);
         self.frames += 1;
         self.deep_last = deep_frame;
         self.deep_hold = self.deep_hold.saturating_sub(1);
@@ -1269,6 +1408,14 @@ impl Water {
         new.still_buf = self.still_buf.clone();
         new.shapes_buf = self.shapes_buf.clone();
         new.moving = self.moving.clone();
+        // (The same tiles in the same slots.)
+        if self.deep.room > new.deep.room {
+            new.deep = Deep::new(device, &self.layout, self.deep.room);
+            new.air = Air::new(device, self.deep.room);
+        }
+        new.tiles = self.tiles.clone();
+        new.tiles.changed = true;
+        new.fastest_now = self.fastest_now;
         // (Its own sums of the water's push: emptied at each frame's start, so nothing to copy.)
         if self.push_buf.size() > new.push_buf.size() {
             new.push_buf = storage(device, "water pushes", self.push_buf.size());
@@ -1297,10 +1444,37 @@ impl Water {
         new.prime_next = self.prime_next;
         new.deep_hold = self.deep_hold;
         new.deep_frames = self.deep_frames;
+        new.write_tiles();
         new
     }
 
     /// Waits for the card and reads `bytes` of `buffer` (tests and measuring only).
+    /// The bytes of `ranges` (offset and length) of `buffer`, one after another, gathered on the card
+    /// into one read (each length a multiple of 4).
+    pub(super) fn read_ranges(&self, buffer: &wgpu::Buffer, ranges: &[(u64, u64)]) -> Vec<u8> {
+        let total: u64 = ranges.iter().map(|r| r.1).sum();
+        if total == 0 {
+            return Vec::new();
+        }
+        let device = &self.gpu.device;
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("water read"),
+            size: total,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("water read") });
+        let mut at = 0;
+        for &(from, n) in ranges.iter().filter(|r| r.1 > 0) {
+            encoder.copy_buffer_to_buffer(buffer, from, &staging, at, n);
+            at += n;
+        }
+        self.gpu.queue.submit([encoder.finish()]);
+        staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        staging.slice(..).get_mapped_range().expect("mapped").to_vec()
+    }
+
     fn read_buffer(&self, buffer: &wgpu::Buffer, bytes: u64) -> Vec<u8> {
         let device = &self.gpu.device;
         let staging = device.create_buffer(&wgpu::BufferDescriptor {

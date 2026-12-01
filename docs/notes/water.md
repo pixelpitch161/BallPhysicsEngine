@@ -2107,3 +2107,139 @@ when full, pours, and rights itself by its own weight.
 - **Thick liquid at a moving face** is held to the face's own speed (`cs_thick_stage` adds the share at
   `solid_speed`), but the thick stages' hold isn't passed to a Driven part (its drops' own pushes are), so honey
   drags a wheel's paddles a little less than it should.
+
+## Part 9: big courses (as built)
+
+Plan: `docs/superpowers/plans/water-mode/part9-big-courses.md`. A course can be up to 8 screens a side (16 in all),
+the Camera can follow the water, the Whole course view zooms and pans, and the rail's last tool, **Camera path**,
+works. One branch, one pull request (9a to 9d).
+
+### 9a. Deep water and trapped air in tiles (`bpe-water drops/tiles.rs`, `shaders/tiles.wgsl`)
+
+- The deep part's cells and trapped air's are kept only in **tiles of 32 x 32 cells** (`TILE`) where drops are, with
+  a ring round them; the pressure's levels 0 to 5 are tiled with the same tiles (`TILED_LEVELS` 6, a tile is
+  `32 >> level` cells a side there, 1365 cells a slot in all, `LEVEL_AT`), levels 6 and up stay one small dense grid.
+  At most 16384 tiles (`MOST_TILES`) and 1023 rows of tiles (`MOST_TILE_ROWS`); the solid field and the bins stay
+  dense.
+- **The host picks the tiles** at each frame boundary (`Tiles::plan`): the tiles where the report two frames back found
+  drops (`Report::tiles`, a bitmap `cs_report` sets once a run of same-tile drops), the tiles of drops born or added
+  since (`marks`, by frame % 2), and a ring of `ring(depth_reach, air_reach, cell, fastest)` tiles round them (the
+  reach plus 3 cells, plus three frames of the fastest drop's travel times 1.25 plus 2 cells). A tile still wanted
+  keeps its slot; a new one takes the lowest free slot and is "fresh" (bit 15) for a frame; the pool starts at 16
+  slots and grows at a frame boundary to the next power of two that holds them, copying (`most_slots(binding)`
+  keeps a pool buffer inside the card's binding). A restart point reads back only the live slots, gathered on the
+  card (`read_ranges`).
+- **Two uniforms** (bindings 35 `TileTable`, 36 `TileList`): each tile's slot (16 bits, `0xFFFF` none) and the live
+  tiles in tile order with each row of tiles' first one, so no pass binds another storage buffer. A cell in no live
+  tile reads as the whole grid held it (no drops, no pressure, full, no depth share, its solids worked out on the spot
+  from the field), so while every drop is inside the ring the water is **the same to the bit** as with every tile live
+  (`Numbers::tiles_all`, env `BPE_WATER_TILES_ALL=1`, the test reference). `cs_deep_fresh` empties fresh tiles at a
+  frame's start. A body still writes a first frame's numbers as it is made (they went with the old whole-course walls
+  pass): a final's first moment, and the first moment of a final remade from a restart point, are packed by them
+  before any frame is played (`a_final_is_made_and_reads_back` checks the first moment holds the fill).
+- **Trapped air is numbered in the course's row order** (its sums go over the live tiles' rows, not the slots), so a
+  slot's number never reaches the water. The shader's depth share is `depth_share_at` (it clashed with the solver's
+  `share_of`).
+- **Restart points** keep the tiles (`BPESTAT5`): the live list and each live tile's pressure, solids by cell and fill;
+  a body made from one gives the live tiles slots in list order. `Water::copy` copies the tiles and the pool.
+- Checked against main before the follow map landed: six scenes (a course, a pour into a pool, a hole with trapped air,
+  a fill, a paddle at 8 px, weights) gave the same drops and the same fingerprints as main to the bit.
+
+### 9b. The card's real limits (`bpe-gfx lib.rs`, `bpe-water drops/mod.rs`)
+
+- `bpe_gfx::raised_limits(base, card)`: the largest buffer and storage binding raised to the card's, up to 2 GiB
+  (`MOST_BUFFER`, `MOST_BINDING`), and the picture side up to 16384 (`MOST_PICTURE_SIDE`); never below `base`, never
+  past the card. Used by `headless_device` and the editor's `wgpu_options` (`main.rs`).
+- `bpe_water::too_big(limits, layout)`: the solid field (16 bytes a node) inside the smaller of the binding and the
+  buffer, the layout's columns and rows inside the picture side, the tiles inside `MOST_TILES` and `MOST_TILE_ROWS`.
+  It answers `TOO_BIG_FOR_CARD` ("This course is too big for this graphics card at this detail: pick a coarser Final
+  detail or fewer screens."). `Water::new` panics with the same words rather than a wgpu error; Make final (the kit's
+  `make.rs`) and the draft export (`bpe-cli`) refuse with it; the draft job stops (`DraftJob::too_big()`) and the
+  stage's pill says "Water draft: too big for this graphics card. Pick a coarser Draft detail or fewer screens."
+- At the default 128 MiB binding one screen at 1.5 px fits and 16 screens at 2 px don't; with the card's 2 GiB, 16
+  screens at 2 px fit and at 1 px don't (`a_course_too_big_for_the_card_is_told_in_plain_words`).
+
+### 9c. Follow (`bpe-water follow.rs`, `report.wgsl`, `clock.rs`; kit `things/water/camera.rs`; `bpe-cli water.rs`)
+
+- **The follow map** rides at the end of each frame's report: blocks of 64 world px (`FOLLOW_BLOCK`) from the course's
+  top left, 4 words a block (`FOLLOW_WORDS`: the liquid's drops, their speeds' sum in px/s each capped at 65535, and
+  their places' sums in 1/16 px), added in `cs_report` by the first drop of each run of same-block drops in its
+  workgroup (whole numbers, the same in any order). Air and dead drops are left out. `Fr.follow` carries the blocks
+  across and down. The Clock resolves each frame's map with its report and hands it once, in order
+  (`Water::follow_maps()`, `finish_reports()` for the last two), with the moving parts' places at the frame's end.
+- **What it follows** (`follow::Summary`, a `FollowFrame` per water frame): *the water's front* is the centre of the
+  blocks reached (5 % covered, the same at every detail) in the last half second, weighted by their liquid; *the
+  busiest water* is the block with most speed after a 5 x 5 blur, then the moving liquid's centre within 3 blocks;
+  *all the water* is the liquid's centre. Each holds its last value when there is none.
+- **A final keeps its maps** beside each chunk (`take::chunk::write_follow` / `read_follow`, magic `BPEFOL01`, grouped
+  by `frame / 60`); `TAKE_FORMAT` is 6, so a final made before part 9 is made again. The make's play loop sends a
+  second's maps with its chunk (`Message::Follow`) and the writer refuses to finish a chunk without them.
+- **The camera** (kit `CameraSettings`): in a Water scene the Camera offers only `WATER_KEYS` (Position, Zoom, Follow,
+  **Follow what** `follow_water`: The water's front, The busiest water, All the water, A thing; **Thing**
+  `follow_thing`, default the Pieces; Follow amount, Smoothness, **Lead** 0 to 2 s, default 0.3; Slack, Fit all, Fit
+  margin, Stay inside, Box size, Box centre). Turn and Look ahead are hidden there; the Water-only ones are hidden in a
+  Balls scene (`WATER_ONLY`). Balls scenes and goldens are unchanged.
+- **The travel** (`camera::Shots`): a critically damped spring from frame 0, `omega = 40 + (2 - 40) x Smoothness`,
+  four steps a frame, toward the keyed shot mixed to the target by Follow amount, the target moved on by Lead times its
+  speed (smoothed over a quarter second, at most 3000 px/s, started again after a gap: the front moves in 64 px
+  steps) and held back by Slack; Fit all eases the zoom to hold the front's or all the water's spread. The shot **stays
+  on the course** (centred where the course is smaller) and inside the World box with Stay inside, the keyed shot too
+  while there is nothing to follow yet; past the maps it holds its last shot. With Follow off the keyed shot is as
+  keyed. `Shots` keeps the track by a key of the camera's settings and keys, the course's size and the
+  maps' id, growing it as maps come, so scrubbing gives what playing gives. A thing is followed at its place: a moving
+  part (Keyframed or Driven) where the maps put it at each frame's end, anything else at its own place.
+- **One way to the shot**: `bpe-cli`'s `shot_view_following` (the export, from the take's maps read once by
+  `TakeReader::follow()`, or the draft it steps), and the studio's `water_mode/follow.rs` `StageFollow` (the stage,
+  Grade mode, the Final view: the final's maps when the final is made at the playhead, else the draft's). The draft job
+  sums its maps as it plays (`DraftJob::follow_frames()`).
+
+### 9d. The stage (`bpe-studio water_mode/{course_view,stage,camera_tool,final_ui}.rs`)
+
+- **Zoom and pan** on the Whole course view (`WaterStage.zoom: Option<(f32, Vec2)>`, `CourseView::fit_zoomed`): the
+  wheel or a pinch zooms about the pointer from 1 (the whole course) to 16; a middle drag or Space+drag pans; a double
+  middle-click or **Fit** (beside Whole course | Shot, enabled when zoomed) fits again. Over the course Space plays or
+  pauses on its release, and not if it panned (`WaterStage.over_course`, `space_hold`; `app/shortcuts.rs`). A zoomed course is drawn for
+  the part shown at the stage's own pixels (as the Shot view is); every tool maps through the `CourseView`, and the
+  tools are skipped while panning.
+- **Camera path** (the rail's last tool; no tool is greyed now): a click on the course keys the Camera's Position at
+  the playhead there (one undo step; a key at the same moment is replaced); a drag on a key's dot moves that key (one
+  undo step); Alt-click on a dot removes it. The strip has **Zoom** (a drag value keying Zoom at the playhead) and the
+  hint. On the course: the keyed path over the clip (30 samples a second) dashed, the follow's travel dotted when Follow
+  is on, a dot and its time at each key, and a cross at the playhead's place.
+
+### Tests
+
+- `bpe-water`: `tests/tiles.rs` (`tiles_change_nothing`: five scenes sparse against every tile live, the same to the
+  bit; `a_tall_course_keeps_only_its_waters_tiles`: a 1 x 4 course's pool keeps 12 of 84 tiles and a falling lump has
+  tiles of its own; `a_pool_with_too_few_tiles_keeps_its_water`; `a_restart_point_keeps_the_tiles`), `tiles.rs` unit
+  tests (plans, rings, the uniforms' size, too big), `follow.rs` unit tests (front, busiest, all, gaps, bytes),
+  `tests/follow.rs` (a still pool's map holds its liquid where it is; a copy hands out its own frames),
+  `take/chunk.rs` `follow_maps_read_back_as_written`.
+- `bpe-gfx`: `limits_are_raised_to_the_cards_and_no_further`.
+- `bpe-kit`: `things::water::camera` (keyed without Follow; Smoothness 0 snaps and Lead leads; a smooth camera catches
+  up and the same maps give the same shots; the shot stays on the course and in the box; a thing is followed where it
+  is), `finals` (the follow file goes with its take), `the_camera_hides_its_ball_settings_in_a_water_scene`.
+- `bpe-cli`: `a_final_keeps_its_follow_maps_and_the_shot_follows_them`.
+- `bpe-studio`: `camera_tests.rs` (the wheel zooms about the pointer, a middle drag pans, a double middle-click fits;
+  Space and a drag pans without playing, Space alone toggles once on release;
+  a Carve stroke on a zoomed course; the Camera path tool's click, replace, drag, undo, Alt-click and Zoom), the rail
+  test `the_rail_has_the_nine_tools_and_every_one_works`, `final_tests` (Fit).
+- Look check `water-tall` (`full_size_look.rs`, Coarse final, 4 s): a 1 x 3 course, a tap at its top running down
+  three ledges into its foot, the Camera following the front, drawn through the export's shot at 1 s, 2.5 s and the end.
+  At 3 px (35,464 drops, made in about 14 minutes on the cloud's software card) the shot keeps the front in view (at
+  1 s the front is at y -1812 and the shot's middle at -1685, at 2.5 s -199 and -129, at the end 1595 and 1702: the
+  shot sits a little ahead, by Lead); no seams show at the tiles and the shot never shows past the course's sides.
+
+### Known, left for later
+
+- **Side by side** (the course beside the shot) is Later: the zoomable course with the camera's outline and path covers
+  it, and a second live picture would draw the water twice a frame.
+- **A drop faster than the ring** (faster than three frames of the fastest drop the clock saw) adds nothing to the deep
+  part's sums and takes no push until the next frame's tiles reach it, as thin water does; nothing is lost or written
+  out of bounds.
+- **A card that binds fewer slots than the water wants** keeps the tiles it has room for; drops past them are kept as
+  thin water (`a_pool_with_too_few_tiles_keeps_its_water`). At 2 GiB that is 16384 tiles, every tile a course has.
+- **The command-line draft export** waits for the card's last two reports each video frame (for the shot's maps), so
+  it doesn't overlap frames as the editor's draft does. A Final's export reads the take's maps and doesn't wait.
+- **The pace on a long course** wasn't timed on the card: the deep part costs by its live tiles, but the bins, the
+  solid field's reads and the drawing still cost by the course's size.

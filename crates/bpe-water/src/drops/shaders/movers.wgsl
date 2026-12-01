@@ -95,7 +95,11 @@ fn cs_deep_walls_moved(@builtin(global_invocation_id) id: vec3<u32>) {
     if x > fr.mbox.z + 2u || y > fr.mbox.w + 2u || x >= fr.grid.x || y >= fr.grid.y {
         return;
     }
-    walls_at(node(i32(x), i32(y)));
+    // (Only the live tiles keep theirs: the others are worked out when read.)
+    let k = cell_at(i32(x), i32(y));
+    if k != NONE {
+        wallc[k] = walls_of(i32(x), i32(y));
+    }
 }
 
 // ---- the water's push on driven parts (part 5b) ---------------------------------------------------
@@ -284,9 +288,16 @@ fn cs_push_faces(@builtin(global_invocation_id) id: vec3<u32>) {
     if x > fr.dbox.z || y > fr.dbox.w || x >= fr.grid.x - 1u || y >= fr.grid.y - 1u || x == 0u || y == 0u {
         return;
     }
-    let k = node(i32(x), i32(y));
-    let walls = wallc[k];
-    let here = face_pressure(k);
+    let xi = i32(x);
+    let yi = i32(y);
+    // (Where neither the cell nor the cells left of it and over it are in a live tile, the pressure is
+    // 0 on all its faces: nothing to push.)
+    if cell_at(xi, yi) == NONE && cell_at(xi - 1, yi) == NONE && cell_at(xi, yi - 1) == NONE {
+        return;
+    }
+    let k = node(xi, yi);
+    let walls = wallc_of(xi, yi);
+    let here = face_pressure(xi, yi);
     // (The left face: from node (x, y) to (x, y + 1); its solid's part is the nearer node's.)
     let left = 1.0 - walls.x;
     let fx = f32(x);
@@ -296,7 +307,7 @@ fn cs_push_faces(@builtin(global_invocation_id) id: vec3<u32>) {
         // (Not a face of a part's cup: the liquid there is its own weight, part 5c.)
         let inside = in_cup_by(who, vec2<f32>(fx, fy + 0.5), CUP_FACES);
         if who != 0u && !inside {
-            let f = (face_pressure(k - 1u) - here) * left * 4.0;
+            let f = (face_pressure(xi - 1, yi) - here) * left * 4.0;
             push_part(who, k, vec2<f32>(f32(x), f32(y) + 0.5), vec2<f32>(f, 0.0));
         }
     }
@@ -305,27 +316,27 @@ fn cs_push_faces(@builtin(global_invocation_id) id: vec3<u32>) {
         let who = face_driven(node(i32(x), i32(y)), node(i32(x + 1u), i32(y)));
         let inside = in_cup_by(who, vec2<f32>(fx + 0.5, fy), CUP_FACES);
         if who != 0u && !inside {
-            let f = (face_pressure(k - fr.grid.x) - here) * top * 4.0;
+            let f = (face_pressure(xi, yi - 1) - here) * top * 4.0;
             push_part(who, k, vec2<f32>(f32(x) + 0.5, f32(y)), vec2<f32>(0.0, f));
         }
     }
 }
 
-// Cell `k`'s pressure as its drops feel it: its pressure times dt per unit weight (deep.wgsl's
+// Cell (x, y)'s pressure as its drops feel it: its pressure times dt per unit weight (deep.wgsl's
 // `cellp`), times its depth share and the liquid's weight there (cells squared a second).
-fn face_pressure(k: u32) -> f32 {
-    let w = clamp(dfa[k], 0.0, 1.0);
+fn face_pressure(x: i32, y: i32) -> f32 {
+    let w = clamp(depth_share_at(x, y), 0.0, 1.0);
     if !(w > 0.0) {
         return 0.0;
     }
     var weight = 1.0 / fr.feels[0].c.x;
     if weighted() {
-        let m = dmass[k];
+        let m = mass_of(x, y);
         if m.y > 1e-6 {
             weight = m.x / m.y;
         }
     }
-    let p = cellp[k].x * w * weight;
+    let p = pressure_of(0u, x, y).x * w * weight;
     return select(0.0, p, p == p && abs(p) < 1e30);
 }
 

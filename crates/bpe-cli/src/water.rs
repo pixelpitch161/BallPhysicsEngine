@@ -9,8 +9,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Context;
-use bpe_core::{Address, Registry, Resolved, Scene, Settings, ThingId, Value};
+use bpe_core::{Registry, Resolved, Scene, Settings, ThingId};
 use bpe_gfx::{Readback, wgpu};
+use bpe_kit::things::water::camera::{FollowData, Shots};
 use bpe_kit::things::water::draft::{DRAFT_MOST, Speeds, WaterSetup};
 use bpe_kit::things::water::finals::{Finals, Status};
 use bpe_kit::things::water::look::look_of;
@@ -18,6 +19,7 @@ use bpe_kit::things::water::make::{MakeFinal, MakeProgress, this_card};
 use bpe_kit::{Kit, SceneSettings};
 use bpe_water::draw::wet::HeldWet;
 use bpe_water::draw::{LookDraw, LookGpu, StoredDrops, View, WetField};
+use bpe_water::follow::{FollowFrame, FollowGrid, Summary};
 use bpe_water::take::{Chunk, FrameCodec, TakeFrame, chunk};
 use bpe_water::{Movers, Pose, SolidField, WaterGpu};
 use glam::Vec2;
@@ -78,32 +80,29 @@ impl WaterVideo {
     }
 }
 
-/// The camera's 9:16 shot at water time `tau` (its Position and Zoom then), as a `width` x
-/// `height` picture.
-pub fn shot_view(scene: &Scene, reg: &Registry, tau: f64, width: u32, height: u32) -> View {
-    let (centre, shot) = shot_at(scene, reg, tau);
-    View { lo: centre - shot / 2.0, scale: width as f32 / shot.x, width, height }
+/// The camera's keyed 9:16 shot at water time `tau` (its Position and Zoom then, with no follow): its
+/// middle and its size, in world pixels.
+pub fn shot_at(scene: &Scene, reg: &Registry, tau: f64) -> (Vec2, Vec2) {
+    let (centre, zoom) = bpe_kit::things::water::camera::keyed_at(scene, reg, tau);
+    (centre, bpe_kit::modules::water::SCREEN / zoom)
 }
 
-/// The camera's 9:16 shot at water time `tau`: its middle and its size, in world pixels.
-pub fn shot_at(scene: &Scene, reg: &Registry, tau: f64) -> (Vec2, Vec2) {
-    let screen = bpe_kit::modules::water::SCREEN;
-    let (centre, zoom) = match bpe_kit::camera_of(scene) {
-        Some(camera) => {
-            let at = |key: &str| scene.value_at_time(reg, &Address::own(camera, key), tau);
-            let centre = match at("position") {
-                Some(Value::Vec2([x, y])) => Vec2::new(x, y),
-                _ => Vec2::ZERO,
-            };
-            let zoom = match at("zoom") {
-                Some(Value::Number(z)) if z > 0.0 && z.is_finite() => z as f32,
-                _ => 1.0,
-            };
-            (centre, zoom)
-        }
-        None => (Vec2::ZERO, 1.0),
-    };
-    (centre, screen / zoom)
+/// What a draft export of a course too big for the card says (a Final's says to pick a coarser Final detail).
+pub const DRAFT_TOO_BIG: &str =
+    "This course is too big for this graphics card at this detail: pick a coarser Draft detail or fewer screens.";
+
+/// The camera's 9:16 shot at water time `tau` as a `width` x `height` picture, following the water
+/// as `data` has it (part 9c; the keyed shot without, or with Follow off).
+pub fn shot_view_following(
+    scene: &Scene,
+    reg: &Registry,
+    tau: f64,
+    (width, height): (u32, u32),
+    shots: &mut Shots,
+    data: Option<FollowData>,
+) -> View {
+    let (centre, shot) = shots.shot_at(scene, reg, tau, data);
+    View { lo: centre - shot / 2.0, scale: width as f32 / shot.x, width, height }
 }
 
 /// Reads a take's moments by water time, keeping the chunks it read last open.
@@ -115,6 +114,9 @@ pub struct TakeReader {
     codec: FrameCodec,
     /// The wet marks of the chunk read last (`None`: none there).
     wet: Option<(u32, Option<Arc<Vec<u32>>>)>,
+    /// The take's print, and what the camera follows at the end of each frame it made (read once).
+    print: u64,
+    follow: Option<Arc<Vec<FollowFrame>>>,
 }
 
 impl TakeReader {
@@ -128,7 +130,33 @@ impl TakeReader {
             chunks: Vec::new(),
             codec: FrameCodec::new(),
             wet: None,
+            print: take.print,
+            follow: None,
         })
+    }
+
+    /// What the camera follows at the end of each frame the take made (part 9c), from its chunks'
+    /// follow maps, read the first time it is asked for. A chunk whose maps don't read ends it: the
+    /// camera holds its last shot from there.
+    pub fn follow(&mut self) -> Arc<Vec<FollowFrame>> {
+        if let Some(f) = &self.follow {
+            return f.clone();
+        }
+        let mut summary = Summary::new(FollowGrid::of(&self.layout));
+        for second in 0..self.good.div_ceil(60) {
+            let Ok(maps) = chunk::read_follow(&self.dir, second) else { break };
+            for m in maps.iter().filter(|m| m.frame < self.good) {
+                summary.push(m);
+            }
+        }
+        let frames = Arc::new(summary.frames().to_vec());
+        self.follow = Some(frames.clone());
+        frames
+    }
+
+    /// The take's print.
+    pub fn print(&self) -> u64 {
+        self.print
     }
 
     pub fn layout(&self) -> bpe_water::Layout {
@@ -241,8 +269,21 @@ impl Drawing {
 
 /// A moment's picture: the take's moment (or a draft body's frame) as the camera shows it then.
 enum Source {
-    Final { reader: TakeReader },
-    Draft { setup: Arc<WaterSetup>, water: Box<bpe_water::Water>, field: SolidField, wet: WetField },
+    Final {
+        reader: TakeReader,
+        shots: Shots,
+        parts: Vec<ThingId>,
+    },
+    Draft {
+        setup: Arc<WaterSetup>,
+        water: Box<bpe_water::Water>,
+        field: SolidField,
+        wet: WetField,
+        /// What the camera follows, as the body plays (part 9c), and the shots.
+        follow: Summary,
+        shots: Shots,
+        parts: Vec<ThingId>,
+    },
 }
 
 /// The final's status for `video`'s scene in `finals`, made first when `make`.
@@ -333,11 +374,16 @@ fn export_water(
         WaterSource::Draft => {
             let setup = Arc::new(WaterSetup::of(scene, &video.resolved));
             let field = setup.field();
+            if bpe_water::too_big(&device.limits(), &field.layout).is_some() {
+                anyhow::bail!(DRAFT_TOO_BIG);
+            }
             let gpu = WaterGpu::new(device, queue);
             let water = Box::new(setup.start(gpu, &field, DRAFT_MOST));
             let wet = WetField::new(device, queue, field.layout);
             wet.mark(&water.drop_buffers(), water.frames());
-            Source::Draft { setup, water, field, wet }
+            let follow = Summary::new(water.follow_grid());
+            let parts = setup.mover_things();
+            Source::Draft { setup, water, field, wet, follow, shots: Shots::new(), parts }
         }
         WaterSource::Final | WaterSource::MakeFinal => {
             let make = options.water == WaterSource::MakeFinal;
@@ -352,7 +398,8 @@ fn export_water(
             if let Some(take) = &status.take {
                 finals.touch(take.print);
             }
-            Source::Final { reader: TakeReader::open(&finals, &status).context(FINAL_MISSING)? }
+            let reader = TakeReader::open(&finals, &status).context(FINAL_MISSING)?;
+            Source::Final { reader, shots: Shots::new(), parts: video.final_of(scene).setup.mover_things() }
         }
     };
     let fin = video.final_of(scene);
@@ -413,10 +460,13 @@ fn draw_moment(
     tau: f64,
     (width, height): (u32, u32),
 ) -> anyhow::Result<()> {
-    let view = shot_view(scene, &kit.registry, tau, width, height);
     let look = look_of(scene, resolved, tau);
+    let reg = &kit.registry;
     match source {
-        Source::Final { reader } => {
+        Source::Final { reader, shots, parts } => {
+            let frames = reader.follow();
+            let data = FollowData { frames: &frames, parts, id: reader.print() };
+            let view = shot_view_following(scene, reg, tau, (width, height), shots, Some(data));
             let (frame, ahead) = reader.near(tau)?.context(FRAME_NOT_MADE)?;
             drawing.pose(frame.poses_at(ahead));
             drawing.stored.set(device, queue, &frame.xv, &frame.kinds, &frame.mixes);
@@ -424,13 +474,22 @@ fn draw_moment(
             drawing.wet.give(device, queue, reader.layout(), wet.as_ref(), &mut drawing.look);
             drawing.look.draw_at(&drawing.stored.buffers(), &view, &look, ahead as f32);
         }
-        Source::Draft { setup, water, field, wet } => {
+        Source::Draft { setup, water, field, wet, follow, shots, parts } => {
             let k = (tau.max(0.0) * 60.0).round() as u32;
             while water.frames() < k {
                 setup.set_inputs(water, field, DRAFT_MOST);
                 water.frame();
                 wet.mark(&water.drop_buffers(), water.frames());
+                for m in water.follow_maps() {
+                    follow.push(&m);
+                }
             }
+            // (The shot reads the map of the frame before the moment: wait for the last ones.)
+            for m in water.finish_reports() {
+                follow.push(&m);
+            }
+            let data = FollowData { frames: follow.frames(), parts, id: 0 };
+            let view = shot_view_following(scene, reg, tau, (width, height), shots, Some(data));
             let ahead = tau - f64::from(water.frames()) / 60.0;
             let poses = water.poses().iter().zip(water.move_speeds()).map(|(p, v)| p.moved_on(*v, ahead as f32));
             drawing.pose(poses.collect());
@@ -459,7 +518,8 @@ pub fn final_frame(
     let fin = video.final_of(scene);
     let status = fin.status(&finals, this_card());
     let reader = TakeReader::open(&finals, &status).context(FRAME_NOT_MADE)?;
-    let mut source = Source::Final { reader };
+    let parts = fin.setup.mover_things();
+    let mut source = Source::Final { reader, shots: Shots::new(), parts };
     let mut drawing = Drawing::new(device, queue, &fin.setup);
     draw_moment(device, queue, scene, kit, &video.resolved, &mut source, &mut drawing, time, (width, height))?;
     let pixels = drawing.look.read();

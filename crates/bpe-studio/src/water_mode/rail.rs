@@ -9,8 +9,6 @@ use eframe::egui::{self, Color32, Painter, Pos2, Rect, Sense, Stroke, Ui, vec2};
 pub const RAIL_W: f32 = 44.0;
 /// One tool button's side.
 const BUTTON: f32 = 36.0;
-/// What a tool that is not built yet says when pointed at.
-pub const LATER: &str = "Arrives in a later part of Water mode";
 
 /// A tool of the Water stage.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,13 +67,10 @@ impl Tool {
             Tool::Drain => "Click where liquid should leave.",
             Tool::Lamp => "Click where a lamp should go.",
             Tool::Force => "Click where a force should push or pull.",
-            Tool::CameraPath => "Lay the camera's path along the course.",
+            Tool::CameraPath => {
+                "Click to key the camera there at the playhead. Drag a dot to move its key, Alt-click one to remove it."
+            }
         }
-    }
-
-    /// Whether the tool works yet.
-    pub fn ready(self) -> bool {
-        !matches!(self, Tool::CameraPath)
     }
 
     /// The thing kind a click with the tool adds.
@@ -99,27 +94,16 @@ pub fn show(ui: &mut Ui, rect: Rect, tool: &mut Tool) {
         let at = Rect::from_min_size(rect.min + vec2(pad, pad + i as f32 * (BUTTON + 4.0)), vec2(BUTTON, BUTTON));
         let on = *tool == t;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
-        if !t.ready() {
-            child.disable();
-        }
         let (at, response) = child.allocate_exact_size(at.size(), Sense::click());
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, t.ready(), on, t.name()));
-        let ink = if !t.ready() {
-            style::LINE
-        } else if on {
-            style::ON_LIGHT
-        } else {
-            style::TEXT
-        };
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t.name()));
+        let ink = if on { style::ON_LIGHT } else { style::TEXT };
         if on {
             child.painter().rect_filled(at, 3.0, style::TEXT);
-        } else if response.hovered() && t.ready() {
+        } else if response.hovered() {
             child.painter().rect_filled(at, 3.0, style::HOVER);
         }
         paint(child.painter(), at, t, ink);
-        let response = response
-            .on_hover_text(format!("{}: {}", t.name(), t.hint()))
-            .on_disabled_hover_text(format!("{}. {LATER}", t.name()));
+        let response = response.on_hover_text(format!("{}: {}", t.name(), t.hint()));
         if response.clicked() {
             *tool = t;
         }

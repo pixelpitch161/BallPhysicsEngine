@@ -193,7 +193,7 @@ impl Water {
     }
 
     /// Lays the moving parts at their poses now over the whole still field on the card, and works out
-    /// the deep water's solids everywhere.
+    /// the deep water's solids in every live tile.
     pub(super) fn lay_movers_everywhere(&mut self) {
         let Some(moving) = &self.moving else { return };
         let gpu = self.gpu.clone();
@@ -221,7 +221,8 @@ impl Water {
             pass.dispatch_workgroups(self.layout.cols.div_ceil(16), self.layout.rows.div_ceil(16), 1);
             pass.set_pipeline(&gpu.pipes.list[super::P::DeepWalls as usize].0);
             pass.set_bind_group(0, group(super::P::DeepWalls), &[0]);
-            pass.dispatch_workgroups((self.layout.nodes() as u32).div_ceil(WORKGROUP).max(1), 1, 1);
+            // (The live tiles' solids by cell; the others are worked out as each is made.)
+            pass.dispatch_workgroups((self.tiles.live() * super::TILE_CELLS).div_ceil(WORKGROUP).max(1), 1, 1);
         }
         gpu.queue.submit([encoder.finish()]);
     }

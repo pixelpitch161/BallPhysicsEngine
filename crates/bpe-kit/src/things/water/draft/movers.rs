@@ -120,6 +120,11 @@ impl WaterSetup {
         bpe_water::Feel { weight, ..bpe_water::Feel::default() }.mass()
     }
 
+    /// The moving parts' things, in the body's order (what a follow map's places are of).
+    pub fn mover_things(&self) -> Vec<ThingId> {
+        self.movers.iter().map(|&k| self.solids[k].id).collect()
+    }
+
     /// Where each moving part is at water time `time` (seconds), in the setup's order.
     pub fn poses_at(&self, time: f64) -> Vec<Pose> {
         self.movers.iter().map(|&k| self.solids[k].pose_at(time)).collect()

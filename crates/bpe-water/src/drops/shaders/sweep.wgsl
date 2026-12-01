@@ -110,7 +110,7 @@ fn bursts(x: vec2<f32>, full: f32) -> bool {
     var w = 0.0;
     for (var a = 0; a < 2; a = a + 1) {
         for (var c = 0; c < 2; c = c + 1) {
-            w = w + bilinear(f, a, c) * dfa[node(b.x + a, b.y + c)];
+            w = w + bilinear(f, a, c) * depth_share_at(b.x + a, b.y + c);
         }
     }
     return !(w > 0.0);

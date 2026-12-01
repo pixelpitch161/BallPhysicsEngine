@@ -112,6 +112,13 @@ fn the_toolbar_switches_the_view_and_export_is_on() {
     h.get_by_label("Whole course").click();
     h.run();
     assert_eq!(h.state().water_stage.seen, Seen::Course);
+    // Fit shows the whole of a zoomed course again (part 9d).
+    assert!(disabled(&h, "Fit"), "nothing to fit while the whole course shows");
+    h.state_mut().water_stage.zoom = Some((4.0, glam::Vec2::ZERO));
+    h.run();
+    h.get_by_label("Fit").click();
+    h.run();
+    assert_eq!(h.state().water_stage.zoom, None);
 }
 
 #[test]

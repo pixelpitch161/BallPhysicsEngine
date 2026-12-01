@@ -7,6 +7,8 @@ use std::collections::VecDeque;
 use bytemuck::{Pod, Zeroable};
 
 use super::drains::MOST_DRAINS;
+use super::tiles::{MAP_WORDS, TileMap};
+use crate::follow::FollowMap;
 
 /// The most pours a body has (each has its spout's fullness in the report).
 pub const MOST_POURS: usize = 64;
@@ -39,6 +41,9 @@ pub struct Report {
     /// The water's push on each driven part over the frame (part 5b): [`PUSH_WORDS`] words a moving
     /// part, eight 64-bit whole numbers (low word first), as [`Pushes`] reads them.
     pub movers: [u32; PUSHES],
+    /// Which tiles of the deep water's ([`super::tiles::TILE`] cells a side) hold drops at the
+    /// frame's end: bit `t % 32` of word `t / 32` is tile `t` (part 9a).
+    pub tiles: TileMap,
 }
 
 impl Report {
@@ -58,6 +63,7 @@ impl Report {
             spout: [0.0; MOST_POURS],
             drained: [0; MOST_DRAINS],
             movers: [0; PUSHES],
+            tiles: [0; MAP_WORDS],
         }
     }
 }
@@ -80,6 +86,11 @@ struct Entry {
     poured: u32,
     feeds: u32,
     back: Back,
+    /// Where the moving parts were at its end, its follow map once read back (part 9c), and whether
+    /// the map was handed out.
+    parts: Vec<glam::Vec2>,
+    map: Option<FollowMap>,
+    handed: bool,
 }
 
 /// The report slots and what the host keeps of the last frames.
@@ -109,11 +120,17 @@ pub(super) struct Clock {
     pub(super) fed: u64,
     /// The water's push on the driven parts in that report.
     pub(super) pushes: Box<[u32; PUSHES]>,
+    /// The tiles holding drops in that report.
+    pub(super) tiles: Box<TileMap>,
+    /// The follow map's words in a report (after the report itself), and the maps of frames let go
+    /// before they were handed out.
+    follow_words: usize,
+    gone: Vec<FollowMap>,
 }
 
 impl Clock {
-    pub(super) fn new(device: &wgpu::Device) -> Clock {
-        let bytes = std::mem::size_of::<Report>() as u64;
+    pub(super) fn new(device: &wgpu::Device, follow_words: usize) -> Clock {
+        let bytes = (std::mem::size_of::<Report>() + follow_words * 4) as u64;
         let slots = (0..SLOTS)
             .map(|_| {
                 let on_card = device.create_buffer(&wgpu::BufferDescriptor {
@@ -146,6 +163,9 @@ impl Clock {
             drained: [0; MOST_DRAINS],
             fed: 0,
             pushes: Box::new([0; PUSHES]),
+            tiles: Box::new([0; MAP_WORDS]),
+            follow_words,
+            gone: Vec::new(),
         }
     }
 
@@ -166,28 +186,64 @@ impl Clock {
 
     /// Frame `frame`, which ended with `count` drops and `poured` liquid drops added since the start,
     /// was sent as `done` (or had no drops), its drains `feeds` feeding the tank.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn sent(
         &mut self,
+        device: &wgpu::Device,
         frame: u32,
         count: u32,
         poured: u32,
         feeds: u32,
         done: Option<wgpu::SubmissionIndex>,
         steps: u32,
+        parts: Vec<glam::Vec2>,
     ) {
-        let back = match done {
+        let (back, map) = match done {
             Some(done) => {
                 let slot = self.slot_of(frame);
                 self.slots[slot].1.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-                Back::OnCard { slot, done }
+                (Back::OnCard { slot, done }, None)
             }
-            None => Back::Known(Box::new(Report::of(0))),
+            None => (
+                Back::Known(Box::new(Report::of(0))),
+                Some(FollowMap { frame, blocks: Vec::new(), parts: parts.clone() }),
+            ),
         };
-        self.recent.push_back(Entry { frame, count, poured, feeds, back });
+        self.recent.push_back(Entry { frame, count, poured, feeds, back, parts, map, handed: false });
         while self.recent.len() > SLOTS {
-            self.recent.pop_front();
+            // (Its map is kept until handed out.)
+            self.resolve(device, 0);
+            if let Some(e) = self.recent.pop_front()
+                && !e.handed
+                && let Some(map) = e.map
+            {
+                self.gone.push(map);
+            }
         }
         self.last_steps = steps;
+    }
+
+    /// The follow maps read back since the last call, in frame order, each once (part 9c): none of a
+    /// frame still on its way unless `wait`, which reads every one back first.
+    pub(super) fn follow_maps(&mut self, device: &wgpu::Device, wait: bool) -> Vec<FollowMap> {
+        if wait {
+            self.read_all(device);
+        }
+        let mut out = std::mem::take(&mut self.gone);
+        for e in &mut self.recent {
+            if e.handed {
+                continue;
+            }
+            match (&e.back, e.map.take()) {
+                (Back::Known(_), Some(map)) => {
+                    out.push(map);
+                    e.handed = true;
+                }
+                (Back::Known(_), None) => e.handed = true,
+                (Back::OnCard { .. }, _) => break,
+            }
+        }
+        out
     }
 
     /// Drops were added at the coming boundary, the fastest at `speed` pixels a second.
@@ -213,12 +269,17 @@ impl Clock {
             Back::OnCard { slot, done } => {
                 let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(done.clone()), timeout: None });
                 let back = &self.slots[*slot].1;
-                let report = {
+                let size = std::mem::size_of::<Report>();
+                let (report, map) = {
                     let mapped = back.slice(..).get_mapped_range().expect("the report is mapped");
-                    *bytemuck::from_bytes::<Report>(&mapped)
+                    let report = *bytemuck::from_bytes::<Report>(&mapped[..size]);
+                    let words: &[u32] = bytemuck::cast_slice(&mapped[size..size + self.follow_words * 4]);
+                    let e = &self.recent[i];
+                    (report, FollowMap::of_words(e.frame, words, e.parts.clone()))
                 };
                 back.unmap();
                 self.recent[i].back = Back::Known(Box::new(report));
+                self.recent[i].map = Some(map);
                 report
             }
         }
@@ -250,6 +311,7 @@ impl Clock {
         self.drained = [0; MOST_DRAINS];
         self.fed = 0;
         *self.pushes = [0; PUSHES];
+        *self.tiles = [0; MAP_WORDS];
         let mut go = 0;
         if k >= 2
             && let Some((report, count, poured, feeds)) = self.report_of(device, k - 2)
@@ -262,6 +324,7 @@ impl Clock {
             self.deep = report.deep;
             self.air = report.air;
             *self.pushes = report.movers;
+            *self.tiles = report.tiles;
             // (The dead at the end of frame k - 2, less those let go at the last boundary: they were
             // among them.)
             go = count.saturating_sub(report.live).saturating_sub(self.let_go);
@@ -308,6 +371,7 @@ impl Clock {
             drained: self.drained,
             fed: self.fed,
             pushes: self.pushes.clone(),
+            tiles: self.tiles.clone(),
         }
     }
 
@@ -322,6 +386,10 @@ impl Clock {
                 poured,
                 feeds,
                 back: Back::Known(Box::new(report)),
+                // (The body the state was taken from handed its maps out: `Water::state`.)
+                parts: Vec::new(),
+                map: None,
+                handed: true,
             })
             .collect();
         self.let_go = state.let_go;
@@ -336,6 +404,7 @@ impl Clock {
         self.drained = state.drained;
         self.fed = state.fed;
         self.pushes.clone_from(&state.pushes);
+        self.tiles.clone_from(&state.tiles);
     }
 
     /// The host's side of this clock, for a copy (every report read back first).
@@ -354,6 +423,8 @@ impl Clock {
         to.drained = self.drained;
         to.fed = self.fed;
         to.pushes.clone_from(&self.pushes);
+        to.tiles.clone_from(&self.tiles);
+        to.gone.clone_from(&self.gone);
     }
 }
 
@@ -374,6 +445,7 @@ pub(super) struct ClockState {
     drained: [u32; MOST_DRAINS],
     fed: u64,
     pushes: Box<[u32; PUSHES]>,
+    tiles: Box<TileMap>,
 }
 
 impl ClockState {
@@ -405,6 +477,7 @@ impl ClockState {
         o.u32(self.fed as u32);
         o.u32((self.fed >> 32) as u32);
         o.bytes(bytemuck::bytes_of(&*self.pushes));
+        o.bytes(bytemuck::bytes_of(&*self.tiles));
     }
 
     pub(super) fn read(i: &mut super::state::In) -> anyhow::Result<ClockState> {
@@ -439,6 +512,8 @@ impl ClockState {
         let fed = u64::from(i.u32()?) | (u64::from(i.u32()?) << 32);
         let pushes: [u32; PUSHES] = bytemuck::try_pod_read_unaligned(&i.bytes()?)
             .map_err(|_| anyhow::anyhow!("the state's pushes are the wrong size"))?;
+        let tiles: TileMap = bytemuck::try_pod_read_unaligned(&i.bytes()?)
+            .map_err(|_| anyhow::anyhow!("the state's tiles are the wrong size"))?;
         Ok(ClockState {
             recent,
             let_go,
@@ -453,6 +528,7 @@ impl ClockState {
             drained,
             fed,
             pushes: Box::new(pushes),
+            tiles: Box::new(tiles),
         })
     }
 }

@@ -11,16 +11,62 @@
 // the step's drops are finished, each spot is born an air drop in its slot, counted from the head of
 // the drops that left (`cs_air_born`), and the kept room past them holds drops that left
 // (`cs_air_dead`), let go from the end two frames on.
+//
+// In tiles (part 9a): the cells are the live tiles' (tiles.wgsl), and the running sums go over them in
+// the course's row order (each row of each live tile, `TILE` cells a segment, the segments row by row
+// and across each row in tile order), so every spot takes the slot it would on the whole grid.
 
-// Per cell: its spots (bits 0 to 3), how many spots the cells before it in its block have, and the
-// speed of the liquid round it (x and y, as bits).
+// Per cell (in its tile's slot): its spots (bits 0 to 3), how many spots the cells before it in its
+// block have, and the speed of the liquid round it (x and y, as bits).
 @group(0) @binding(27) var<storage, read_write> airc: array<vec4<u32>>;
-// Per block of cells: its spots, then how many spots the blocks before it have; after the blocks,
-// every spot.
+// Per block of cells (16 segments, 512 cells): its spots, then how many spots the blocks before it
+// have; after the blocks, every spot.
 @group(0) @binding(28) var<storage, read_write> airb: array<u32>;
 
 fn air_blocks() -> u32 {
-    return (fr.grid.x * fr.grid.y + BLOCK - 1u) / BLOCK;
+    return 2u * tiles_live();
+}
+
+// The cell `o` (0 to 31) of segment `s` (a live tile's row of cells, in the course's row order): where
+// it sits in the per-cell buffers, or NONE past the segments or off the grid.
+fn segment_cell(s: u32, o: u32) -> u32 {
+    if s >= TILE * tiles_live() {
+        return NONE;
+    }
+    // (The last row of tiles whose first segment is at or before `s`.)
+    var lo = 0u;
+    var hi = tile_list.head.y;
+    while hi - lo > 1u {
+        let mid = (lo + hi) / 2u;
+        if TILE * row_first(mid) <= s {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let first = row_first(lo);
+    let len = row_first(lo + 1u) - first;
+    if len == 0u {
+        return NONE;
+    }
+    let r = s - TILE * first;
+    let ly = r / len;
+    let t = entry_tile(first + r % len);
+    let x = (t % tile_list.head.x) * TILE + o;
+    let y = lo * TILE + ly;
+    let slot = slot_of_tile(t);
+    if x >= fr.grid.x || y >= fr.grid.y || slot == NONE {
+        return NONE;
+    }
+    return slot * TILE_CELLS + ly * TILE + o;
+}
+
+// The segment of live tile `entry`'s row `ly`.
+fn segment_of(entry: u32, ly: u32) -> u32 {
+    let ty = entry_tile(entry) / tile_list.head.x;
+    let first = row_first(ty);
+    let len = row_first(ty + 1u) - first;
+    return TILE * first + ly * len + (entry - first);
 }
 
 // Whether (x, y) is a cell (the last column and row of nodes are none).
@@ -35,18 +81,18 @@ fn air_side(x: i32, y: i32) -> u32 {
     if !is_cell(x, y) {
         return select(0u, 1u, edges_shut());
     }
-    let k = node(x, y);
+    let k = cell_at(x, y);
     let q = vec2<f32>(f32(x) + 0.5, f32(y) + 0.5);
-    let solid = wallc[k].z;
+    let solid = wallc_of(x, y).z;
     let edge = edge_share(q);
     if solid >= 0.5 || edge >= 0.5 {
         return 1u;
     }
-    let liquid = f32(atomicLoad(&sums[SUMS * k + 4u])) / S_M;
+    let liquid = f32(sum_word(k, 4u)) / S_M;
     if liquid <= 1e-4 {
         return 0u;
     }
-    let dense = f32(atomicLoad(&sums[SUMS * k + 5u])) / S_M / liquid;
+    let dense = f32(sum_word(k, 5u)) / S_M / liquid;
     let rho = liquid + 1.0 - (1.0 - solid) * (1.0 - edge);
     return select(0u, 2u, dense >= fr.deep.z && rho >= 0.5);
 }
@@ -56,6 +102,11 @@ fn air_side(x: i32, y: i32) -> u32 {
 fn air_shut(x: i32, y: i32, dx: i32, dy: i32, liquid_only: bool) -> bool {
     let reach = i32(fr.air.z);
     for (var d = 1; d <= reach; d = d + 1) {
+        // (Past a cell in no live tile no liquid is within the reach: the tiles reach further round
+        // the drops than the air looks. Only a solid can shut the way there.)
+        if liquid_only && is_cell(x + dx * d, y + dy * d) && cell_at(x + dx * d, y + dy * d) == NONE {
+            return false;
+        }
         let s = air_side(x + dx * d, y + dy * d);
         if s == 2u {
             return true;
@@ -119,12 +170,13 @@ fn air_room(q: vec2<f32>) -> bool {
 
 @compute @workgroup_size(256)
 fn cs_air_find(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let k = gid.x;
-    if k >= fr.grid.x * fr.grid.y {
+    let h = here_of(gid.x, 0u);
+    if !h.ok {
         return;
     }
-    let x = i32(k % fr.grid.x);
-    let y = i32(k / fr.grid.x);
+    let k = h.at;
+    let x = h.x;
+    let y = h.y;
     var spots = 0u;
     var v = vec2<f32>(0.0);
     if air_trapped(x, y) {
@@ -143,9 +195,9 @@ fn cs_air_find(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if !is_cell(x + dx, y + dy) {
                     continue;
                 }
-                let at = SUMS * node(x + dx, y + dy);
-                m = m + vec2<f32>(f32(atomicLoad(&sums[at])), f32(atomicLoad(&sums[at + 2u]))) / S_M;
-                p = p + vec2<f32>(f32(atomicLoad(&sums[at + 1u])), f32(atomicLoad(&sums[at + 3u]))) / S_P;
+                let at = cell_at(x + dx, y + dy);
+                m = m + vec2<f32>(f32(sum_word(at, 0u)), f32(sum_word(at, 2u))) / S_M;
+                p = p + vec2<f32>(f32(sum_word(at, 1u)), f32(sum_word(at, 3u))) / S_P;
             }
         }
         v = select(vec2<f32>(0.0), p / max(m, vec2<f32>(1e-6)), m > vec2<f32>(fr.mg2.y));
@@ -157,20 +209,24 @@ fn cs_air_find(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 fn air_count(k: u32) -> u32 {
-    if k >= fr.grid.x * fr.grid.y {
+    if k == NONE {
         return 0u;
     }
     return countOneBits(airc[k].x);
 }
 
-// The running sums within each block of 512 cells (a workgroup a block, each thread two cells)...
+// The running sums within each block of 512 cells (16 segments: a workgroup a block, each thread two
+// cells of a segment)...
 @compute @workgroup_size(256)
 fn cs_air_sum_a(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
     let b = wid.x;
     let t = lid.x;
-    let c = b * BLOCK + 2u * t;
-    let a = air_count(c);
-    let n = air_count(c + 1u);
+    let seg = b * (BLOCK / TILE) + t / (TILE / 2u);
+    let o = 2u * (t % (TILE / 2u));
+    let ca = segment_cell(seg, o);
+    let cb = segment_cell(seg, o + 1u);
+    let a = air_count(ca);
+    let n = air_count(cb);
     part[t] = a + n;
     workgroupBarrier();
     for (var off = 1u; off < 256u; off = off * 2u) {
@@ -186,14 +242,13 @@ fn cs_air_sum_a(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation
     if t > 0u {
         before = part[t - 1u];
     }
-    let cells = fr.grid.x * fr.grid.y;
-    if c < cells {
-        airc[c].y = before;
+    if ca != NONE {
+        airc[ca].y = before;
     }
-    if c + 1u < cells {
-        airc[c + 1u].y = before + a;
+    if cb != NONE {
+        airc[cb].y = before + a;
     }
-    if t == 255u {
+    if t == 255u && b < air_blocks() {
         airb[b] = part[255];
     }
 }
@@ -261,18 +316,18 @@ fn cs_air_dead(@builtin(global_invocation_id) gid: vec3<u32>) {
 // Each trapped cell's spots born as air drops in their slots, at the liquid's speed round it.
 @compute @workgroup_size(256)
 fn cs_air_born(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let k = gid.x;
-    if k >= fr.grid.x * fr.grid.y {
+    let h = here_of(gid.x, 0u);
+    if !h.ok {
         return;
     }
-    let c = airc[k];
+    let c = airc[h.at];
     if c.x == 0u {
         return;
     }
-    let x = f32(k % fr.grid.x);
-    let y = f32(k / fr.grid.x);
+    let x = f32(h.x);
+    let y = f32(h.y);
     let v = vec2<f32>(bitcast<f32>(c.z), bitcast<f32>(c.w));
-    var slot = airb[k / BLOCK] + c.y;
+    var slot = airb[segment_of(h.entry, u32(h.y) & 31u) / (BLOCK / TILE)] + c.y;
     for (var b = 0u; b < 4u; b = b + 1u) {
         if (c.x & (1u << b)) == 0u {
             continue;

@@ -22,6 +22,12 @@ struct Report {
     // the water's push on each driven part over the frame (part 5b): `PUSH_WORDS` words a part, the
     // lanes of `push` added (movers.wgsl)
     movers: array<u32, 1024>,
+    // which tiles of 32 x 32 cells hold drops at the frame's end (a bit a tile, part 9a: tiles.rs)
+    tiles: array<atomic<u32>, 512>,
+    // what a Water scene's camera follows (part 9c, follow.rs): for each block of 64 world pixels
+    // (`fr.follow`: blocks across, down), its liquid's drops, their speeds' sum (pixels a second, each
+    // at most 65535), and the sums of their places across and down in the block (1/16 pixel)
+    follow: array<atomic<u32>>,
 };
 
 @group(0) @binding(18) var<storage, read_write> report: Report;
@@ -89,6 +95,7 @@ fn cs_report(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i >= st.n.x {
         return;
     }
+    follow_add(i);
     let p = xv[i];
     if !alive(p.xy) {
         return;
@@ -100,6 +107,67 @@ fn cs_report(@builtin(global_invocation_id) gid: vec3<u32>) {
     if speed > 0.0 && speed < 1e30 {
         atomicMax(&report.fastest, bitcast<u32>(speed));
     }
+    // Its tile (once for a run of drops in one tile: the drops are sorted by place).
+    let t = tile_of_place(p.xy);
+    var mark = true;
+    if i > 0u {
+        let q = xv[i - 1u].xy;
+        mark = !alive(q) || tile_of_place(q) != t;
+    }
+    if mark {
+        atomicOr(&report.tiles[t >> 5u], 1u << (t & 31u));
+    }
+}
+
+// The tile of 32 x 32 cells a drop at `q` (in the course) is in.
+fn tile_of_place(q: vec2<f32>) -> u32 {
+    let c = clamp(vec2<i32>(floor(q)), vec2<i32>(0), vec2<i32>(i32(fr.grid.x) - 1, i32(fr.grid.y) - 1));
+    return (u32(c.y) >> 5u) * ((fr.grid.x + 31u) >> 5u) + (u32(c.x) >> 5u);
+}
+
+// The follow block of drop `j` (`NONE` for a dead drop and for air).
+fn follow_block(j: u32) -> u32 {
+    let p = xv[j];
+    if !alive(p.xy) || is_air(id_nxt[j].x) {
+        return NONE;
+    }
+    let w = p.xy * fr.s.x * (1.0 / 64.0);
+    let b = clamp(vec2<i32>(floor(w)), vec2<i32>(0), vec2<i32>(fr.follow.xy) - vec2<i32>(1));
+    return u32(b.y) * fr.follow.x + u32(b.x);
+}
+
+// Adds drop `i`'s run to the follow map: the first drop of each run of drops in one block (the drops
+// are sorted by place) adds up the run within its workgroup's drops, so a block takes a few adds a
+// workgroup rather than one a drop. (Whole numbers: the same in any order.)
+fn follow_add(i: u32) {
+    let b = follow_block(i);
+    let first = i - i % 256u;
+    if b == NONE || (i > first && follow_block(i - 1u) == b) {
+        return;
+    }
+    let end = min(first + 256u, st.n.x);
+    var n = 0u;
+    var speed = 0u;
+    var x = 0u;
+    var y = 0u;
+    for (var j = i; j < end; j = j + 1u) {
+        if j > i && follow_block(j) != b {
+            break;
+        }
+        let p = xv[j];
+        let w = p.xy * fr.s.x * (1.0 / 64.0);
+        let local = clamp((w - floor(w)) * 1024.0, vec2<f32>(0.0), vec2<f32>(1023.0));
+        n = n + 1u;
+        let v = length(p.zw) * fr.s.x;
+        speed = speed + select(0u, u32(min(v, 65535.0)), v > 0.0);
+        x = x + u32(local.x);
+        y = y + u32(local.y);
+    }
+    let at = 4u * b;
+    atomicAdd(&report.follow[at], n);
+    atomicAdd(&report.follow[at + 1u], speed);
+    atomicAdd(&report.follow[at + 2u], x);
+    atomicAdd(&report.follow[at + 3u], y);
 }
 
 // Each drain's liquid taken in the frame: the dead drops at its place for this frame (`finish_at`).

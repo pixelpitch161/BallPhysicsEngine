@@ -336,6 +336,7 @@ impl Finals {
             for c in old.chunks.iter().filter(|c| (c.second + 1) * 60 <= at) {
                 share(&chunk::chunk_path(&old_dir, c.second), &chunk::chunk_path(&dir, c.second))?;
                 share(&chunk::wet_path(&old_dir, c.second), &chunk::wet_path(&dir, c.second))?;
+                share(&chunk::follow_path(&old_dir, c.second), &chunk::follow_path(&dir, c.second))?;
                 head.chunks.push(c.clone());
             }
             for p in old.points.iter().copied().filter(|p| *p <= at) {
@@ -575,6 +576,8 @@ mod tests {
             std::fs::write(&path, format!("chunk {s} of {print}")).unwrap();
             // (Each chunk has its wet marks, part 6b.)
             std::fs::write(chunk::wet_path(&take.dir, s), format!("wet {s} of {print}")).unwrap();
+            // (And its follow maps, part 9c.)
+            std::fs::write(chunk::follow_path(&take.dir, s), format!("follow {s} of {print}")).unwrap();
             let mut keep = vec![1u8; 60];
             if s == seconds {
                 keep = vec![0u8; 60];
@@ -633,6 +636,7 @@ mod tests {
         let new_dir = take.dir.clone();
         assert_eq!(std::fs::read_to_string(chunk::chunk_path(&new_dir, 3)).unwrap(), "chunk 3 of 7");
         assert_eq!(std::fs::read_to_string(chunk::wet_path(&new_dir, 3)).unwrap(), "wet 3 of 7", "with its marks");
+        assert_eq!(std::fs::read_to_string(chunk::follow_path(&new_dir, 3)).unwrap(), "follow 3 of 7");
         assert!(!chunk::chunk_path(&new_dir, 4).exists() && !chunk::wet_path(&new_dir, 4).exists());
         drop(take);
         assert!(finals.find(&wanted(7, &inputs(1), "card A", &speeds)).complete(), "the old take stays whole");

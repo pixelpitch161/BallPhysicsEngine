@@ -80,6 +80,9 @@ fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
         if adapter.features().contains(bpe_gfx::TIMING_FEATURES) {
             descriptor.required_features |= bpe_gfx::TIMING_FEATURES;
         }
+        // (A Water course of many screens needs the card's own limits: its solid field and its
+        // pictures are as big as the course.)
+        descriptor.required_limits = bpe_gfx::raised_limits(descriptor.required_limits.clone(), &adapter.limits());
         descriptor
     });
     egui_wgpu::WgpuConfiguration { wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup), ..Default::default() }

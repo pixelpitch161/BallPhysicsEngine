@@ -11,8 +11,9 @@
 // takes the pressure's change of speed at its place, times its share, on the place it would reach
 // (`cs_deep_push`). A drop whose share is 0 is not written: thin water is the drops' own.
 //
-// Cells: cell (x, y) is the square from node (x, y) to node (x + 1, y + 1) and shares the node's
-// index; its left face is at x, its top face at y.
+// Cells: cell (x, y) is the square from node (x, y) to node (x + 1, y + 1), kept in the tiles with
+// the node (tiles.wgsl); its left face is at x, its top face at y. Every cell pass runs over the live
+// tiles' cells, and reads a cell in no live tile as what the whole grid held there.
 
 const S_M: f32 = 1048576.0;
 const S_P: f32 = 4096.0;
@@ -119,23 +120,22 @@ fn solid_share(q: vec2<f32>) -> f32 {
     return sum / all;
 }
 
+// The live tiles' solids by cell, worked out again (the moving parts laid everywhere).
 @compute @workgroup_size(256)
 fn cs_deep_walls(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let k = gid.x;
-    if k >= fr.grid.x * fr.grid.y {
+    let h = here_of(gid.x, 0u);
+    if !h.ok {
         return;
     }
-    walls_at(k);
+    wallc[h.at] = walls_of(h.x, h.y);
 }
 
-// Cell `k`'s faces' open shares and its solids' share.
-fn walls_at(k: u32) {
-    let x = i32(k % fr.grid.x);
-    let y = i32(k / fr.grid.x);
+// Node (x, y)'s cell's faces' open shares and its solids' share.
+fn walls_of(x: i32, y: i32) -> vec4<f32> {
     let p00 = node_phi(x, y);
     let open_u = open_share(p00, node_phi(x, y + 1));
     let open_v = open_share(p00, node_phi(x + 1, y));
-    wallc[k] = vec4<f32>(open_u, open_v, solid_share(vec2<f32>(f32(x) + 0.5, f32(y) + 0.5)), 0.0);
+    return vec4<f32>(open_u, open_v, solid_share(vec2<f32>(f32(x) + 0.5, f32(y) + 0.5)), 0.0);
 }
 
 // ---- the drops to the cells ----------------------------------------------------------------------
@@ -169,7 +169,10 @@ fn cs_deep_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
         let f = clamp(x - off - vec2<f32>(b), vec2<f32>(0.0), vec2<f32>(1.0));
         for (var a = 0; a < 2; a = a + 1) {
             for (var c = 0; c < 2; c = c + 1) {
-                let k = node(b.x + a, b.y + c);
+                let k = cell_at(b.x + a, b.y + c);
+                if k == NONE {
+                    continue;
+                }
                 let w = bilinear(f, a, c);
                 atomicAdd(&sums[SUMS * k], fixed(w * mass, S_M));
                 atomicAdd(&sums[SUMS * k + 1u], fixed(w * mass * v.x, S_P));
@@ -183,7 +186,10 @@ fn cs_deep_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
         let f = clamp(x - off - vec2<f32>(b), vec2<f32>(0.0), vec2<f32>(1.0));
         for (var a = 0; a < 2; a = a + 1) {
             for (var c = 0; c < 2; c = c + 1) {
-                let k = node(b.x + a, b.y + c);
+                let k = cell_at(b.x + a, b.y + c);
+                if k == NONE {
+                    continue;
+                }
                 let w = bilinear(f, a, c);
                 atomicAdd(&sums[SUMS * k + 2u], fixed(w * mass, S_M));
                 atomicAdd(&sums[SUMS * k + 3u], fixed(w * mass * v.y, S_P));
@@ -197,7 +203,11 @@ fn cs_deep_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
         let f = clamp(x - off - vec2<f32>(b), vec2<f32>(0.0), vec2<f32>(1.0));
         for (var a = 0; a < 2; a = a + 1) {
             for (var c = 0; c < 2; c = c + 1) {
-                let at = SUMS * node(b.x + a, b.y + c);
+                let k = cell_at(b.x + a, b.y + c);
+                if k == NONE {
+                    continue;
+                }
+                let at = SUMS * k;
                 atomicAdd(&sums[at + 4u], fixed(bilinear(f, a, c) * VOL, S_M));
                 atomicAdd(&sums[at + 5u], fixed(bilinear(f, a, c) * VOL * full, S_M));
                 if by_mass {
@@ -218,37 +228,62 @@ fn cs_deep_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
 // The speed on the left (`c` 0) or top (`c` 2) face of cell `k` from the sums, and whether it has
 // one (enough liquid on it).
 fn face_speed(k: u32, c: u32) -> vec2<f32> {
-    let m = f32(atomicLoad(&sums[SUMS * k + c])) / S_M;
+    let m = f32(sum_word(k, c)) / S_M;
     if m < fr.mg2.y {
         return vec2<f32>(0.0, 0.0);
     }
-    return vec2<f32>(f32(atomicLoad(&sums[SUMS * k + c + 1u])) / (S_P * m), 1.0);
+    return vec2<f32>(f32(sum_word(k, c + 1u)) / (S_P * m), 1.0);
 }
 
 // The open share of the left face of cell (x, y): its solids', and shut at the course's edges when
 // they stop the liquid.
 fn open_left(x: i32, y: i32) -> f32 {
-    let cols = i32(fr.grid.x);
-    let rows = i32(fr.grid.y);
-    if x < 0 || y < 0 || x >= cols || y >= rows - 1 {
+    if left_shut(x, y) {
         return 0.0;
     }
-    if edges_shut() && (x <= i32(EDGE) || x >= cols - 1 - i32(EDGE) || y < i32(EDGE) || y >= rows - 1 - i32(EDGE)) {
-        return 0.0;
-    }
-    return wallc[node(x, y)].x;
+    return wallc_of(x, y).x;
 }
 
 fn open_top(x: i32, y: i32) -> f32 {
+    if top_shut(x, y) {
+        return 0.0;
+    }
+    return wallc_of(x, y).y;
+}
+
+// The same from the solid field itself, for a pass that does not bind the solids by cell (the
+// numbers they keep are these).
+fn open_left_field(x: i32, y: i32) -> f32 {
+    if left_shut(x, y) {
+        return 0.0;
+    }
+    return walls_of(x, y).x;
+}
+
+fn open_top_field(x: i32, y: i32) -> f32 {
+    if top_shut(x, y) {
+        return 0.0;
+    }
+    return walls_of(x, y).y;
+}
+
+// Whether the left face of cell (x, y) is off the grid's cells or at the course's shut edges.
+fn left_shut(x: i32, y: i32) -> bool {
+    let cols = i32(fr.grid.x);
+    let rows = i32(fr.grid.y);
+    if x < 0 || y < 0 || x >= cols || y >= rows - 1 {
+        return true;
+    }
+    return edges_shut() && (x <= i32(EDGE) || x >= cols - 1 - i32(EDGE) || y < i32(EDGE) || y >= rows - 1 - i32(EDGE));
+}
+
+fn top_shut(x: i32, y: i32) -> bool {
     let cols = i32(fr.grid.x);
     let rows = i32(fr.grid.y);
     if x < 0 || y < 0 || x >= cols - 1 || y >= rows {
-        return 0.0;
+        return true;
     }
-    if edges_shut() && (y <= i32(EDGE) || y >= rows - 1 - i32(EDGE) || x < i32(EDGE) || x >= cols - 1 - i32(EDGE)) {
-        return 0.0;
-    }
-    return wallc[node(x, y)].y;
+    return edges_shut() && (y <= i32(EDGE) || y >= rows - 1 - i32(EDGE) || x < i32(EDGE) || x >= cols - 1 - i32(EDGE));
 }
 
 // The share of a cell middle's kernel (a hat a cell wide each way) that lies more than `d` away
@@ -283,31 +318,36 @@ fn wet_open(x: i32, y: i32) -> bool {
     if !in_grid(x, y) {
         return false;
     }
-    let k = node(x, y);
-    return f32(atomicLoad(&sums[SUMS * k + 4u])) / S_M > 1e-4 && wallc[k].z < 0.5;
+    return f32(sum_word(cell_at(x, y), 4u)) / S_M > 1e-4 && wallc_of(x, y).z < 0.5;
 }
 
 @compute @workgroup_size(256)
 fn cs_deep_cells(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let k = gid.x;
-    if k >= fr.grid.x * fr.grid.y {
+    if gid.x == 0u {
+        atomicStore(&rest[0], 0u);
+        atomicStore(&rest[1], 0u);
+    }
+    let h = here_of(gid.x, 0u);
+    if !h.ok {
         return;
     }
+    let k = h.at;
+    let kp = h.p;
     let cols = i32(fr.grid.x);
     let rows = i32(fr.grid.y);
-    let x = i32(k % fr.grid.x);
-    let y = i32(k / fr.grid.x);
+    let x = h.x;
+    let y = h.y;
     if x >= cols - 1 || y >= rows - 1 {
         // (The last column and row of nodes are no cells.)
-        coef[k] = vec4<f32>(0.0);
-        cellp[k] = vec4<f32>(0.0);
+        coef[kp] = vec4<f32>(0.0);
+        cellp[kp] = vec4<f32>(0.0);
         dfa[k] = select(0.0, 1.0, edges_shut());
         return;
     }
     let left = face_speed(k, 0u);
     let top = face_speed(k, 2u);
-    let right = face_speed(k + 1u, 0u);
-    let bottom = face_speed(k + fr.grid.x, 2u);
+    let right = face_speed(cell_at(x + 1, y), 0u);
+    let bottom = face_speed(cell_at(x, y + 1), 2u);
     let a_l = open_left(x, y);
     let a_r = open_left(x + 1, y);
     let a_t = open_top(x, y);
@@ -325,10 +365,6 @@ fn cs_deep_cells(@builtin(global_invocation_id) gid: vec3<u32>) {
         dense = f32(atomicLoad(&sums[SUMS * k + 5u])) / S_M / liquid;
     }
     let solved = liquid > 1e-4 && diag > 1e-3;
-    if k == 0u {
-        atomicStore(&rest[0], 0u);
-        atomicStore(&rest[1], 0u);
-    }
     var want = 0.0;
     var p = 0.0;
     if solved {
@@ -341,14 +377,14 @@ fn cs_deep_cells(@builtin(global_invocation_id) gid: vec3<u32>) {
         want = -(a_r * u_r - a_l * u_l + a_b * v_b - a_t * v_t);
         // The pressure it kept (pressure x the step before's dt: on a frame's first step, scaled to
         // this step's; 0 when the deep part starts afresh).
-        p = cellp[k].x * select(1.0, fr.deep2.x, (st.n.w & 2u) != 0u);
+        p = cellp[kp].x * select(1.0, fr.deep2.x, (st.n.w & 2u) != 0u);
         if !(p >= 0.0 && p < 1e9) {
             p = 0.0;
         }
     }
-    coef[k] = vec4<f32>(a_l, a_r, a_t, a_b);
+    coef[kp] = vec4<f32>(a_l, a_r, a_t, a_b);
     // (A solved cell's flag is one plus how full its drops are, for `cs_deep_want`.)
-    cellp[k] = vec4<f32>(p, want, diag, select(0.0, 1.0 + dense, solved));
+    cellp[kp] = vec4<f32>(p, want, diag, select(0.0, 1.0 + dense, solved));
     // Depth is measured from the liquid's own edge: a cell the drops reach that is not full (full:
     // the drops in it are full and they and the solids cover at least half of it, or it is at least
     // half solid), or an open cell they do not reach beside an open one they do. Not from a cell no
@@ -373,17 +409,18 @@ fn is_full(x: i32, y: i32) -> bool {
     if !in_grid(x, y) {
         return edges_shut();
     }
-    return dfa[node(x, y)] > 0.5;
+    return full_flag(x, y) > 0.5;
 }
 
 @compute @workgroup_size(256)
 fn cs_deep_column(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let k = gid.x;
-    if k >= fr.grid.x * fr.grid.y {
+    let h = here_of(gid.x, 0u);
+    if !h.ok {
         return;
     }
-    let x = i32(k % fr.grid.x);
-    let y = i32(k / fr.grid.x);
+    let k = h.at;
+    let x = h.x;
+    let y = h.y;
     let reach = i32(fr.dgrid.y);
     var g = f32(reach + 1);
     if !is_full(x, y) {
@@ -401,10 +438,11 @@ fn cs_deep_column(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(256)
 fn cs_deep_across(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let k = gid.x;
-    if k >= fr.grid.x * fr.grid.y {
+    let h = here_of(gid.x, 0u);
+    if !h.ok {
         return;
     }
+    let k = h.at;
     // (The cell's sums are done with: emptied for the next step's gather.)
     let liquid = f32(atomicLoad(&sums[SUMS * k + 4u])) / S_M;
     let wet = liquid > 1e-4;
@@ -415,8 +453,8 @@ fn cs_deep_across(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var s = 0u; s < SUMS; s = s + 1u) {
         atomicStore(&sums[SUMS * k + s], 0);
     }
-    let x = i32(k % fr.grid.x);
-    let y = i32(k / fr.grid.x);
+    let x = h.x;
+    let y = h.y;
     let reach = i32(fr.dgrid.y);
     let g0 = dfb[k];
     var best = g0 * g0;
@@ -433,7 +471,7 @@ fn cs_deep_across(@builtin(global_invocation_id) gid: vec3<u32>) {
                     continue;
                 }
             } else {
-                g = dfb[node(xx, y)];
+                g = column_of(xx, y);
             }
             best = min(best, dd + g * g);
         }
@@ -451,7 +489,7 @@ fn cs_deep_across(@builtin(global_invocation_id) gid: vec3<u32>) {
     // and their weight is the deep water's to carry (it presses on it, and the deep water pushes
     // back where it is over-full).
     if !(w > 0.0) {
-        cellp[k] = vec4<f32>(0.0, 0.0, cellp[k].z, 0.0);
+        cellp[h.p] = vec4<f32>(0.0, 0.0, cellp[h.p].z, 0.0);
     }
     if (st.n.w & 1u) != 0u && w > 0.0 {
         atomicAdd(&deep_count[0], 1u);
@@ -465,10 +503,11 @@ fn cs_deep_across(@builtin(global_invocation_id) gid: vec3<u32>) {
 // over and over.
 @compute @workgroup_size(256)
 fn cs_deep_want(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let k = gid.x;
-    if k >= fr.grid.x * fr.grid.y {
+    let h = here_of(gid.x, 0u);
+    if !h.ok {
         return;
     }
+    let k = h.p;
     let c = cellp[k];
     if !(c.w > 0.5) {
         return;
@@ -512,34 +551,37 @@ fn floor_of(c: vec4<f32>, level: u32) -> f32 {
     return c.w;
 }
 
-@compute @workgroup_size(16, 16)
-fn cs_deep_sor(@builtin(global_invocation_id) id: vec3<u32>) {
+@compute @workgroup_size(256)
+fn cs_deep_sor(@builtin(global_invocation_id) gid: vec3<u32>) {
     let level = st.n.x >> 1u;
     let lv = fr.lv[level];
-    if id.x >= lv.y || id.y >= lv.z {
+    let h = here_of(gid.x, level);
+    if !h.ok {
         return;
     }
-    if ((id.x + id.y) & 1u) != (st.n.x & 1u) {
+    let x = h.x;
+    let y = h.y;
+    if (u32(x + y) & 1u) != (st.n.x & 1u) {
         return;
     }
-    let k = lv.x + id.y * lv.y + id.x;
+    let k = h.p;
     let c = cellp[k];
     if !is_solved(c, level) {
         return;
     }
     let a = coef[k];
     var sum = c.y;
-    if id.x > 0u {
-        sum = sum + a.x * cellp[k - 1u].x;
+    if x > 0 {
+        sum = sum + a.x * pressure_of(level, x - 1, y).x;
     }
-    if id.x + 1u < lv.y {
-        sum = sum + a.y * cellp[k + 1u].x;
+    if u32(x) + 1u < lv.y {
+        sum = sum + a.y * pressure_of(level, x + 1, y).x;
     }
-    if id.y > 0u {
-        sum = sum + a.z * cellp[k - lv.y].x;
+    if y > 0 {
+        sum = sum + a.z * pressure_of(level, x, y - 1).x;
     }
-    if id.y + 1u < lv.z {
-        sum = sum + a.w * cellp[k + lv.y].x;
+    if u32(y) + 1u < lv.z {
+        sum = sum + a.w * pressure_of(level, x, y + 1).x;
     }
     var p = c.x + fr.mg.x * (sum / c.z - c.x);
     let least = floor_of(c, level);
@@ -551,12 +593,14 @@ fn cs_deep_sor(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // Makes level `st.n.x >> 1` (1 or more) from the level under it: each of its cells is four of that
 // level's (2 x 2), its faces the sums of theirs that cross to a neighbouring four, what it must make up
-// the sum of what theirs still lack. Its own answer starts at 0.
-@compute @workgroup_size(16, 16)
-fn cs_deep_down(@builtin(global_invocation_id) id: vec3<u32>) {
+// the sum of what theirs still lack. Its own answer starts at 0. (A tile's cells on one level are
+// four of its cells on the level under it, so a cell and its four are in the same tile, or the cell is
+// on a coarse level's grid.)
+@compute @workgroup_size(256)
+fn cs_deep_down(@builtin(global_invocation_id) gid: vec3<u32>) {
     let level = st.n.x >> 1u;
-    let lv = fr.lv[level];
-    if id.x >= lv.y || id.y >= lv.z {
+    let h = here_of(gid.x, level);
+    if !h.ok {
         return;
     }
     let f = fr.lv[level - 1u];
@@ -567,12 +611,15 @@ fn cs_deep_down(@builtin(global_invocation_id) id: vec3<u32>) {
     var least = -1e30;
     for (var b = 0u; b < 2u; b = b + 1u) {
         for (var a = 0u; a < 2u; a = a + 1u) {
-            let x = 2u * id.x + a;
-            let y = 2u * id.y + b;
+            let x = 2u * u32(h.x) + a;
+            let y = 2u * u32(h.y) + b;
             if x >= f.y || y >= f.z {
                 continue;
             }
-            let k = f.x + y * f.y + x;
+            let k = level_at(level - 1u, i32(x), i32(y));
+            if k == NONE {
+                continue;
+            }
             let c = cellp[k];
             if !is_solved(c, level - 1u) {
                 continue;
@@ -584,22 +631,22 @@ fn cs_deep_down(@builtin(global_invocation_id) id: vec3<u32>) {
             var n = vec4<f32>(0.0);
             var on = vec4<bool>(false);
             if x > 0u {
-                let m = cellp[k - 1u];
+                let m = pressure_of(level - 1u, i32(x) - 1, i32(y));
                 n.x = m.x;
                 on.x = is_solved(m, level - 1u);
             }
             if x + 1u < f.y {
-                let m = cellp[k + 1u];
+                let m = pressure_of(level - 1u, i32(x) + 1, i32(y));
                 n.y = m.x;
                 on.y = is_solved(m, level - 1u);
             }
             if y > 0u {
-                let m = cellp[k - f.y];
+                let m = pressure_of(level - 1u, i32(x), i32(y) - 1);
                 n.z = m.x;
                 on.z = is_solved(m, level - 1u);
             }
             if y + 1u < f.z {
-                let m = cellp[k + f.y];
+                let m = pressure_of(level - 1u, i32(x), i32(y) + 1);
                 n.w = m.x;
                 on.w = is_solved(m, level - 1u);
             }
@@ -642,7 +689,7 @@ fn cs_deep_down(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
-    let k = lv.x + id.y * lv.y + id.x;
+    let k = h.p;
     // The faces are halved (the fours' middles are twice as far apart); the way out to the air is
     // not, but its middle is a quarter of itself further from the air.
     let air = max(diag - (faces.x + faces.y + faces.z + faces.w), 0.0);
@@ -654,20 +701,19 @@ fn cs_deep_down(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // Adds level `(st.n.x >> 1) + 1`'s answer to level `st.n.x >> 1`: each cell takes its four's.
-@compute @workgroup_size(16, 16)
-fn cs_deep_up(@builtin(global_invocation_id) id: vec3<u32>) {
+@compute @workgroup_size(256)
+fn cs_deep_up(@builtin(global_invocation_id) gid: vec3<u32>) {
     let level = st.n.x >> 1u;
-    let lv = fr.lv[level];
-    if id.x >= lv.y || id.y >= lv.z {
+    let h = here_of(gid.x, level);
+    if !h.ok {
         return;
     }
-    let k = lv.x + id.y * lv.y + id.x;
+    let k = h.p;
     let c = cellp[k];
     if !is_solved(c, level) {
         return;
     }
-    let up = fr.lv[level + 1u];
-    let e = cellp[up.x + (id.y >> 1u) * up.y + (id.x >> 1u)].x;
+    let e = pressure_of(level + 1u, h.x >> 1u, h.y >> 1u).x;
     var p = c.x + fr.mg.y * e;
     let least = floor_of(c, level);
     if !(p > least) {
@@ -690,17 +736,17 @@ fn pressure_change(x: vec2<f32>, which: u32) -> f32 {
         for (var c = 0; c < 2; c = c + 1) {
             let cx = b.x + a;
             let cy = b.y + c;
-            let k = node(cx, cy);
-            let open = select(coef[k].z, coef[k].x, which == 0u);
+            let faces = faces_of(cx, cy);
+            let open = select(faces.z, faces.x, which == 0u);
             if open > 0.0 {
                 var other = 0.0;
                 if which == 0u && cx > 0 {
-                    other = cellp[k - 1u].x;
+                    other = pressure_of(0u, cx - 1, cy).x;
                 } else if which == 1u && cy > 0 {
-                    other = cellp[k - fr.grid.x].x;
+                    other = pressure_of(0u, cx, cy - 1).x;
                 }
                 let w = bilinear(f, a, c);
-                sum = sum - w * (cellp[k].x - other);
+                sum = sum - w * (pressure_of(0u, cx, cy).x - other);
                 all = all + w;
             }
         }
@@ -729,7 +775,7 @@ fn cs_deep_push(@builtin(global_invocation_id) gid: vec3<u32>) {
     var w = 0.0;
     for (var a = 0; a < 2; a = a + 1) {
         for (var c = 0; c < 2; c = c + 1) {
-            w = w + bilinear(f, a, c) * dfa[node(b.x + a, b.y + c)];
+            w = w + bilinear(f, a, c) * depth_share_at(b.x + a, b.y + c);
         }
     }
     // (Thin water, and the top of a pool, are the drops' own: nothing is written.)
@@ -746,7 +792,7 @@ fn cs_deep_push(@builtin(global_invocation_id) gid: vec3<u32>) {
         var v = 0.0;
         for (var a = 0; a < 2; a = a + 1) {
             for (var c = 0; c < 2; c = c + 1) {
-                let at = dmass[node(b.x + a, b.y + c)];
+                let at = mass_of(b.x + a, b.y + c);
                 m = m + bilinear(f, a, c) * at.x;
                 v = v + bilinear(f, a, c) * at.y;
             }

@@ -86,6 +86,9 @@ fn a_final_is_made_and_reads_back() {
     assert!(make.status(&finals, this_card()).complete());
     assert!((progress.share() - 1.0).abs() < 1e-6);
     let dir = finals.take_dir(head.print);
+    // (Its first moment, kept before any frame is played, holds the fill's drops too.)
+    let first = FrameCodec::new().decode(&Chunk::open(&dir, 0).unwrap().bytes(0).unwrap(), &head.layout()).unwrap();
+    assert!(first.len() > 1000, "the first moment holds the fill: {}", first.len());
     let mut c = Chunk::open(&dir, 1).unwrap();
     let times: Vec<f64> = c.moments().map(|m| m.time()).collect();
     assert_eq!(times.len(), 60);
