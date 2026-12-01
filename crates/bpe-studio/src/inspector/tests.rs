@@ -1822,3 +1822,55 @@ fn a_piece_made_driven_takes_its_kinds_ready_settings() {
     assert!(edits::apply(&mut scene, &reg, &mut inspector, (gate, &[gate, bucket]), (0.0, None), driven()));
     assert_eq!(scene.things[&bucket].slots[&SlotId::Moves].params.get("catches"), None, "Catches stays off");
 }
+
+/// A Water scene with a Lamp at the middle (and a room carved round it when `room`), and the Lamp.
+fn lamp_scene(room: bool) -> (Scene, ThingId) {
+    use bpe_kit::things::water::{LAMP, course_of, new_water_scene};
+    let reg = bpe_kit::registry();
+    let mut scene = new_water_scene(&reg, "");
+    let lamp = bpe_kit::add_thing(&mut scene, &reg, LAMP, ThingId::ROOT).unwrap();
+    if room {
+        let course = course_of(&scene).unwrap();
+        let dot = bpe_core::Stroke { points: vec![[0.0, 0.0]], size: 400.0, strength: 1.0, ..Default::default() };
+        let card = scene.things.get_mut(&course).unwrap().slots.get_mut(&SlotId::Form).unwrap();
+        card.params.set("carved", Value::Strokes(bpe_core::Strokes { list: vec![dot] }));
+    }
+    (scene, lamp)
+}
+
+#[test]
+fn a_lamp_in_rock_says_it_lights_nothing() {
+    let (scene, lamp) = lamp_scene(false);
+    assert!(shown(&harness_of(scene, Some(lamp)), water_lamp::IN_ROCK), "all rock round it");
+    let (scene, lamp) = lamp_scene(true);
+    assert!(!shown(&harness_of(scene, Some(lamp)), water_lamp::IN_ROCK), "in the room");
+}
+
+#[test]
+fn dim_the_room_dims_it_only_when_pressed() {
+    let (mut scene, lamp) = lamp_scene(true);
+    let reg = bpe_kit::registry();
+    let second = bpe_kit::add_thing(&mut scene, &reg, bpe_kit::things::water::LAMP, ThingId::ROOT).unwrap();
+    let ambient = |h: &Harness<'_, State>| {
+        let card = &h.state().resolved.things[&ThingId::ROOT].slots[&SlotId::WaterLight].params;
+        bpe_kit::modules::water::WaterLightCard::from_params(card).ambient
+    };
+    // Only on the scene's first lamp.
+    let h = harness_of(scene.clone(), Some(second));
+    assert!(!shown(&h, water_lamp::DIM_THE_ROOM));
+    let mut h = harness_of(scene, Some(lamp));
+    assert!(shown(&h, water_lamp::FULLY_LIT) && shown(&h, water_lamp::DIM_THE_ROOM));
+    assert_eq!(ambient(&h), 1.0, "nothing changes until it is pressed");
+    h.get_by_label(water_lamp::DIM_THE_ROOM).click();
+    h.run();
+    assert_eq!(ambient(&h), 0.25);
+    assert!(h.state().inspector.own_step, "an undo step of its own");
+    assert!(!shown(&h, water_lamp::DIM_THE_ROOM), "the room is dim now");
+}
+
+#[test]
+fn a_water_lamp_has_no_rotation() {
+    let h = water_harness(Some(bpe_kit::things::water::LAMP));
+    assert!(shown(&h, "Aim"), "its Lamp card");
+    assert!(!shown(&h, "Rotation"), "it is pointed by its Aim");
+}

@@ -80,6 +80,9 @@ pub(crate) enum Edit {
     /// A ready-made liquid put on every selected Water Liquid, as an undo step of its own (Water
     /// mode part 4.3a).
     UseLiquid(bpe_kit::modules::water::ReadyLiquid),
+    /// The Light card's Ambient to 0.25 (a key at the playhead when it has keys), so a Water Lamp
+    /// shows, as an undo step of its own (R3, F4).
+    DimTheRoom,
 }
 
 /// Where thing `id`'s Picture setting is: `None` for its own, else the first of its cards that has
@@ -220,6 +223,12 @@ pub(super) fn apply(
                 }
                 inspector.own_step |= any;
                 any
+            }
+            Edit::DimTheRoom => {
+                let (a, dimmed) = (super::water_lamp::ambient(), Value::Number(super::water_lamp::DIMMED));
+                let done = set_or_key(scene, reg, &a, dimmed, time, &mut inspector.keyed_edit);
+                inspector.own_step |= done;
+                done
             }
             Edit::SetOwnHere(key, value) => {
                 set_or_key(scene, reg, &Address::own(id, &key), value, time, &mut inspector.keyed_edit)

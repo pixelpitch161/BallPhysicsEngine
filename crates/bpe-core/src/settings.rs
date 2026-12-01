@@ -160,6 +160,8 @@ pub const SECTION_ORDER: &[&str] = &[
     "Drain",
     "Force",
     "Lamp",
+    // A Water Lamp's flicker (Water review fixes R3).
+    "Flicker",
 ];
 
 /// The sections that stay folded until opened.

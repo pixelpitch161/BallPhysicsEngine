@@ -12,6 +12,8 @@ pub mod final_ui;
 pub mod final_view;
 pub mod follow;
 pub mod graded;
+pub mod held;
+pub mod lamp_handles;
 pub mod pen_tool;
 pub mod picture;
 pub mod piece_tool;
@@ -24,6 +26,8 @@ pub use stage::{WaterStage, stage};
 
 #[cfg(test)]
 mod camera_tests;
+#[cfg(test)]
+mod lamp_tests;
 #[cfg(test)]
 mod solid_tests;
 #[cfg(test)]

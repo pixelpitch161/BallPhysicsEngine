@@ -26,7 +26,7 @@ const STRIP_H: f32 = 32.0;
 /// The room the Use a look menu takes at the strip's right end.
 const LOOK_MENU_W: f32 = 100.0;
 /// A marker's radius, and how close a click must land to pick it.
-const MARKER_R: f32 = 11.0;
+pub(super) const MARKER_R: f32 = 11.0;
 
 /// What the Water stage keeps between frames.
 #[derive(Default)]
@@ -56,7 +56,7 @@ pub struct WaterStage {
     /// The course as it will be while a stroke is painted or a solid moved or moulded (kept after a
     /// move until the draft plays it), and a count that goes up when it changes.
     preview: Option<Preview>,
-    preview_version: u64,
+    pub(super) preview_version: u64,
     /// What Use a look leaves as it is.
     pub keep: Keep,
     /// What the stage shows: the whole course, or the camera's shot with its whole finish.
@@ -75,6 +75,10 @@ pub struct WaterStage {
     pub(crate) space_hold: Option<bool>,
     /// Grade mode's scopes and clipping picture of the shot.
     pub graded: super::graded::Graded,
+    /// What the stage noted as the press now held began (the light keeps its quality while only
+    /// the light changes), and the picked lamp's handle being dragged.
+    pub held: Option<super::held::Held>,
+    pub(super) lamp_grab: Option<super::lamp_handles::LampGrab>,
 }
 
 /// What the Water stage shows (decision 44).
@@ -172,11 +176,31 @@ fn zoom_and_pan(ui: &Ui, response: &egui::Response, studio: &mut Studio, room: R
     panning || (space && over)
 }
 
-/// The things with a marker, in the scene's order: the ones at a place.
+/// The things with a marker, in the scene's order: the ones at a place (a Lamp where it is at the
+/// playhead).
 fn placed(studio: &Studio) -> Vec<(ThingId, Vec2)> {
     let scene = &studio.scene;
     let things = scene.order.iter().filter_map(|id| scene.things.get(id).map(|t| (*id, t)));
-    things.filter(|(_, t)| water::is_placed(&t.kind)).map(|(id, t)| (id, t.transform.position)).collect()
+    let at = |id: ThingId, t: &bpe_core::Thing| match t.kind == water::LAMP {
+        true => lamp_now(studio, id).map_or(t.transform.position, |(_, place, _)| place),
+        false => t.transform.position,
+    };
+    things.filter(|(_, t)| water::is_placed(&t.kind)).map(|(id, t)| (id, at(id, t))).collect()
+}
+
+/// Lamp `id` as it is at the playhead: its card (with its keyframes), where it is (its place with
+/// its Position, carried by the part it rides on as the draft shows that part), and the turn that
+/// part has given it (degrees, in the card's aim).
+pub(super) fn lamp_now(studio: &Studio, id: ThingId) -> Option<(bpe_kit::modules::water::LampCard, Vec2, f32)> {
+    let card = water::look::lamp_at(&studio.scene, &studio.resolved, id, studio.time)?;
+    let (place, rides) = water::look::lamp_place(&studio.scene, &studio.resolved, id, studio.time)?;
+    if rides.is_none() {
+        return Some((card, place, 0.0));
+    }
+    let lamp = bpe_water::draw::look::Lamp { place, aim: card.aim, rides, ..Default::default() };
+    let moved = bpe_water::draw::look::carried(&lamp, studio.water_draft.picture.carrying());
+    let turn = moved.aim - card.aim;
+    Some((bpe_kit::modules::water::LampCard { aim: moved.aim, ..card }, moved.place, turn))
 }
 
 /// The marker under the screen point, the one drawn last (on top) first.
@@ -293,6 +317,8 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
     } else if tool == Tool::CameraPath {
         super::camera_tool::use_tool(ui, &response, studio, &view);
     }
+    // (In the frame the carving that makes the first room lands, so it is one undo step with it.)
+    super::lamp_handles::settle(studio);
     if !response.dragged() {
         super::solid_edit::let_go(studio);
     }
@@ -302,9 +328,13 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
     if tool != Tool::Pen {
         super::pen_tool::drop_line(studio);
     }
+    super::held::update(studio);
     let shown = water(ui, studio, &view, room).is_some();
     paint(ui, studio, &view, room, shown);
     super::solid_edit::paint(ui, studio, &view, room, tool == Tool::Select);
+    if tool == Tool::Select {
+        super::lamp_handles::paint(ui, studio, &view, room);
+    }
     if tool == Tool::CameraPath {
         super::camera_tool::paint(ui, studio, &view, room);
     }
@@ -393,9 +423,10 @@ pub(super) fn water(ui: &Ui, studio: &mut Studio, view: &CourseView, room: Rect)
     if shown { studio.water_draft.picture.shown().cloned() } else { None }
 }
 
-/// The scene's look at the playhead, with Draft light while a drag holds the runs, so the stage
-/// keeps up with it; the whole course has no Effects or Grade (they are made for the shot). In
-/// Grade mode the grade is shown as Grade mode shows it (Before, Split, the overlay, a stroke being
+/// The scene's look at the playhead, with Draft light while a drag holds the runs and changes more
+/// than the light (`held`), so the stage keeps up with it; a Sun's light comes in from the shot the
+/// stage follows. The whole course has no Effects or Grade (they are made for the shot). In Grade
+/// mode the grade is shown as Grade mode shows it (Before, Split, the overlay, a stroke being
 /// painted), and with the snapshot the pointer is over put on.
 pub(super) fn look_now(studio: &Studio, view: &CourseView) -> Look {
     let grading = studio.mode == crate::grade_mode::EditorMode::Grade && view.is_shot();
@@ -408,9 +439,11 @@ pub(super) fn look_now(studio: &Studio, view: &CourseView) -> Look {
     drop(peeked);
     // (Not in Grade mode: a press there is on the grade, which doesn't move the water, and the
     // scopes, clipping and picks read the picture as the video shows it.)
-    if studio.hold_runs && !grading {
+    if studio.hold_runs && !grading && studio.water_stage.held.as_ref().is_none_or(|h| h.changed) {
         look.light.quality = Quality::Draft;
     }
+    let (centre, shot) = super::follow::shot_at(studio);
+    look.sun_from = Some((centre - shot / 2.0, centre + shot / 2.0));
     if !view.is_shot() {
         look.finish = look.finish.without_shot_finish();
     } else if grading {
@@ -671,10 +704,11 @@ fn force_marks(
 }
 
 /// How far a Spot's cone is drawn from its marker, screen points.
-const CONE_LONG: f32 = 120.0;
+pub(super) const CONE_LONG: f32 = 120.0;
 
 /// A lamp's light: a Spot's cone (its Spread), a Strip's line (its Length) with a tick toward its
-/// aim, a Sun's arrows down from the course's top edge.
+/// aim, a Point's short rays all round, a Sun's arrows down from the course's top edge; and a red
+/// ring and cross on a lamp inside rock, which lights nothing.
 fn lamp_marks(
     painter: &egui::Painter,
     studio: &Studio,
@@ -685,9 +719,16 @@ fn lamp_marks(
 ) {
     use bpe_kit::modules::water::look::LampKind;
     // (At the playhead, with its keyframes, as the light is drawn.)
-    let Some(lamp) = water::look::lamp_at(&studio.scene, &studio.resolved, id, studio.time) else { return };
+    let Some((lamp, ..)) = lamp_now(studio, id) else { return };
     let line = Stroke::new(1.0, ink);
     let at = view.to_screen(place);
+    if water::look::lamp_in_rock(&studio.scene, &studio.resolved, id, studio.time) {
+        let red = Stroke::new(2.0, style::PROBLEM);
+        painter.circle_stroke(at, MARKER_R + 6.0, red);
+        let d = (MARKER_R + 6.0) * std::f32::consts::FRAC_1_SQRT_2;
+        painter.line_segment([at + vec2(-d, -d), at + vec2(d, d)], red);
+        painter.line_segment([at + vec2(-d, d), at + vec2(d, -d)], red);
+    }
     let aim = lamp.aim.to_radians();
     let way_at = |angle: f32| {
         let (sin, cos) = angle.sin_cos();
@@ -713,6 +754,12 @@ fn lamp_marks(
             painter.line_segment([at - across * half, at - across * MARKER_R], thick);
             painter.line_segment([at + across * MARKER_R, at + across * half], thick);
             painter.line_segment([at + way * MARKER_R, at + way * (MARKER_R + 14.0)], line);
+        }
+        LampKind::Point => {
+            for k in 0..8 {
+                let d = way_at(k as f32 * std::f32::consts::FRAC_PI_4);
+                painter.line_segment([at + d * (MARKER_R + 4.0), at + d * (MARKER_R + 12.0)], line);
+            }
         }
         LampKind::Sun => {
             for i in [-1.0, 0.0, 1.0] {

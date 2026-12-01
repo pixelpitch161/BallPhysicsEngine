@@ -177,7 +177,7 @@ fn kinds() -> [WaterKind; 8] {
             "Pushes or heats the liquid near it: a magnet, a whirlpool, wind, a heater or a cooler.",
             "Forces",
         ),
-        placed(LAMP, "Lamp", "lamp", "A light in the course: a spot, a strip or the sun.", "Lights"),
+        placed(LAMP, "Lamp", "lamp", "A light in the course: a spot, a point, a strip or the sun.", "Lights"),
     ]
 }
 

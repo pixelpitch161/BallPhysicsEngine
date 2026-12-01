@@ -163,7 +163,7 @@ impl LookGpu {
         );
         let light = pipe(
             "water look light",
-            &[(0, U), (5, S), (10, U), (18, T), (26, U)],
+            &[(0, U), (5, S), (10, U), (18, T), (26, U), (35, T)],
             "vs_full",
             "fs_light",
             &[plain_target(PICTURE), plain_target(PICTURE), plain_target(PICTURE)],

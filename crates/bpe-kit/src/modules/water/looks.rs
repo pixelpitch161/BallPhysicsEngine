@@ -14,6 +14,7 @@ use glam::Vec2;
 use super::look::{BackCard, BackShows, ColourFrom, GlowFrom, LampCard, LampKind, WaterLightCard, WaterLook};
 use super::scene::SCREEN;
 use super::solids::{MaterialCard, MaterialKind};
+use crate::things::water::look::Solidity;
 use crate::things::water::{COURSE, LAMP, LIQUID, PIECE, WALL};
 
 /// The ready-made looks.
@@ -156,6 +157,7 @@ impl ReadyLook {
                         brightness: 1.6,
                         aim,
                         spread: 70.0,
+                        cone_edge: 14.0,
                         softness: 0.4,
                         ..LampCard::default()
                     },
@@ -342,16 +344,74 @@ pub fn apply_look(scene: &mut Scene, reg: &Registry, look: ReadyLook, keep: Keep
         let _ = scene.remove_thing(id);
     }
     let (centre, size) = shot(scene, reg);
+    // (Each lamp in the open nearest its share of the shot; in a course with no room yet, at its
+    // share, waiting for the first room carved.)
+    let solids = Solidity::of(scene, &bpe_core::resolve(scene, reg), 0.0);
     for (k, lamp) in row.lamps.iter().enumerate() {
+        let want = centre + lamp.share * size;
+        let open = solids.nearest_open(want, size.length());
         let Ok(id) = crate::add_thing(scene, reg, LAMP, ThingId::ROOT) else { continue };
         let thing = scene.things.get_mut(&id).expect("just added");
         thing.name = if row.lamps.len() > 1 { format!("Lamp {}", k + 1) } else { "Lamp".into() };
-        thing.transform.position = centre + lamp.share * size;
+        thing.transform.position = open.unwrap_or(want);
+        let card = LampCard { waits_for_room: open.is_none(), put_at: want, ..lamp.card.clone() };
         // (A new lamp has no colours of its own to keep.)
         if let Some(s) = thing.slots.get_mut(&SlotId::Main) {
-            write(&mut s.params, &lamp.card, |d| a_look_writes(d, false));
+            write(&mut s.params, &card, |d| a_look_writes(d, false));
         }
     }
+}
+
+/// Whether any Lamp waits for the course's first room (a look put it in a course that was all rock).
+pub fn lamps_waiting(scene: &Scene) -> bool {
+    scene.things.values().any(|t| {
+        t.kind == LAMP
+            && t.slots.get(&SlotId::Main).is_some_and(|s| s.params.get("waits_for_room") == Some(&Value::Bool(true)))
+    })
+}
+
+/// Moves each Lamp a look put in a course with no room yet into the open nearest it, once the course
+/// has room: once, and never one that has been moved since (it no longer waits). True when a lamp
+/// moved or stopped waiting.
+pub fn settle_lamps(scene: &mut Scene, reg: &Registry) -> bool {
+    if !lamps_waiting(scene) {
+        return false;
+    }
+    let solids = Solidity::of(scene, &bpe_core::resolve(scene, reg), 0.0);
+    if !solids.any_open() {
+        return false;
+    }
+    let reach = super::scene::SCREEN.length().max(crate::things::water::camera::course_size_of(scene).length());
+    let waiting: Vec<ThingId> = scene
+        .order
+        .iter()
+        .copied()
+        .filter(|id| {
+            let t = &scene.things[id];
+            t.kind == LAMP
+                && t.slots
+                    .get(&SlotId::Main)
+                    .is_some_and(|s| s.params.get("waits_for_room") == Some(&Value::Bool(true)))
+        })
+        .collect();
+    let mut changed = false;
+    for id in waiting {
+        let keyed = scene.keyed(&bpe_core::Address::on(id, SlotId::Main, "offset"));
+        let Some(thing) = scene.things.get_mut(&id) else { continue };
+        let Some(slot) = thing.slots.get_mut(&SlotId::Main) else { continue };
+        let card = LampCard::from_params(&slot.params);
+        // (Moved by hand since the look put it, or by its Position: it stays where it was put.)
+        if thing.transform.position == card.put_at
+            && card.offset == Vec2::ZERO
+            && !keyed
+            && let Some(open) = solids.nearest_open(card.put_at, reach)
+        {
+            thing.transform.position = open;
+        }
+        slot.params.set("waits_for_room", Value::Bool(false));
+        changed = true;
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -420,9 +480,11 @@ mod tests {
             assert_eq!(lamps.len(), row.lamps.len(), "{look:?}: only its own lamps");
             for (id, want) in lamps.iter().zip(&row.lamps) {
                 let lamp: LampCard = card(&r, *id, SlotId::Main);
-                assert_eq!(lamp, want.card, "{look:?}'s lamp");
-                // (The camera's shot of a new scene is one screen round the middle.)
-                assert_eq!(scene.things[id].transform.position, want.share * SCREEN);
+                // (The camera's shot of a new scene is one screen round the middle. The scene is all
+                // rock: the lamp waits at its share for the first room carved.)
+                let at = want.share * SCREEN;
+                assert_eq!(lamp, LampCard { waits_for_room: true, put_at: at, ..want.card.clone() }, "{look:?}");
+                assert_eq!(scene.things[id].transform.position, at);
             }
         }
     }
@@ -460,7 +522,98 @@ mod tests {
         apply_look(&mut scene, &reg, ReadyLook::PaintOnPaper, Keep { colours: true, lamps: false });
         let r = bpe_core::resolve(&scene, &reg);
         let sun: LampCard = card(&r, ids(&scene, LAMP)[0], SlotId::Main);
-        assert_eq!(sun, ReadyLook::PaintOnPaper.row().lamps[0].card);
+        assert_eq!(
+            LampCard { waits_for_room: false, put_at: Vec2::ZERO, ..sun },
+            ReadyLook::PaintOnPaper.row().lamps[0].card
+        );
+    }
+
+    fn carve(scene: &mut Scene, list: Vec<bpe_core::Stroke>) {
+        let course = crate::things::water::course_of(scene).unwrap();
+        let slot = scene.things.get_mut(&course).unwrap().slots.get_mut(&SlotId::Form).unwrap();
+        slot.params.set("carved", Value::Strokes(bpe_core::Strokes { list }));
+    }
+
+    /// A square hole of half-width `half` round `at`.
+    fn hole(at: [f32; 2], half: f32) -> bpe_core::Stroke {
+        bpe_core::Stroke { points: vec![at], size: half, strength: 1.0, square: true, ..Default::default() }
+    }
+
+    fn lamp_places(scene: &Scene) -> Vec<Vec2> {
+        ids(scene, LAMP).iter().map(|id| scene.things[id].transform.position).collect()
+    }
+
+    fn waits(scene: &Scene, reg: &Registry) -> Vec<bool> {
+        let r = bpe_core::resolve(scene, reg);
+        ids(scene, LAMP).iter().map(|id| card::<LampCard>(&r, *id, SlotId::Main).waits_for_room).collect()
+    }
+
+    /// Fix F2: a look's lamps go in the open, nearest their shares of the shot: where the share is
+    /// open (a carved screen), there; where it is rock, at the nearest open place, 24 px clear of the
+    /// rock when there is room.
+    #[test]
+    fn a_looks_lamps_go_in_the_open() {
+        let reg = crate::registry();
+        let mut scene = new_water_scene(&reg, "");
+        carve(&mut scene, vec![hole([0.0, 0.0], 900.0)]);
+        apply_look(&mut scene, &reg, ReadyLook::LampLitRock, Keep::default());
+        let row = ReadyLook::LampLitRock.row();
+        let want: Vec<Vec2> = row.lamps.iter().map(|l| l.share * SCREEN).collect();
+        assert_eq!(lamp_places(&scene), want, "open at their shares: there");
+        assert_eq!(waits(&scene, &reg), [false, false]);
+        // A small room low down: the lamps go to its top, as near their shares as there is room.
+        let mut scene = new_water_scene(&reg, "");
+        carve(&mut scene, vec![hole([0.0, 300.0], 200.0)]);
+        apply_look(&mut scene, &reg, ReadyLook::LampLitRock, Keep::default());
+        let solids = Solidity::of(&scene, &bpe_core::resolve(&scene, &reg), 0.0);
+        for (at, want) in lamp_places(&scene).iter().zip(&want) {
+            assert!(solids.openness(*at) >= 24.0, "{at} is 24 px clear of the rock");
+            assert!(at.y < 300.0 - 100.0 && (at.x - want.x.clamp(-200.0, 200.0)).abs() <= 32.0, "{at}: the room's top");
+        }
+        assert_eq!(waits(&scene, &reg), [false, false]);
+    }
+
+    /// Fix F2: in a scene that is all rock the lamps wait at their shares; the first room carved
+    /// takes them in, once; a lamp moved by hand stays where it was put.
+    #[test]
+    fn lamps_wait_for_the_first_room() {
+        let reg = crate::registry();
+        let mut scene = new_water_scene(&reg, "");
+        apply_look(&mut scene, &reg, ReadyLook::LampLitRock, Keep::default());
+        let put = lamp_places(&scene);
+        assert!(lamps_waiting(&scene));
+        assert!(!settle_lamps(&mut scene, &reg), "no room yet: nothing moves");
+        assert_eq!(lamp_places(&scene), put);
+        // The owner moves the second lamp by hand, then carves a room.
+        let second = ids(&scene, LAMP)[1];
+        scene.things.get_mut(&second).unwrap().transform.position = Vec2::new(400.0, 800.0);
+        carve(&mut scene, vec![hole([0.0, 300.0], 200.0)]);
+        assert!(settle_lamps(&mut scene, &reg));
+        let now = lamp_places(&scene);
+        let solids = Solidity::of(&scene, &bpe_core::resolve(&scene, &reg), 0.0);
+        assert!(solids.openness(now[0]) >= 24.0, "the first went into the room: {}", now[0]);
+        assert_eq!(now[1], Vec2::new(400.0, 800.0), "the moved one stays");
+        assert_eq!(waits(&scene, &reg), [false, false]);
+        assert!(!lamps_waiting(&scene));
+        // Never again: a second room doesn't move them.
+        carve(&mut scene, vec![hole([0.0, 300.0], 200.0), hole([0.0, -700.0], 150.0)]);
+        assert!(!settle_lamps(&mut scene, &reg));
+        assert_eq!(lamp_places(&scene), now);
+    }
+
+    #[test]
+    fn a_lamp_moved_by_its_position_stays() {
+        let reg = crate::registry();
+        let mut scene = new_water_scene(&reg, "");
+        apply_look(&mut scene, &reg, ReadyLook::LampLitRock, Keep::default());
+        let put = lamp_places(&scene);
+        let first = ids(&scene, LAMP)[0];
+        let card = scene.things.get_mut(&first).unwrap().slots.get_mut(&SlotId::Main).unwrap();
+        card.params.set("offset", Value::Vec2([0.0, 50.0]));
+        carve(&mut scene, vec![hole([0.0, 300.0], 200.0)]);
+        assert!(settle_lamps(&mut scene, &reg));
+        assert_eq!(lamp_places(&scene)[0], put[0], "moved by its Position: it stays");
+        assert_eq!(waits(&scene, &reg), [false, false]);
     }
 
     #[test]
