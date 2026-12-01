@@ -1758,3 +1758,352 @@ ready-made look, **Ferrofluid**, makes that liquid black and glossy. Heaters and
   faint band and a dashed one-pixel highlight where it meets the body; the liquid's own shadow on the back has the
   light map's steps on its edge at Good light (4 px), finer at Best.
 - The skin calm at any step count is still not built (C1, C2): not needed by forces, as measured above.
+
+## Part 5a: moving solids and Keyframed parts (as built)
+
+Plan: `docs/superpowers/plans/water-mode/part5-moving-parts.md` (decisions 1 to 18 and "As built 5a"). A Piece or
+Wall whose Moves card says **Keyframed** now moves through the water as its Position, Turn and Scale keys say,
+pushes the water as it goes, and is drawn where it is in the draft, the Final view, the export and Preview final
+frame. **Driven** parts are part 5b; buckets are 5c.
+
+### The parts (`bpe-water parts/`)
+
+- **`Pose { at, turn, scale }`** (`pose.rs`): the own frame's origin in the world, its turn (radians, clockwise on
+  screen) and its scale, with `to_world`, `to_own`, `lerp`, `sane` (scale kept to `SCALE_RANGE` 0.01 to 100),
+  `speed_to` and `moved_on`. Its turn uses `det_sin_cos` (it is physics).
+- **`MoverShape`** (`shape.rs`): a moving part's solid sampled once on its own grid at the course's cell, aligned so
+  its nodes lie on the course's at its start (`align = layout.origin - start.at`), its thin walls taken as at least
+  `LEAST_WALL` cells thick, as a still part's are. `MoverShape::fits` says whether a part's grid fits in
+  `MOST_NODES` (16 million nodes); one that doesn't stays where it is.
+- **Thin parts at a small Scale** are grown where they are, not in their shape: at Scale `s` a part whose thinnest
+  wall (`Mover.thinnest`, at least `LEAST_WALL` cells) times `s` is under `LEAST_WALL` cells has half the shortfall
+  taken off its distance (`Movers::grow`; `mover_grow` on the card, the same sum). So at every Scale the water sees
+  it at least as thick as a still part, and at Scale 1 it is its shape as it is (not turned, it matches a still one).
+- **`Mover { shape, wetting, owner, start, thinnest }`** and **`Movers { still, movers }`** (`movers.rs`): the still field (the
+  carved rock and every part that stays) and each moving part. `field_at(poses)` composes the field on the processor
+  as the card does (only the nodes round each part change; the nearer face wins, a node inside a part is the part's);
+  `moved_box(from, to)` is the box the parts sweep; `fastest(from, to, seconds)` the fastest point's speed;
+  `textures(poses)` where the drawing reads each part's texture (below). At most `MOST_MOVERS` = 64.
+
+### On the card (`bpe-water drops/movers.rs`, `shaders/movers.wgsl`, `common.wgsl`, `deep.wgsl`)
+
+- The solid buffer has a third section: at each node, which moving part's face is nearest (`k + 1` as f32, 0 still).
+  The still field's distance and Wetting are kept in `still_buf` (binding 32); each part's own grid (in cells,
+  clamped to ±64) in `shapes_buf` (binding 33; 30 and 31 are 4.2's mixes and deep masses); the frame's numbers carry each part's pose at the frame's start and end, and the moved box.
+- Each step of a frame in which parts move runs **`cs_movers`** over the moved box at the step's end
+  (`st.t = (j + 1) / n`, `mover_pose(m, t)` returning the end pose exactly at `t >= 1`) and then
+  **`cs_deep_walls_moved`** over the box grown by 2 nodes, before Predict. A frame in which nothing moves composes
+  nothing.
+- `solid_speed(q)` gives the nearest moving face's point speed; **`keep_off`** keeps none of a drop's speed into a
+  face relative to the face's speed, and the drag acts on the speed along the face relative to the face's. With no
+  part moving the arithmetic is as before (the goldens of still courses don't move).
+- **The rock is never a way through.** The solid buffer's fourth section keeps the still field's distance
+  (`rock_at`, written by `cs_movers`). Where a moving part is nearer than the rock and its way out would put a drop
+  into the rock (a part's face pressed into the rock: its own nearest face is buried, and a drop caught in the part
+  behind that face was put out through the rock's far side), `out_way` keeps only the push's share along the rock's
+  face; after it, `keep_off` and `keep_place` keep the drop off the rock and take away its speed into it. Found by the
+  owner's card (`a_paddle_into_the_rock_lets_no_water_through` leaked one drop there, not on lavapipe);
+  `drops_caught_in_a_plate_pressed_into_the_rock_stay_on_the_waters_side` fails without it on any card.
+- The **joined passes are off** while parts move, and `steps_now` takes the fastest part point's speed with the
+  fastest water's, so no point of a part moves more than `most_move` spacings a step.
+- `Water::set_movers(movers, poses)` gives a body its parts (uploads the still field and the shapes, lays them over
+  the whole layout on the card, `lay_movers_everywhere`); `resume_movers(movers, state)` the same from a restart
+  point; `move_to(poses)` sets where they are at the next frame's end; `poses()`, `move_speeds()` (each part's speed
+  over the last frame played) and `movers()` read them back.
+
+### What a take and a restart point keep (`take/frame.rs`, `drops/state.rs`, `drops/capture.rs`)
+
+- Every kept moment stores each part's pose and speed (`FrameCodec` magic **BPF3**, after 4.2's `BPF2` with the
+  mixes: 32 bytes a part, before the planes; `TAKE_FORMAT` **4**). A moment inside a frame keeps the poses at its cut (`poses_at_share`, linear between the
+  frame's start and end, as the physics moved them). `TakeFrame::poses_at(ahead)` moves each on by its speed.
+- A restart point (`WaterState`, magic **BPESTAT3**, after part 4.1's drains and tank) keeps each part's pose and its speed over the last frame. A
+  moment captured on a body made from a restart point then matches one captured on a body that played through, so a
+  final remade from a key matches one made from the start byte for byte.
+
+### The kit (`bpe-kit things/water/draft/{movers,course}.rs`, `draft.rs`, `inputs.rs`, `make.rs`)
+
+- `WaterSetup.movers`: the course's Pieces and Walls that move (each Keyframed one with something to it, at most 64,
+  in order; part 5b adds the Driven ones, below). A moving part with **Cuts** on
+  doesn't cut and says `MOVING_CUTS`; the 65th says `TOO_MANY_MOVERS`; one too big for its grid stays where it is,
+  as rock, and says `TOO_BIG_TO_MOVE` (it is left out of `movers`, so the list and the card's parts stay in step).
+- **`TOO_FAST`** (`WaterSetup::fast_notes(length)`, at the end of `setup_of`): a moving part whose fastest point
+  (its place's speed, plus its turn's speed times its reach, plus its Scale's speed times its reach, read every
+  frame of the scene's Length, at most `MOST_SPEED_SAMPLES` = 3600 times) goes further in one of the water's steps
+  (a frame over `most_steps`) than half its thinnest wall as the water takes it at its smallest Scale says "This
+  part moves too fast for how thin it is: water may get through it. Make it thicker or slower." (A frame takes at
+  most 32 steps, so `steps_now` can't always keep up with a fast thin part; see Known.)
+- `SolidSetup::pose_at(time)`: its place plus Position, its turn plus Turn, and Scale, at water time.
+  `still_with(mask)`, `movers_on(still)`, `poses_at(time)`, `movers()`; `field()` is the still field with every part
+  at its start pose (fills, taps' room and spouts are judged on it).
+- **`set_inputs`** moves the parts to where they are at the frame's end (`poses_at((frames + 1) / 60)`) before the
+  other inputs; the draft, the final and a draft's export all play a frame through it. `start` and `resume` give a
+  body its parts.
+- The print hashes each Piece's and Wall's Moves kind, and for a moving one its `offset`, `turn` and `scale` and
+  their keys; `WaterInputs` has a part `mover:<k>` per moving part, so a moved key remakes the final only from the
+  key before it.
+
+### The drawing (`bpe-water draw/look/`, `shaders/look.wgsl`; `bpe-studio water_mode/{draft,picture,final_view}.rs`,
+`bpe-cli water.rs`)
+
+- **`LookDraw::set_movers(movers, poses)`** composes `field_at(poses)` on the processor and lays it (the light maps
+  are drawn every picture, so shadows follow); `set_posed(field, textures)` does the same from a field worked out
+  elsewhere (the Final view's worker). `set_field` and `renew` put every texture back on the world.
+- **A moving part's texture goes with it**: each material has a `texture` map (`a, b, c, d`: `p` to
+  `(a p.x - b p.y + c, b p.x + a p.y + d)`, the point the part had at its start), read by `material_albedo`. Still
+  parts and the rock keep `(1, 0, 0, 0)`. (Without it a moving rock-textured block slid under its own veins.)
+- The **stage** lays the body's parts where they are now (`StagePicture::set_poses`, when the poses changed and no
+  preview is shown); the preview of a carve stroke or a dragged piece shows the parts at their start (decision 18).
+- The **Final view**'s worker composes the field at the moment's poses (`frame.poses_at(ahead)`; a take of another
+  course: the setup's keys at that time) and sends it with the moment.
+- The **export** and Preview final frame draw a final's moment at its poses moved on by `ahead`, and a draft at the
+  body's poses moved on by its speeds.
+
+### The stage path (`bpe-studio water_mode/solid_edit.rs`)
+
+- A picked moving part (one of the draft setup's `movers`) shows its **path** (`path_of`: where it is every 1/30 s
+  over the scene's Length, more coarsely past `MOST_PATH_STEPS` = 1800 points) as a thin `MUTED` line over `OUTLINE`, a `TEXT_STRONG` dot at each Position key
+  (`SolidSetup::position_keys`), its outline at its place (where the handles are, dragging moves the whole path) in
+  `FAINT`, and its outline where it is at the playhead (`outline_at`) in `TEXT_STRONG`. (The plan named
+  `TEXT_SOFT` and `ACCENT`, which the design system doesn't have.)
+
+### Tests
+
+- `bpe-water`: `parts/` unit tests (pose maths, the shape, `field_at`, the moved box, the fastest point, a part's
+  texture going with it); `tests/movers.rs` (the field on the card matching the processor's at a pose and as a part
+  moves, a paddle pushing a pool, a lifted gate, a fast turning bar, a plate pushed into the rock, a lid on a full
+  cup, a moment inside a frame keeping the parts between, moving water repeating from the start and from a copy);
+  `tests/look.rs` `a_moving_parts_texture_goes_with_it` (fails without the texture map); `take/frame.rs`
+  `a_frame_keeps_its_parts_poses`; `parts/movers.rs` `a_part_made_small_is_grown_and_at_its_size_is_as_it_is`;
+  `parts/shape.rs` `a_shape_takes_thin_walls_as_least_thick` (and a huge one doesn't fit).
+- `bpe-kit`: the draft tests on which parts move and what the stage says
+  (`a_part_too_fast_for_how_thin_it_is_or_too_big_says_so`), the print and inputs reading the keys, a keyframed
+  piece moving in the draft; `tests/water_final.rs` `a_final_with_a_moving_paddle_remakes_from_the_key_before`.
+- `bpe-cli`: `a_final_frame_draws_a_moving_part_where_it_was`.
+- `bpe-studio`: `a_keyframed_piece_moves_as_the_draft_plays_and_goes_back`, `a_picked_keyframed_piece_shows_its_path`,
+  `a_piece_edit_restarts_the_draft_and_a_colour_edit_does_not` (a moving piece and each Position key restart it).
+
+### Known, left for later
+
+- **A fast thin part can let water through.** A frame takes at most 32 steps (more bend the skin and throw pours),
+  so a part whose point moves more than about half its wall a step leaks; the stage says `TOO_FAST` for it. A part
+  swept through the water at Final detail (finer cells, so thinner walls as the water takes them) needs to be
+  thicker than at Draft.
+- **Eased keys can dip below the smallest Scale key** (a custom curve can overshoot); `least_scale` reads the keys'
+  values, so `TOO_FAST` can miss the dip.
+- **The band round a part shrinks with its Scale**: far from a tiny part the field reads the still field's distance
+  (the water is never that near).
+- **A part keyed to a place that isn't a number** (`Pose::sane`) goes to the middle of the stage rather than staying
+  where it was.
+- **Wet marks stay where they were made** (6b's field is on the course's grid, kept in the take): a moving part shows
+  the marks of the places it passes through, and leaves its own behind as it goes.
+
+## Part 5b: Driven parts (as built)
+
+Plan: `docs/superpowers/plans/water-mode/part5-moving-parts.md` (decisions 19 to 28 and "As built 5b"). A Piece or
+Wall whose Moves card says **Driven** is moved by the water, gravity and its joint: a float floats, a heavy block
+sinks, a wheel turns in a stream, a gate or a flap is pushed open. It is one of the course's moving parts (5a), so
+the card, the take and every drawing take it as they take a Keyframed one; only where it is comes from the water.
+
+### The solver (`bpe-water parts/solver.rs`)
+
+- Each Driven part is a rigid body on the processor, stepped **240 times a second** (`SUBSTEPS` 4 a frame) before
+  the frame is sent: its pose at the frame's end goes to the card as a Keyframed part's does (`Water::drive`, between
+  `settle` and `steps_now` in `frame()`; `frame_keeping` the same). Its ways are its joint's own: **Free** (across,
+  down and round its centre of mass), **Pin** (round `Joint::Pin(at)`, a point of its own frame) and **Slide**
+  (along its own down as it was turned at the start). `DrivenSettings { joint, weight, drag, spring, stops,
+  motor_strength }`; `DrivenState { pose, speed, spin, lag }`.
+- **Its body** (`Body::of(&MoverShape)`): area, centre of mass and turning moments from the shape's nodes (each node's
+  share `clamp(0.5 - d / cell)`), and its outline at the shape's zero line, thinned to `MOST_POINTS` 192 (`thinned`:
+  one point of each way a face looks in each square of a few cells, so every side and both faces of a thin wall keep
+  their share). Mass is
+  Weight × area (water weighs 1 a square pixel); the water's push counts each drop at its liquid's own mass, so a
+  heavier liquid holds a part up more.
+- **Added mass** (what the water round it carries along): an ellipse with the body's second moments, the long way
+  and across, of the first liquid's mass (`Feel::mass`), times how wet it is (`wet`: the drops touching it over 3.5 × its perimeter in cells, at most 1). The
+  water's push arrives two frames late, so the added mass's share of the acceleration two frames back is put back
+  (`added × lag[1]`): without it a float rang.
+- **Forces** each substep: the water's push, the late added-mass term, gravity, the **Spring** (`-M ω² off`, `ω =
+  2π × 1.5 × Spring`, pulled back to its start), the **Motor** (Pin or Slide: `40/s × strength × (speed - now)`, at
+  most `2 × strength × |g|` over its turning reach, so at strength 1 a motor lifts about twice its own weight). Then
+  the meetings, **Drag** (`exp(-5 × Drag × h)`), the move, and the **Stops** (a Pin's turn, a Slide's travel, from its
+  start; no speed kept past one).
+- **Meetings**: each driven part's outline points against the still field (and the course's shut edges), every
+  Keyframed part (kinematic, at its pose then) and every other driven part (`face_at`: the nearest face and its slope
+  at half a cell). A projected Gauss–Seidel solve with accumulated impulses (`ITERATIONS` 12, alternating order),
+  restitution 0.2 above 40 px/s, friction 0.5, and a separate put-out pass (half the depth past `SLOP` 0.25 px) that
+  moves without adding speed. Two crates stack and lie flat; a crate dropped turned lands and settles.
+
+### The water's push (`shaders/movers.wgsl`, `sort.wgsl`, `sweep.wgsl`, `deep.wgsl`, `finish.wgsl`, `report.wgsl`)
+
+- Binding **34** `push`: 32 lanes (by drop number) × 64 parts × `PUSH_WORDS` 16 words, cleared each frame a part is
+  driven. Each sum is a 64-bit whole number in two words (`push_add`, a carry pair), so the total is the same in any
+  order: x and y × 1024, the turn about the part's centre of mass × 64 (words 0, 2, 4), and the drops touching it at
+  the frame's last step (word 6). Words 8 to 15 are free (5c's cup).
+- A drop adds the opposite of the speed change a driven part's face gave it, times its mass: `fall()`'s sub-moves
+  (`Kept.px`, `pv`, `who`), the sweeps' solids share and `keep_place_by`, the deep push, and `finish_at`'s Wetting
+  pull, grip and drag along the face. `driven_at(q)` names the part whose face is nearest (the field's third
+  section) when that part is driven. **`cs_push_faces`** adds the deep water's pressure on each closed face next to a
+  driven part: `(p_neighbour - p_here) × closed share × 4`, `p = cellp.x × dfa × the liquid's weight`.
+- `cs_report` adds the lanes into `Report.movers` (1024 words); the clock reads it back two frames late (as the steps
+  do) and `Pushes::push(k, cell)` turns it into a `Push { force, turn, touches }` (a drop weighs `cell² / 4`).
+- The **joined passes are off** while a part is driven. `Mover.c` carries each part's centre of mass and whether it
+  is driven; `Fr.dbox` the box the driven parts reach; `Fr.mv.z` how many are driven.
+- Measured: a held block under water reads its buoyancy within 2 %; a float rides about half a cell high (it feels
+  the depth under the top drops plus about 4.6 px, as the top drops' centres sit under the water's open face).
+
+### State and the take (`drops/state.rs`, `take/mod.rs`)
+
+- A restart point (`WaterState.driven`, magic **BPESTAT4**) keeps each driven part's pose, speed, spin and its last
+  two frames' accelerations; the clock's pushes in flight ride in its state as before. `resume_movers` keeps them for
+  `set_driven`, which gives them back. `TAKE_FORMAT` **5**. A take's moments keep driven parts' poses as they keep a
+  Keyframed one's (5a), so the Final view, the export and Preview final frame draw them where the water had them.
+
+### The kit (`bpe-kit modules/water/solids.rs`, `things/water/draft/{movers,course}.rs`, `draft.rs`, `inputs.rs`)
+
+- The Moves card's Driven settings: **Joint** (Free, Pin, Slide), **Weight**, **Drag**, **Spring**, **Pin at** (Pin:
+  px from its place, its own way up), **Stops** with **Stop from / to** (Pin, degrees from its start turn) or
+  **Travel from / to** (Slide, px along its own down from its start), **Motor** (Pin, turns a second, keyed) or
+  **Motor speed** (Slide, px a second, keyed), **Motor strength** (0 to 1, default 0.5).
+- `moving()` takes Driven parts as it takes Keyframed ones (`DRIVEN_LATER` is gone): too big, the 65th and Cuts say
+  so. `SolidSetup::pose_at` is its place for a Driven part (its Position, Turn and Scale aren't read), `least_scale`
+  1, and `fast_notes` leaves it out (its path is the water's).
+- `SolidSetup::driven()` (Weight kept to 0.01..1000, Drag to 20, Spring to 10, a Pin's stops in radians, either way
+  round), `motor_at(time)` (turns a second × 2π, or px a second), `WaterSetup::driven()` and `motors_at(time)`;
+  `give_movers` and `give_movers_from` call `Water::set_driven`, and `set_inputs` sets the Motors at the frame's
+  start (`Water::set_motors`).
+- The print hashes a Driven part's 13 Driven settings (`DRIVEN_KEYS`) instead of `MOVES_KEYS`; `WaterInputs`'
+  `mover:<k>` part describes them, so a moved Motor key remakes the final from the key before it and any other Driven
+  change from the start.
+
+### The editor (`bpe-studio water_mode/solid_edit.rs`)
+
+- A picked Driven part shows its **pin** (a ring with a dot, `PIN_DOT`) or its **slide's line** (with a tick at each
+  end of its Travel when Stops are on, else running off the course), from `SolidSetup::joint_guide()` (`joint_of`).
+  The stage picture draws it where the draft has it (the body's poses, as a Keyframed part's).
+
+### Tests
+
+- `bpe-water`: the solver's unit tests (a body's area, centre and moment; a part in air falls at g; a pinned bar
+  swings and settles; Stops hold; a Spring brings it back; a Motor reaches its speed; a Slide keeps to its line and
+  stops; a crate rests on a floor; two crates stack; a crate dropped turned lands flat; a Keyframed part pushes a
+  driven one); `tests/driven.rs` (a held block's buoyancy, a float floats, a heavy block sinks, a wheel turns in a
+  stream, a gate on a slide and a pinned flap are pushed open, driven parts repeat twice, from a copy and from a
+  restart point, and a state's bytes round-trip).
+- `bpe-kit`: `a_driven_part_is_given_to_the_water_as_its_card_says`, `the_driven_settings_restart_the_draft`,
+  `a_moved_motor_key_changes_the_water_from_the_key_before`; `tests/water_final.rs`
+  `a_final_with_driven_parts_remakes_from_the_motor_key_before`; the look check `water-driven`.
+- `bpe-studio`: `a_picked_driven_piece_shows_its_pin_or_its_slide`; the piece restart test covers Driven.
+
+### Known, left for later
+
+- **A float rides about half a cell high** (above): finer detail floats it truer.
+- **A float dropped in plunges deep**: the look check's (Weight 0.5, 80 px tall, dropped about 200 px) goes some four
+  of its heights under before it bobs up, as the water's push comes two frames late; a part dropped from less
+  plunges less.
+- **The added mass weighs the first liquid's mass** (two liquids of different weights: the first's; the push itself
+  counts each drop's own).
+- **A driven part never cuts** and is never under a still part, as a Keyframed one.
+
+
+## Part 5c: buckets that catch liquid and tip (as built)
+
+Plan: `docs/superpowers/plans/water-mode/part5-moving-parts.md` (decisions 29 to 31, "As built" 5c). A Driven Bucket
+or Basin with **Catches liquid** on holds the liquid in it as its own weight; on a Pin it **tips** once it is Tips
+when full, pours, and rights itself by its own weight.
+
+### The cup (`bpe-water parts/cup.rs`)
+
+- `Cup { corners }`: the room a part holds liquid in, a convex four-sided shape in its own frame (pixels, Scale 1),
+  from `PieceShape::room()` (a Bucket's or Basin's `cut()`, Flip applied). `area`, `contains`, `holds(lean)` (its room
+  up to the lower end of its rim, the edge between its two highest corners, turned `lean`: where liquid spills) and
+  the level-topped fill of a share (`filled`, by halving the level 24 times).
+- `tipping_pin(body, weight, cup, share, liquid, lean)`: on the cup's middle line, at the height where the part and
+  `share × holds(lean)` of liquid of weight `liquid` (its top level, run to the low side) weigh straight over the pin
+  as it rests turned `lean`. Less liquid weighs to the high side and holds it on its rest stop; more tips it. Worked
+  out at the rest itself, no metacentre sum is needed.
+
+### Counting it on the card (`shaders/movers.wgsl`, `finish.wgsl`, `common.wgsl`, `drops/clock.rs`)
+
+- `Mover.u`, `Mover.v` carry the cup's corners in own-frame cells; `Mover.c.w` is 1 for a part with a cup.
+  `in_cup(who, q)` / `in_cup_by(who, q, margin)` test a grid point in its own frame (convex, either way round).
+- At a frame's last step, `cs_finish` adds each live liquid drop **held** in a cup (`cup_holding`: the driven part
+  nearest it if its cup holds it, else the first cup that does, so water nearer a ledge, a spout or another part than
+  the cup's walls still counts) to
+  push words 8, 10, 12 and 14: its mass × 64, mass × place × 64 and mass × distance² × 64 (`push_caught`).
+  `Pushes::push` turns them into `Push.caught: Caught { mass, at, spread }` (water weighing 1 a square pixel,
+  own-frame pixels). Held is in the cup and slower than `CAUGHT_SPEED` (600 px/s) against the part there
+  (`held_in_cup`, `part_speed`).
+- A drop in a cup pushes only a hard hit (a speed change of `CAUGHT_HIT`, 600 px/s, or more: a stream landing on its
+  floor), and isn't a touch; the deep faces' pass leaves out every face within `CUP_FACES` (1.5 cells) of the cup:
+  at the draft's 8 px cells a 12 px wall is cut cells either side, and their pressure pushed the walls from inside
+  on top of the counted weight (a bucket tipped at 0.6 full for 0.8 asked, with the water's weight clearly over its
+  high side).
+- **Why only held water**: the full-size look (a tap 450 px over the bucket) first counted every drop in the cup,
+  and the splash of the stream running up its far wall weighed there as if it rested: the bucket tipped nearly
+  empty. A falling or splashing drop weighs nothing on a bucket until it hits it; resting water's hits are its
+  weight, counted as such.
+
+### The solver (`parts/solver.rs`)
+
+- `DrivenSettings.cup` and `.tip: Option<Tip { when, lean, liquid }>`. `Solver::new` puts a tipping Pin part's pin
+  at `tipping_pin` for its own body (`DrivenSettings::tipped`), so the draft's and the final's parts tip by their
+  own bodies.
+- Each frame `p.caught` is the frame's count; the caught mass (the drops' own) is added to the part's mass, its
+  moment about the pin (or the centre for Free; own-frame at Scale 1, so times Scale²) to the turn's, and its weight
+  pulls at `pose.to_world(caught.at)`. On a Free part the liquid's place ties moving and turning (the 3 × 3 mass's
+  `held × perp(r)` terms), so a part and its liquid fall together without turning.
+- A stream falling into a cup isn't counted while it falls; where it lands on the floor its hits push, where it
+  lands in the water it has caught its push goes into that water (not counted: a little early on the side it lands).
+
+### The kit (`modules/water/{solids,pieces}.rs`, `things/water/draft/{course,movers}.rs`, `draft.rs`)
+
+- Moves card: **Catches liquid** (any Driven joint), **Tips when** (0 to 1, of all it holds as it rests; Pin with
+  Catches) and **Tips to** (degrees from upright, 20 to 180, default 120). A catching Pin part hides Pin at, Stops and
+  Stop from / to: it rests leaning `TIP_LEAN` (10°) toward the side it tips to (the left when its Shape is Flipped),
+  starts there (`pose_at` adds the lean, `outline_at` draws it so), stops there and at Tips to, and tips with the
+  first liquid's Weight (`WaterSetup::tip_liquid`).
+- `SolidSetup::cup()` (a Driven Bucket or Basin with Catches on), `tip_pin(cell, liquid)` (the pin for the stage, on
+  4 px cells, `joint_guide(liquid)`), `driven(liquid)`. Catches liquid on a piece with no room says
+  `CATCHES_ONLY_BOWLS` on the stage. `DRIVEN_KEYS` add catches, tips_when and tips_to.
+- **Ready settings**: a Water Piece made Driven in the inspector takes its kind's (`pieces::driven_defaults`, applied
+  in `inspector/edits.rs::made_driven` in the same step, only when it wasn't Driven already, each only where the
+  card holds nothing of its own): a
+  Bucket Pin and Catches liquid, a Float Free at Weight 0.5, a Wheel Pin, a Gate a Slide with Stops, Travel -200 to 0.
+
+### Tests
+
+- `bpe-water`: `cup.rs` (what a cup holds and holds as it leans, its share filled, the pin it and its liquid tip
+  over), the solver's `the_liquid_in_a_cup_weighs_on_its_part`; `tests/driven.rs` `a_cup_counts_its_liquid_as_its_own`
+  and `a_bucket_tips_when_full` (under a tap: it stands while it fills, starts to tip between 0.7 and 0.9 full at Tips
+  when 0.8, pours over a third, rights itself, tips again, its pin stays; it starts to tip at 0.82 and 0.83 held,
+  pours 0.57).
+- `bpe-kit`: `a_bucket_that_catches_on_a_pin_tips`, the restart test covers catches, tips_when and tips_to.
+- `bpe-studio`: `a_piece_made_driven_takes_its_kinds_ready_settings` (and a piece already Driven, made Driven again
+  with another, keeps its own).
+- From the review: the solver's `a_long_outline_keeps_every_side` and
+  `a_free_part_with_liquid_to_one_side_falls_without_turning`, `tests/driven.rs`
+  `a_cup_counts_its_liquid_round_a_stake_in_it`, `tests/thick.rs` `a_thick_liquid_goes_with_a_moving_wall`.
+- Look check `water-buckets` (`full_size_look.rs`, Coarse final, 4.5 s): a Bucket made Driven with its ready settings
+  under a 50 px tap falling about 450 px; pictures as it goes over full, at its furthest tip and at the end (righted
+  and filling again). At 3 px it rocks to about 30° within the first second (below), tips fully (61°) at 2.8 s, pours
+  and is upright again by 4.1 s; no leaks through its walls.
+
+### Known, left for later
+
+- **A tipping bucket turns slowly at first**: at Tips when its weight is just over the pin, so it leaves its rest
+  over a few tenths of a second while it fills on (under a fast tap it is a little fuller than asked as it goes).
+- **It pours about two thirds and rights itself** while some is left (its own weight brings it back as the liquid
+  leaves); less Drag swings it further.
+- **A cup under the water's surface**: the water over its rim isn't counted, so a sunk catching basin is held up by
+  that much too much.
+- **A wall a cell and a half thin** (the least) feels no deep push on its outside either, only its drops'.
+- **The stage's pin** is worked out on 4 px cells, the water's on its own: they differ by under a pixel or so.
+- **A fast stream pushes the bucket**: liquid landing on its floor pushes it as real water does, and what holds it at
+  rest empty is only the weight it tips at, so a tap high above it (the look check's, falling 450 px) rocks a nearly
+  empty bucket partway over before it settles and fills. A tap nearer the rim, or a slower one, lands softer; the
+  push is a larger share the faster it lands and the slower it fills.
+- **Ready settings come back for a setting at its default**: a setting set to its default is stored as not set, so a
+  Bucket set to Free and made Keyframed, then Driven again, is a Pin again.
+- **Thick liquid at a moving face** is held to the face's own speed (`cs_thick_stage` adds the share at
+  `solid_speed`), but the thick stages' hold isn't passed to a Driven part (its drops' own pushes are), so honey
+  drags a wheel's paddles a little less than it should.

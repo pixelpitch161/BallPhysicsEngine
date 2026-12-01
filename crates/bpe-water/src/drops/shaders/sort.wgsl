@@ -23,8 +23,21 @@ fn cs_predict(@builtin(global_invocation_id) gid: vec3<u32>) {
         born_at(i);
         return;
     }
-    fall(i, xv[i], id_cur[i].x);
+    let kind = id_cur[i].x;
+    let fell = fall(i, xv[i], kind);
+    // (A driven part takes the opposite of the move its faces gave the drop, part 5b.)
+    if fell.who != 0u {
+        push_drop(i, fell.who, xp[i].xy, fell.by / fr.time.x, kind);
+    }
 }
+
+// What a driven part's faces did to a falling drop: how much further it put it (cells; the place
+// put out, and its speed's change carried on to the step's end), and which part (its number plus 1;
+// 0 for none).
+struct Fell {
+    by: vec2<f32>,
+    who: u32,
+};
 
 // The step's births alone (after `cs_finish_predict`).
 @compute @workgroup_size(256)
@@ -37,11 +50,11 @@ fn cs_born(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // Drop `i` at `p` (place and speed), of `kind`, falls and is moved to where it would be.
-fn fall(i: u32, p: vec4<f32>, kind: u32) {
+fn fall(i: u32, p: vec4<f32>, kind: u32) -> Fell {
     if !alive(p.xy) {
         xp[i] = vec4<f32>(p.xy, p.xy);
         atomicAdd(&counts[fr.cells.z], 1u);
-        return;
+        return Fell(vec2<f32>(0.0), 0u);
     }
     let feel = fr.feels[kind & 15u];
     let dt = fr.time.x;
@@ -64,13 +77,20 @@ fn fall(i: u32, p: vec4<f32>, kind: u32) {
     let moves = clamp(u32(ceil(length(v) * dt / max(fr.w.z, 0.05))), 1u, 24u);
     let h = dt / f32(moves);
     var x = p.xy;
+    var by = vec2<f32>(0.0);
+    var who = 0u;
     for (var m = 0u; m < moves; m = m + 1u) {
         let kept = keep_off(x + v * h, v, stops);
         x = kept.x;
         v = kept.v;
+        if kept.who != 0u {
+            who = kept.who;
+            by = by + kept.px + kept.pv * (dt - f32(m + 1u) * h);
+        }
     }
     xp[i] = vec4<f32>(x, p.xy);
     atomicAdd(&counts[bin_of(x)], 1u);
+    return Fell(by, who);
 }
 
 var<workgroup> part: array<u32, 256>;

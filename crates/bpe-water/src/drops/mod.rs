@@ -19,12 +19,14 @@ mod clock;
 pub mod deep;
 pub mod drains;
 pub mod forces;
+mod movers;
 pub mod numbers;
 mod passes;
 pub mod state;
 
 use crate::drop::{AIR, Drop, Pour, Poured};
 use crate::lumps::Timed;
+use crate::parts::MOST_MOVERS;
 use crate::solid::{Layout, SolidField};
 use air::Air;
 pub use buffers::DropBuffers;
@@ -35,6 +37,7 @@ use deep::{Deep, MOST_LEVELS, TICKS};
 pub use drains::{Drain, MOST_DRAINS};
 use forces::ForceGpu;
 pub use forces::{Force, MOST_FORCES, Push};
+use movers::{MoverGpu, Moving};
 use numbers::{FRAME, Feel, FeelGpu, HEAVIEST, HIT, MOST_LIQUIDS, Numbers, STIR, mix_root};
 use passes::{ENTRIES, P, Pipelines, STEP_ROOM};
 pub use state::WaterState;
@@ -94,6 +97,10 @@ struct FrameGpu {
     dmeta: [u32; 4],
     mixf: [u32; 4],
     mixs: [f32; 4],
+    mv: [u32; 4],
+    mbox: [u32; 4],
+    dbox: [u32; 4],
+    movers: [MoverGpu; MOST_MOVERS],
     forces_n: [u32; 4],
     forces: [ForceGpu; MOST_FORCES],
 }
@@ -205,6 +212,14 @@ pub struct Water {
     prime_next: bool,
     deep_hold: u32,
     deep_frames: u32,
+    /// The still field and the moving parts' grids for `movers.wgsl` (placeholders when the course
+    /// has no moving parts), and the parts with where they are ([`Water::set_movers`]).
+    still_buf: wgpu::Buffer,
+    shapes_buf: wgpu::Buffer,
+    moving: Option<Moving>,
+    /// The water's push on the driven parts over a frame, in its lanes (movers.wgsl; a placeholder
+    /// until the water drives a part).
+    push_buf: wgpu::Buffer,
 }
 
 impl std::fmt::Debug for Water {
@@ -238,9 +253,15 @@ impl Water {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // (The distances, the Wettings, a third section for each node's moving part, none, and a
+        // fourth for the still field's distances, laid by the moving parts when there are any.)
+        let mut card = field.for_card();
+        let distances = card[..layout.nodes()].to_vec();
+        card.resize(3 * layout.nodes(), 0.0);
+        card.extend(distances);
         let solid = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("water solid field"),
-            contents: bytemuck::cast_slice(&field.for_card()),
+            contents: bytemuck::cast_slice(&card),
             usage: buffers::STORE,
         });
         let room = room_for(0);
@@ -286,6 +307,10 @@ impl Water {
             prime_next: false,
             deep_hold: 0,
             deep_frames: 0,
+            still_buf: movers::empty(device, "water still field"),
+            shapes_buf: movers::empty(device, "water moving parts"),
+            moving: None,
+            push_buf: movers::empty(device, "water pushes"),
             gpu,
         };
         water.set_feels(feels);
@@ -355,6 +380,7 @@ impl Water {
                             15 => self.solid.as_entire_binding(),
                             25 => self.deep.count.as_entire_binding(),
                             28 => self.air.blocks.as_entire_binding(),
+                            34 => self.push_buf.as_entire_binding(),
                             _ => clock.on_card(slot).as_entire_binding(),
                         };
                         wgpu::BindGroupEntry { binding: b, resource }
@@ -396,7 +422,7 @@ impl Water {
         wgpu::BindingResource::Buffer(wgpu::BufferBinding {
             buffer: &self.step_uniform,
             offset: 0,
-            size: wgpu::BufferSize::new(16),
+            size: wgpu::BufferSize::new(passes::STEP_BYTES),
         })
     }
 
@@ -434,6 +460,9 @@ impl Water {
                     28 => self.air.blocks.as_entire_binding(),
                     30 => self.by.mixb.as_entire_binding(),
                     31 => self.deep.mass.as_entire_binding(),
+                    32 => self.still_buf.as_entire_binding(),
+                    33 => self.shapes_buf.as_entire_binding(),
+                    34 => self.push_buf.as_entire_binding(),
                     _ => self.deep.count.as_entire_binding(),
                 };
                 wgpu::BindGroupEntry { binding: b, resource }
@@ -665,6 +694,8 @@ impl Water {
         }
         let (deep_d, deep_b, reach) = n.deep_window(cell);
         let (drains, dedges, dmeta) = drains::on_card(&self.drains, &self.layout, dt, self.frames);
+        let movers::Numbered { mv, mbox, dbox, movers } =
+            self.moving.as_ref().map_or_else(movers::Numbered::default, |m| m.numbers(&self.layout));
         let mut forces = [ForceGpu::default(); MOST_FORCES];
         for (k, f) in self.forces.iter().take(MOST_FORCES).enumerate() {
             forces[k] = f.gpu(&self.layout);
@@ -705,6 +736,10 @@ impl Water {
             dmeta,
             mixf: [u32::from(self.weights_differ()) | (u32::from(mixing) << 1), passes, thick, 0],
             mixs: [STIR / cell, HIT / cell, self.air_mass(), 1.0 / self.air_mass()],
+            mv,
+            mbox,
+            dbox,
+            movers,
             forces_n: [self.forces.len().min(MOST_FORCES) as u32, 0, 0, 0],
             forces,
         }
@@ -761,6 +796,8 @@ impl Water {
         // (And the forces' pushes, as for gravity.)
         let pushed: f32 = self.forces.iter().map(Force::headroom).sum();
         let fastest = fastest + (self.gravity.length() * pull + pushed) * 2.0 * FRAME;
+        // (No point of a moving part goes further in a step than the water's fastest drop may.)
+        let fastest = fastest.max(self.moving.as_ref().map_or(0.0, Moving::fastest));
         self.numbers.steps_for(fastest, &self.feels, self.layout.cell).min(MOST_STEPS)
     }
 
@@ -768,6 +805,7 @@ impl Water {
     /// submission. It never waits for the card but for the report of two frames before.
     pub fn frame(&mut self) {
         self.settle();
+        self.drive();
         let n = self.steps_now();
         self.play_frame(n, None);
     }
@@ -954,14 +992,30 @@ impl Water {
             for (j, r) in records.iter().enumerate() {
                 let at = j * STEP_ROOM as usize;
                 steps[at..at + 16].copy_from_slice(bytemuck::cast_slice(r));
+                // (Where the moving parts are at the step's end, as a share of the frame.)
+                let t = (j + 1) as f32 / n as f32;
+                steps[at + 16..at + 20].copy_from_slice(&t.to_le_bytes());
             }
             queue.write_buffer(&self.step_uniform, 0, &steps);
             let by_bin = self.bins().div_ceil(WORKGROUP);
             let by_block = self.bins().div_ceil(BLOCK);
             let by_cell = (self.layout.nodes() as u32).div_ceil(WORKGROUP);
             let iters = self.numbers.iters.clamp(1, 16) as usize;
+            // (While parts move, each step lays them over the still field before its drops fall, so
+            // a step's fall is never joined with the last one's end.)
+            let moved = self.moving.as_ref().and_then(Moving::moved_box);
+            // (While the water drives a part, each step's end and fall add their push: never joined.)
+            let pushing = frame.mv[2] > 0;
+            let joined = self.numbers.join != 0 && moved.is_none() && !pushing;
+            let by_dbox = {
+                let [x0, y0, x1, y1] = frame.dbox;
+                ((x1 - x0 + 1).div_ceil(16), (y1 - y0 + 1).div_ceil(16))
+            };
+            let (by_moved, by_walls_moved) = moved.map_or(((0, 0), (0, 0)), |(lo, hi)| {
+                let (w, h) = (hi.x - lo.x + 1, hi.y - lo.y + 1);
+                ((w.div_ceil(16), h.div_ceil(16)), ((w + 4).div_ceil(16), (h + 4).div_ceil(16)))
+            });
             let thick = frame.mixf[2];
-            let joined = self.numbers.join != 0;
             let top = self.deep.levels.len() - 1;
             let tiles: Vec<(u32, u32)> = (0..=top).map(|l| self.deep.tiles(l)).collect();
             let (pre, post, coarse) = (self.numbers.pre, self.numbers.post, self.numbers.coarse);
@@ -976,6 +1030,9 @@ impl Water {
             // not look for trapped air reports none.)
             encoder.clear_buffer(&self.deep.count, 0, None);
             encoder.clear_buffer(&self.air.blocks, 0, None);
+            if pushing {
+                encoder.clear_buffer(&self.push_buf, 0, None);
+            }
             let by_air_block = (self.layout.nodes() as u32).div_ceil(BLOCK);
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1014,6 +1071,10 @@ impl Water {
                     let now = self.now ^ (j as usize & 1);
                     let [count, before, _, _] = records[j as usize];
                     let by_drop = count.div_ceil(WORKGROUP);
+                    if moved.is_some() {
+                        go2(P::Movers, now, 0, j, by_moved);
+                        go2(P::DeepWallsMoved, now, 0, j, by_walls_moved);
+                    }
                     // (The first step falls from the kept places; the others' fall was joined with
                     // the last step's end, and only their births come in here.)
                     if j == 0 || !joined || cut_after(j - 1) {
@@ -1061,6 +1122,9 @@ impl Water {
                             sweep!(now, y, 0usize, coarse * cycles.max(1));
                         }
                         go!(P::DeepPush, now, y, j, by_drop);
+                        if pushing {
+                            go2(P::PushFaces, now, y, j, by_dbox);
+                        }
                     }
                     for k in 0..iters {
                         go!(if k == 0 { P::LambdaFirst } else { P::Lambda }, now, k % 2, j, by_drop);
@@ -1112,17 +1176,20 @@ impl Water {
                 // (The kinds the last step sorted into, as its passes' binding 5.)
                 let kinds = 1 - (self.now ^ ((n - 1) as usize & 1));
                 pass.set_bind_group(0, &self.report_groups[slot * 2 + kinds], &[(n - 1) * STEP_ROOM as u32]);
-                pass.dispatch_workgroups(end.div_ceil(WORKGROUP).max(1), 1, 1);
+                // (The driven parts' pushes take 512 threads, `cs_report`.)
+                let least = if pushing { 2 } else { 1 };
+                pass.dispatch_workgroups(end.div_ceil(WORKGROUP).max(least), 1, 1);
             }
             clock.copy_back(&mut encoder, k);
-            let moments: Vec<(capture::Moment, u32)> = packing
+            let moments: Vec<capture::Kept> = packing
                 .as_ref()
                 .map(|p| {
-                    let inside =
-                        p.cuts.iter().map(|&j| (capture::Moment { frame: k, steps: j + 1, of: n }, counts[j as usize]));
-                    inside
-                        .chain(std::iter::once((capture::Moment { frame: k + 1, steps: 0, of: 1 }, end + slots)))
-                        .collect()
+                    let inside = p.cuts.iter().map(|&j| {
+                        let moment = capture::Moment { frame: k, steps: j + 1, of: n };
+                        (moment, counts[j as usize], self.poses_at_share((j + 1) as f32 / n as f32))
+                    });
+                    let end_moment = capture::Moment { frame: k + 1, steps: 0, of: 1 };
+                    inside.chain(std::iter::once((end_moment, end + slots, self.poses_at_share(1.0)))).collect()
                 })
                 .unwrap_or_default();
             if let (Some(p), Some((c, _))) = (&packing, keep.as_ref()) {
@@ -1141,18 +1208,29 @@ impl Water {
         if done.is_none()
             && let Some((c, f)) = keep.as_mut()
         {
-            let inside = capture::cuts(n, *f).into_iter().map(|j| capture::Moment { frame: k, steps: j + 1, of: n });
-            let all: Vec<capture::Moment> =
-                inside.chain(std::iter::once(capture::Moment { frame: k + 1, steps: 0, of: 1 })).collect();
-            c.none(&all);
+            let inside = capture::cuts(n, *f).into_iter().map(|j| {
+                (capture::Moment { frame: k, steps: j + 1, of: n }, self.poses_at_share((j + 1) as f32 / n as f32))
+            });
+            let end_moment = (capture::Moment { frame: k + 1, steps: 0, of: 1 }, self.poses_at_share(1.0));
+            c.none(inside.chain(std::iter::once(end_moment)).collect());
         }
         let end = if done.is_some() { end + slots } else { end };
         if done.is_some() {
             self.serial = self.serial.wrapping_add(slots);
         }
         self.count = end;
+        let ran = done.is_some();
         let feeds = self.drains.iter().enumerate().filter(|(_, d)| d.feeds).fold(0u32, |m, (i, _)| m | (1 << i));
         self.clock.get_mut().expect("the clock").sent(k, end, self.poured, feeds, done, n);
+        // (The parts are at the frame's end; with no drops, nothing laid them there on the card.)
+        if let Some(m) = &mut self.moving {
+            let moved = m.moved_box().is_some();
+            m.speeds = m.poses.iter().zip(&m.ends).map(|(a, b)| a.speed_to(*b, FRAME)).collect();
+            m.poses.clone_from(&m.ends);
+            if moved && !ran {
+                self.lay_movers_everywhere();
+            }
+        }
         self.steps += u64::from(n);
         self.frames += 1;
         self.deep_last = deep_frame;
@@ -1188,6 +1266,13 @@ impl Water {
             new.room = self.room;
         }
         new.now = self.now;
+        new.still_buf = self.still_buf.clone();
+        new.shapes_buf = self.shapes_buf.clone();
+        new.moving = self.moving.clone();
+        // (Its own sums of the water's push: emptied at each frame's start, so nothing to copy.)
+        if self.push_buf.size() > new.push_buf.size() {
+            new.push_buf = storage(device, "water pushes", self.push_buf.size());
+        }
         self.clock.lock().expect("the clock").copy_into(device, new.clock.get_mut().expect("the clock"));
         new.bind();
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("water copy") });

@@ -2,17 +2,21 @@
 //! (255 then four more bytes for 255 or more), then for each drop in cell order its place in its cell
 //! (x and y, 1/256 of a cell), its speed (x and y, a signed byte each on a log scale), its kind's low
 //! byte, and its colour mix (the share of another liquid it carries, of 255, and that liquid), each
-//! as its own plane, the whole compressed with lz4.
+//! as its own plane, the whole compressed with lz4. Before the planes, where each moving part is at
+//! the moment and how fast it moves (Water mode part 5), each number whole.
 
 use anyhow::{Context, bail, ensure};
 use bpe_core::maths::Maths;
 
 use crate::drop::STOPS;
+use crate::parts::{MOST_MOVERS, Pose};
 use crate::solid::Layout;
 
-const MAGIC: &[u8; 4] = b"BPF2";
+const MAGIC: &[u8; 4] = b"BPF3";
 /// The planes a drop has.
 const PLANES: usize = 7;
+/// A moving part's bytes in a moment: its pose and its speed, four numbers each.
+const POSE_BYTES: usize = 32;
 
 /// A speed (pixels a second) as the pack pass stores it: `round(15 ln(1 + |v| / 4))`, at most 127,
 /// its sign kept, as a two's-complement byte.
@@ -32,15 +36,23 @@ pub fn byte_speed(b: u8) -> f32 {
 }
 
 /// A moment's drops unpacked: place and speed (grid units, a second), kind, and colour mix (as
-/// [`crate::Drop::mix`], its share kept to 1/255).
+/// [`crate::Drop::mix`], its share kept to 1/255); and each moving part's pose then and its speed
+/// (place, turn and scale a second: [`Pose::speed_to`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TakeFrame {
     pub xv: Vec<[f32; 4]>,
     pub kinds: Vec<u32>,
     pub mixes: Vec<u32>,
+    pub poses: Vec<(Pose, Pose)>,
 }
 
 impl TakeFrame {
+    /// Each moving part's pose `ahead` seconds past the moment, moved on at its speed (as the drops
+    /// are drawn moved on at theirs).
+    pub fn poses_at(&self, ahead: f64) -> Vec<Pose> {
+        self.poses.iter().map(|(p, v)| p.moved_on(*v, ahead as f32)).collect()
+    }
+
     pub fn len(&self) -> usize {
         self.xv.len()
     }
@@ -64,8 +76,9 @@ impl FrameCodec {
     }
 
     /// A moment's bytes from the drops the card packed (`[cell | kind << 24, place and speed, mix]`,
-    /// all ones for one not in the course) on a layout of `cells` cells.
-    pub fn encode(&mut self, packed: &[[u32; 3]], cells: u32) -> Vec<u8> {
+    /// all ones for one not in the course) on a layout of `cells` cells, with the moving parts' poses
+    /// and speeds then (at most [`MOST_MOVERS`]).
+    pub fn encode(&mut self, packed: &[[u32; 3]], cells: u32, poses: &[(Pose, Pose)]) -> Vec<u8> {
         let cells = cells as usize;
         self.counts.clear();
         self.counts.resize(cells + 1, 0);
@@ -115,31 +128,50 @@ impl FrameCodec {
             self.planes[at + 5 * n + k] = share as u8;
             self.planes[at + 6 * n + k] = if share == 0 { 0 } else { (mix & 15) as u8 };
         }
-        let mut out = Vec::with_capacity(12 + self.planes.len() / 2);
+        let poses = &poses[..poses.len().min(MOST_MOVERS)];
+        let mut out = Vec::with_capacity(16 + POSE_BYTES * poses.len() + self.planes.len() / 2);
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&live.to_le_bytes());
         out.extend_from_slice(&(cells as u32).to_le_bytes());
+        out.extend_from_slice(&(poses.len() as u32).to_le_bytes());
+        for (p, v) in poses {
+            for f in [p.at.x, p.at.y, p.turn, p.scale, v.at.x, v.at.y, v.turn, v.scale] {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+        }
         out.extend_from_slice(&lz4_flex::compress_prepend_size(&self.planes));
         out
     }
 
     /// The moment `bytes` holds, on `layout` (the take's). A broken moment is an error.
     pub fn decode(&mut self, bytes: &[u8], layout: &Layout) -> anyhow::Result<TakeFrame> {
-        ensure!(bytes.len() >= 12 && &bytes[..4] == MAGIC, "this isn't a moment of a take");
-        let live = u32::from_le_bytes(bytes[4..8].try_into()?) as usize;
-        let cells = u32::from_le_bytes(bytes[8..12].try_into()?) as usize;
-        ensure!(live <= super::MOST_DROPS, "the moment is broken");
+        ensure!(bytes.len() >= 16 && &bytes[..4] == MAGIC, "this isn't a moment of a take");
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
+        let live = word(4) as usize;
+        let cells = word(8) as usize;
+        let parts = word(12) as usize;
+        ensure!(live <= super::MOST_DROPS && parts <= MOST_MOVERS, "the moment is broken");
+        let packed = 16 + POSE_BYTES * parts;
+        ensure!(bytes.len() >= packed, "the moment is cut short");
+        let poses = (0..parts)
+            .map(|k| {
+                let f = |i: usize| f32::from_bits(word(16 + POSE_BYTES * k + 4 * i));
+                (Pose::new(glam::Vec2::new(f(0), f(1)), f(2), f(3)), Pose::new(glam::Vec2::new(f(4), f(5)), f(6), f(7)))
+            })
+            .collect();
         let across = layout.cols.saturating_sub(1) as usize;
         ensure!(cells == across * layout.rows.saturating_sub(1) as usize, "the moment is of another course");
         // (A garbled size never asks for more room than a moment of these drops can take.)
-        let size = bytes.get(12..16).map(|b| u32::from_le_bytes(b.try_into().expect("four bytes")) as usize);
+        let size =
+            bytes.get(packed..packed + 4).map(|b| u32::from_le_bytes(b.try_into().expect("four bytes")) as usize);
         ensure!(size.is_some_and(|s| s <= 5 * cells + PLANES * live), "the moment is broken");
-        let planes = lz4_flex::decompress_size_prepended(&bytes[12..]).context("the moment is broken")?;
+        let planes = lz4_flex::decompress_size_prepended(&bytes[packed..]).context("the moment is broken")?;
         let mut at = 0;
         let mut out = TakeFrame {
             xv: Vec::with_capacity(live),
             kinds: Vec::with_capacity(live),
             mixes: Vec::with_capacity(live),
+            poses,
         };
         let body = |at: usize| -> anyhow::Result<&[u8]> {
             let end =
@@ -215,6 +247,26 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_keeps_its_parts_poses() {
+        let layout = Layout::cover(Vec2::ZERO, Vec2::new(40.0, 30.0), 2.0);
+        let cells = (layout.cols - 1) * (layout.rows - 1);
+        let drops = vec![pack(1.0, 2.0, 3.0, 4.0, 0, &layout)];
+        let poses = vec![
+            (Pose::new(Vec2::new(1.5, -2.25), 0.3, 1.25), Pose::new(Vec2::new(60.0, 0.0), -2.0, 0.5)),
+            (Pose::new(Vec2::new(-7.0, 9.0), f32::MIN_POSITIVE, 100.0), Pose::default()),
+        ];
+        let mut codec = FrameCodec::new();
+        let bytes = codec.encode(&drops, cells, &poses);
+        let back = codec.decode(&bytes, &layout).unwrap();
+        assert_eq!(back.poses, poses, "to the bit");
+        assert_eq!(back.len(), 1);
+        assert_eq!(back.poses_at(0.5)[0], poses[0].0.moved_on(poses[0].1, 0.5));
+        let bytes = codec.encode(&drops, cells, &[]);
+        let none = codec.decode(&bytes, &layout).unwrap();
+        assert!(none.poses.is_empty() && none.poses_at(1.0).is_empty());
+    }
+
+    #[test]
     fn speeds_keep_within_seven_percent() {
         assert_eq!(speed_byte(0.0), 0);
         assert_eq!(byte_speed(0), 0.0);
@@ -244,7 +296,7 @@ mod tests {
         }
         let cells = (layout.cols - 1) * (layout.rows - 1);
         let mut codec = FrameCodec::new();
-        let bytes = codec.encode(&drops, cells);
+        let bytes = codec.encode(&drops, cells, &[]);
         let back = codec.decode(&bytes, &layout).unwrap();
         assert_eq!(back.len(), drops.len() - 1, "the drop not in the course is left out");
         let has = |x: f32, y: f32, kind: u32| {
@@ -277,7 +329,7 @@ mod tests {
         let drops = [mixed(1.5, 3, 0.5), mixed(2.5, 15, 1.0), mixed(3.5, 2, 0.001), mixed(4.5, 1, 0.3)];
         let cells = (layout.cols - 1) * (layout.rows - 1);
         let mut codec = FrameCodec::new();
-        let bytes = codec.encode(&drops, cells);
+        let bytes = codec.encode(&drops, cells, &[]);
         let back = codec.decode(&bytes, &layout).unwrap();
         let mix_at = |x: f32| {
             let k = back.xv.iter().position(|p| (p[0] - x).abs() < 0.01).unwrap();

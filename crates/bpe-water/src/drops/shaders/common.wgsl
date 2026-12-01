@@ -27,6 +27,25 @@ struct Feel {
     d: vec4<f32>,
 };
 
+// A moving part (part 5, movers.wgsl) as a frame sees it, in grid units: its place, turn and scale
+// at the frame's start (`a`) and end (`b`); its speed over the frame (`e`: place a second, turn a
+// second, scale a second); its shape (`g`: its grid's first node in its own frame, in cells, how far
+// round its place its grid reaches, in cells, its faces' Wetting; `h`: its grid's columns and rows,
+// where its distances start in `shapes`, the bits of its thinnest wall in cells); `c`: its centre of
+// mass in its own frame (cells, at scale 1), 1 when the water drives it (part 5b: its push is summed,
+// movers.wgsl), 0, 1 when it catches liquid (part 5c); `u` and `v`: its cup's four corners in order
+// round it, in its own frame (cells, at scale 1; `in_cup`).
+struct Mover {
+    a: vec4<f32>,
+    b: vec4<f32>,
+    e: vec4<f32>,
+    g: vec4<f32>,
+    h: vec4<u32>,
+    c: vec4<f32>,
+    u: vec4<f32>,
+    v: vec4<f32>,
+}
+
 // A force on the water (drops/forces.rs `ForceGpu`): its middle (grid units), its reach (cells), the
 // most it pushes a drop (cells a second squared); by kind: a magnet's pull (cells a second squared), its
 // spikes' depth (a share of its reach), their aim and spread (radians), a whirlpool's speed (cells a second) and rate, a wind's
@@ -101,6 +120,13 @@ struct Fr {
     // Mixes when's speeds: stirred, on hits (cells a second); air's mass (the lightest liquid's) and
     // one over it
     mixs: vec4<f32>,
+    // moving parts (part 5): 1 when they move this frame (the field is laid each step), how many
+    // there are, how many the water drives (part 5b), 0; the nodes the frame's moves can change (x0,
+    // y0, x1, y1, inclusive); the cells round the driven parts (the same, `cs_push_faces`); the parts
+    mv: vec4<u32>,
+    mbox: vec4<u32>,
+    dbox: vec4<u32>,
+    movers: array<Mover, 64>,
     // the forces (forces.wgsl): how many, 0, 0, 0; then each force
     forces_n: vec4<u32>,
     forces: array<Force, 16>,
@@ -108,10 +134,12 @@ struct Fr {
 
 // A step's numbers (one for each step of the frame, at its own offset): the drops this step, the
 // drops before this step's births, where its births start in the births buffer, and bit 0 the
-// frame's last step, bit 1 its first, bits 8 and up its number in the frame. The export takes (the first drop, how many, 0, 0); a pass of
-// the deep water's pressure (its number, 0, 0, 0).
+// frame's last step, bit 1 its first, bits 8 and up its number in the frame. The export takes (the
+// first drop, how many, 0, 0); a pass of the deep water's pressure (its number, 0, 0, 0). `t.x` is
+// the step's end as a share of its frame (where the moving parts are at the step's end).
 struct St {
     n: vec4<u32>,
+    t: vec4<f32>,
 };
 
 // A drop born this step: its place and speed at the step's end (grid units), and its kind,
@@ -168,7 +196,9 @@ const PI: f32 = 3.14159265;
 // Per drop, sorted: where it was (until the last sweep, then its new speed), its kind, 0.
 @group(0) @binding(14) var<storage, read_write> velb: array<vec4<f32>>;
 // Per layout node: how far it is from the nearest solid's face, in cells (below 0 inside); then per
-// node, how wet that face is (0 to 1).
+// node, how wet that face is (0 to 1); then per node, which moving part's face it is (its number plus
+// 1, 0 for a still one: part 5); then per node, how far it is from the still field's face (the rock
+// and the parts that stay, without the moving ones: part 5).
 @group(0) @binding(15) var<storage, read_write> solid: array<f32>;
 @group(0) @binding(16) var<storage, read_write> births: array<Born>;
 @group(0) @binding(17) var<storage, read_write> outd: array<DropOut>;
@@ -202,12 +232,23 @@ fn node(x: i32, y: i32) -> u32 {
 
 // How far `q` is from the nearest solid's face (cells, below 0 inside) and which way is out.
 fn solid_at(q: vec2<f32>) -> vec3<f32> {
+    return field_section_at(q, 0u);
+}
+
+// The same for the still field alone (the rock and the parts that stay): only while the course has
+// moving parts (`fr.mv.y` above 0), which keep it in the field's fourth section.
+fn rock_at(q: vec2<f32>) -> vec3<f32> {
+    return field_section_at(q, 3u * fr.grid.x * fr.grid.y);
+}
+
+// `solid_at` for the distances that start at `base` in `solid`.
+fn field_section_at(q: vec2<f32>, base: u32) -> vec3<f32> {
     let lo = clamp(vec2<i32>(floor(q)), vec2<i32>(0), vec2<i32>(i32(fr.grid.x) - 2, i32(fr.grid.y) - 2));
     let f = clamp(q - vec2<f32>(lo), vec2<f32>(0.0), vec2<f32>(1.0));
-    let d00 = solid[node(lo.x, lo.y)];
-    let d10 = solid[node(lo.x + 1, lo.y)];
-    let d01 = solid[node(lo.x, lo.y + 1)];
-    let d11 = solid[node(lo.x + 1, lo.y + 1)];
+    let d00 = solid[base + node(lo.x, lo.y)];
+    let d10 = solid[base + node(lo.x + 1, lo.y)];
+    let d01 = solid[base + node(lo.x, lo.y + 1)];
+    let d11 = solid[base + node(lo.x + 1, lo.y + 1)];
     let d = mix(mix(d00, d10, f.x), mix(d01, d11, f.x), f.y);
     var g = vec2<f32>(mix(d10 - d00, d11 - d01, f.y), mix(d01 - d00, d11 - d10, f.x));
     let len = length(g);
@@ -219,23 +260,115 @@ fn solid_at(q: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(g, d);
 }
 
+// Moving part `m`'s place (grid), turn and scale a share `t` through the frame: its end exactly at
+// 1 (a part laid at a frame's end and one laid there afresh, as from a restart point, are the same
+// to the bit).
+fn mover_pose(m: Mover, t: f32) -> vec4<f32> {
+    if t >= 1.0 {
+        return m.b;
+    }
+    return mix(m.a, m.b, t);
+}
+
+// How fast the solid's face nearest `q` moves (grid units a second): 0 for a still one, the point
+// speed of a moving part at `q` at the step's end (its place's speed, its turn's and its growth's).
+fn solid_speed(q: vec2<f32>) -> vec2<f32> {
+    if fr.mv.y == 0u {
+        return vec2<f32>(0.0);
+    }
+    let n = clamp(vec2<i32>(round(q)), vec2<i32>(0), vec2<i32>(i32(fr.grid.x) - 1, i32(fr.grid.y) - 1));
+    let who = u32(solid[2u * fr.grid.x * fr.grid.y + node(n.x, n.y)]);
+    if who == 0u || who > fr.mv.y {
+        return vec2<f32>(0.0);
+    }
+    let m = fr.movers[who - 1u];
+    let pose = mover_pose(m, st.t.x);
+    let r = q - pose.xy;
+    let scale = max(pose.w, 0.01);
+    // (A clockwise turn, y down: a point `r` from the place moves along (-r.y, r.x).)
+    return m.e.xy + m.e.z * vec2<f32>(-r.y, r.x) + (m.e.w / scale) * r;
+}
+
+// A drop kept off the solids: its place and speed, and what a driven part's face did to it (part
+// 5b): how far it put it out (cells) and how much it changed its speed (cells a second), and which
+// part (its number plus 1; 0 for none).
 struct Kept {
     x: vec2<f32>,
     v: vec2<f32>,
+    px: vec2<f32>,
+    pv: vec2<f32>,
+    who: u32,
 };
 
+// The driven part (its number plus 1) whose face is nearest `q`, as the field's third section says,
+// or 0 when that face is the rock's or a part the water doesn't drive.
+fn driven_at(q: vec2<f32>) -> u32 {
+    if fr.mv.z == 0u {
+        return 0u;
+    }
+    let n = clamp(vec2<i32>(round(q)), vec2<i32>(0), vec2<i32>(i32(fr.grid.x) - 1, i32(fr.grid.y) - 1));
+    let who = u32(solid[2u * fr.grid.x * fr.grid.y + node(n.x, n.y)]);
+    if who == 0u || who > fr.mv.y || fr.movers[who - 1u].c.z < 0.5 {
+        return 0u;
+    }
+    return who;
+}
+
+// Which way, and how far (cells), a drop at `x` near a face (`s`, as `solid_at` says) is put out.
+// Along the field's way, except where a moving part is nearer than the rock and its way would put
+// the drop into the rock: a part's face pressed into the rock is no way out (the drop would come out
+// of the rock's far side), so that push keeps only its share along the rock's face.
+fn out_way(x: vec2<f32>, s: vec3<f32>, off: f32) -> vec3<f32> {
+    let by = min(off - s.z, 4.0);
+    if fr.mv.y == 0u {
+        return vec3<f32>(s.xy, by);
+    }
+    let r = rock_at(x);
+    let into = dot(s.xy, r.xy);
+    if s.z < r.z - 0.01 && into < 0.0 && r.z + by * into < off {
+        let along = s.xy - into * r.xy;
+        let len = length(along);
+        if len < 1e-4 {
+            return vec3<f32>(0.0);
+        }
+        return vec3<f32>(along / len, by * len);
+    }
+    return vec3<f32>(s.xy, by);
+}
+
 // Keeps a drop at `x` moving at `v` off the solids and (when it stops there) the course's edge.
-// It keeps none of its speed into a face.
+// It keeps none of its speed into a face, as the face moves. With moving parts it is then kept off
+// the rock too, keeping none of its speed into it: whatever a part does, the rock is never a way
+// through.
 fn keep_off(xin: vec2<f32>, vin: vec2<f32>, stops: bool) -> Kept {
     var x = xin;
     var v = vin;
+    var px = vec2<f32>(0.0);
+    var pv = vec2<f32>(0.0);
+    var who = 0u;
     let s = solid_at(x);
     let off = fr.w.y;
     if s.z < off {
-        x = x + s.xy * min(off - s.z, 4.0);
-        let vn = dot(v, s.xy);
+        let way = out_way(x, s, off);
+        x = x + way.xy * way.z;
+        let vn = dot(v - solid_speed(x), way.xy);
         if vn < 0.0 {
-            v = v - vn * s.xy;
+            v = v - vn * way.xy;
+        }
+        who = driven_at(xin);
+        if who != 0u {
+            px = way.xy * way.z;
+            pv = v - vin;
+        }
+        if fr.mv.y != 0u {
+            let r = rock_at(x);
+            if r.z < off - 0.01 {
+                x = x + r.xy * min(off - r.z, 4.0);
+                let vr = dot(v, r.xy);
+                if vr < 0.0 {
+                    v = v - vr * r.xy;
+                }
+            }
         }
     }
     if stops {
@@ -246,7 +379,41 @@ fn keep_off(xin: vec2<f32>, vin: vec2<f32>, stops: bool) -> Kept {
         if x.y < lo.y + 0.05 { x.y = lo.y + 0.05; v.y = max(v.y, 0.0); }
         if x.y > hi.y - 0.05 { x.y = hi.y - 0.05; v.y = min(v.y, 0.0); }
     }
-    return Kept(x, v);
+    return Kept(x, v, px, pv, who);
+}
+
+// Keeps a drop at `x` off the solids and the course's edge, as `keep_off` does, for its place alone.
+fn keep_place(xin: vec2<f32>, stops: bool) -> vec2<f32> {
+    return keep_place_by(xin, stops).x;
+}
+
+// `keep_place`, with what a driven part's face did (`px`, `who`; `v` and `pv` are 0).
+fn keep_place_by(xin: vec2<f32>, stops: bool) -> Kept {
+    var x = xin;
+    var px = vec2<f32>(0.0);
+    var who = 0u;
+    let s = solid_at(x);
+    let off = fr.w.y;
+    if s.z < off {
+        let way = out_way(x, s, off);
+        x = x + way.xy * way.z;
+        who = driven_at(xin);
+        if who != 0u {
+            px = way.xy * way.z;
+        }
+        if fr.mv.y != 0u {
+            let r = rock_at(x);
+            if r.z < off - 0.01 {
+                x = x + r.xy * min(off - r.z, 4.0);
+            }
+        }
+    }
+    if stops {
+        let lo = vec2<f32>(EDGE);
+        let hi = vec2<f32>(f32(fr.grid.x) - 1.0 - EDGE, f32(fr.grid.y) - 1.0 - EDGE);
+        x = clamp(x, lo + vec2<f32>(0.05), hi - vec2<f32>(0.05));
+    }
+    return Kept(x, vec2<f32>(0.0), px, vec2<f32>(0.0), who);
 }
 
 fn is_air(kind: u32) -> bool {

@@ -10,6 +10,7 @@ pub(super) const SOURCE: &str = concat!(
     include_str!("shaders/finish.wgsl"),
     include_str!("shaders/deep.wgsl"),
     include_str!("shaders/air.wgsl"),
+    include_str!("shaders/movers.wgsl"),
     include_str!("shaders/report.wgsl"),
     include_str!("shaders/pack.wgsl"),
     include_str!("shaders/mix.wgsl"),
@@ -47,6 +48,9 @@ pub(super) enum P {
     AirSumB,
     AirDead,
     AirBorn,
+    Movers,
+    DeepWallsMoved,
+    PushFaces,
     Mix,
     MixKeep,
     ThickGrad,
@@ -69,10 +73,11 @@ pub(super) enum P {
 /// drops-only water just above the deep water is; for trapped air (air.wgsl) 27 each cell's spots,
 /// 28 the blocks' running sums and every spot; for a kept moment (pack.wgsl) 29 the drops packed; for
 /// the colour mixing (mix.wgsl) 30 each drop's new mix; 31 the deep cells' mass and volume (when the
-/// liquids' weights differ). The thick stages (thick.wgsl) keep each drop's gradient in 13, their
-/// speeds in 6 and their number in 9, free once a step's Finish has run.
+/// liquids' weights differ); for moving parts (movers.wgsl) 32 the still field, 33 the parts' own grids,
+/// 34 the water's push on the driven parts (part 5b). The thick stages (thick.wgsl) keep each drop's
+/// gradient in 13, their speeds in 6 and their number in 9, free once a step's Finish has run.
 pub(super) const ENTRIES: &[(&str, &[u32])] = &[
-    ("cs_predict", &[0, 1, 2, 3, 4, 6, 7, 15, 16]),
+    ("cs_predict", &[0, 1, 2, 3, 4, 6, 7, 15, 16, 34]),
     ("cs_sum_a", &[0, 1, 7, 8, 9]),
     ("cs_sum_b", &[0, 1, 9]),
     ("cs_sum_c", &[0, 1, 7, 8, 9]),
@@ -80,9 +85,9 @@ pub(super) const ENTRIES: &[(&str, &[u32])] = &[
     ("cs_order", &[0, 1, 3, 4, 5, 6, 8, 10, 11, 14]),
     ("cs_lambda_first", &[0, 1, 7, 8, 11, 13, 14, 15, 23]),
     ("cs_lambda", &[0, 1, 8, 11, 13, 14, 15, 23]),
-    ("cs_apply", &[0, 1, 8, 11, 12, 13, 14, 15]),
-    ("cs_apply_last", &[0, 1, 8, 11, 12, 13, 14, 15]),
-    ("cs_finish", &[0, 1, 2, 3, 8, 11, 13, 14, 15]),
+    ("cs_apply", &[0, 1, 8, 11, 12, 13, 14, 15, 34]),
+    ("cs_apply_last", &[0, 1, 8, 11, 12, 13, 14, 15, 34]),
+    ("cs_finish", &[0, 1, 2, 3, 8, 11, 13, 14, 15, 34]),
     ("cs_finish_predict", &[0, 1, 3, 6, 7, 8, 11, 13, 14, 15]),
     ("cs_born", &[0, 1, 2, 3, 4, 6, 7, 16]),
     ("cs_deep_walls", &[0, 1, 15, 20]),
@@ -94,18 +99,21 @@ pub(super) const ENTRIES: &[(&str, &[u32])] = &[
     ("cs_deep_sor", &[0, 1, 21, 22]),
     ("cs_deep_down", &[0, 1, 21, 22]),
     ("cs_deep_up", &[0, 1, 21]),
-    ("cs_deep_push", &[0, 1, 11, 14, 15, 21, 22, 23, 31]),
+    ("cs_deep_push", &[0, 1, 11, 14, 15, 21, 22, 23, 31, 34]),
     ("cs_air_find", &[0, 1, 8, 11, 15, 19, 20, 27]),
     ("cs_air_sum_a", &[0, 1, 27, 28]),
     ("cs_air_sum_b", &[0, 1, 28]),
     ("cs_air_dead", &[0, 1, 2, 3, 5, 8, 28]),
     ("cs_air_born", &[0, 1, 2, 3, 5, 8, 27, 28]),
+    ("cs_movers", &[0, 1, 15, 32, 33]),
+    ("cs_deep_walls_moved", &[0, 1, 15, 20]),
+    ("cs_push_faces", &[0, 1, 15, 20, 21, 23, 31, 34]),
     ("cs_mix", &[0, 1, 2, 5, 8, 30]),
     ("cs_mix_keep", &[0, 1, 5, 30]),
     ("cs_thick_grad", &[0, 1, 2, 5, 8, 9, 13]),
     ("cs_thick_stage", &[0, 1, 2, 5, 6, 8, 9, 13, 15]),
     ("cs_thick_tick", &[0, 1, 9]),
-    ("cs_report", &[0, 1, 2, 5, 8, 15, 18, 25, 28]),
+    ("cs_report", &[0, 1, 2, 5, 8, 15, 18, 25, 28, 34]),
     ("cs_drained", &[0, 1, 2, 18]),
     ("cs_export", &[0, 1, 2, 3, 4, 17]),
     ("cs_pack", &[0, 1, 2, 5, 29]),
@@ -115,6 +123,8 @@ pub(super) const ENTRIES: &[(&str, &[u32])] = &[
 /// dynamic offset must be a whole number of, on every card).
 pub(super) const STEP: u32 = 1;
 pub(super) const STEP_ROOM: u64 = 256;
+/// The bytes of one step's numbers (`St` in common.wgsl).
+pub(super) const STEP_BYTES: u64 = 32;
 /// The most storage buffers a pass binds (wgpu's default limit for a stage).
 #[cfg(test)]
 pub(super) const MOST_STORAGE: usize = 8;
@@ -129,7 +139,7 @@ fn binding_type(b: u32) -> wgpu::BindingType {
         STEP => wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
             has_dynamic_offset: true,
-            min_binding_size: std::num::NonZeroU64::new(16),
+            min_binding_size: std::num::NonZeroU64::new(STEP_BYTES),
         },
         _ => wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Storage { read_only: false },
@@ -200,6 +210,9 @@ mod tests {
         assert_eq!(ENTRIES[P::DeepPush as usize].0, "cs_deep_push");
         assert_eq!(ENTRIES[P::AirFind as usize].0, "cs_air_find");
         assert_eq!(ENTRIES[P::AirBorn as usize].0, "cs_air_born");
+        assert_eq!(ENTRIES[P::Movers as usize].0, "cs_movers");
+        assert_eq!(ENTRIES[P::DeepWallsMoved as usize].0, "cs_deep_walls_moved");
+        assert_eq!(ENTRIES[P::PushFaces as usize].0, "cs_push_faces");
         assert_eq!(ENTRIES[P::Report as usize].0, "cs_report");
         assert_eq!(ENTRIES[P::Drained as usize].0, "cs_drained");
         assert_eq!(ENTRIES[P::Mix as usize].0, "cs_mix");

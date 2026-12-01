@@ -592,8 +592,11 @@ pub(crate) fn encode_frames(
     }
     ffmpeg.args(["-i", "-"]);
     if silence {
-        // A silent stereo track, so apps that expect sound take the clip.
-        ffmpeg.args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]);
+        // A silent stereo track, so apps that expect sound take the clip. It is as long as the
+        // picture outright: an endless one under `-shortest` alone ran on for however much sound
+        // ffmpeg had made before the last frame came (a 0.5 s clip came out 0.98 s on a fast card).
+        let seconds = f64::from(picture.total) / f64::from(fps.max(1));
+        ffmpeg.args(["-t", &format!("{seconds:.6}"), "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]);
         ffmpeg.args(["-map", "0:v", "-map", "1:a"]);
     }
     if layout == PixelLayout::Rgba {

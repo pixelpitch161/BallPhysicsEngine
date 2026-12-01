@@ -458,13 +458,13 @@ fn what_restarts_the_draft() {
     let liquid = scene.order.iter().copied().find(|id| scene.things[id].kind == LIQUID).unwrap();
     crate::fill_slot(&mut scene, &reg, liquid, SlotId::Heat).unwrap();
     let base = setup(&scene, &reg).print;
-    // (A solid's Material is felt only by its Wetting; Moves waits for moving pieces; a Drain only by
-    // its Whirlpool while drains wait for part 4.)
+    // (A solid's Material is felt only by its Wetting; a Fixed one's Moves only by how it moves.)
     let physics = |_thing: &str, card: &str, key: &str| match card {
         cards::WORLD => {
             ["gravity", "screens_wide", "screens_tall", "draft_detail", "trapped_air", "bubble_rise"].contains(&key)
         }
         cards::MATERIAL => key == "wetting",
+        cards::MOVES => key == "moves",
         cards::MIXING => super::MIXING_KEYS.contains(&key),
         cards::CARVE | cards::FEEL | cards::POUR | cards::DRAIN | cards::SHAPE | cards::LINE | cards::FORCE => true,
         _ => false,
@@ -688,10 +688,51 @@ fn thin_and_moving_pieces_say_so() {
     let s = setup(&scene, &reg);
     assert_eq!(s.note_for(wall), Some(THIN), "14 px is under two 8 px cells");
     assert_eq!(s.note_for(thick), None, "24 px is not");
-    assert_eq!(s.note_for(wheel), Some(MOVES_LATER));
+    assert_eq!(s.note_for(wheel), None);
+    assert_eq!(s.movers.len(), 1, "a Driven part moves");
+    // A 24 px wall keyed to half its size is 12 px at its smallest.
+    set(&mut scene, thick, SlotId::Moves, "moves", Value::Choice("keyframed".into()));
+    let scale = Address { thing: thick, slot: Some(SlotId::Moves), key: "scale".into() };
+    scene.set_key(&reg, &scale, 1.0, Value::Number(0.5)).unwrap();
+    assert_eq!(setup(&scene, &reg).note_for(thick), Some(THIN));
     // At a finer draft (6 px), 14 px is thick enough.
     set(&mut scene, ThingId::ROOT, SlotId::Water, "draft_detail", Value::Choice("fine".into()));
     assert_eq!(setup(&scene, &reg).note_for(wall), None);
+}
+
+/// A thin part keyed to move faster than the water's steps can hold it says so, a thick one as fast
+/// and a thin slow one don't, and a Keyframed part too big for the card stays where it is.
+#[test]
+fn a_part_too_fast_for_how_thin_it_is_or_too_big_says_so() {
+    let reg = crate::registry();
+    let mut scene = water_scene(&reg);
+    carve(&mut scene, vec![hole([0.0, 0.0], 400.0)]);
+    let dash = |x: f32| [("offset", 0.0, Value::Vec2([0.0, 0.0])), ("offset", 0.05, Value::Vec2([x, 0.0]))];
+    let thin = add(&mut scene, &reg, WALL, Vec2::new(0.0, -200.0));
+    set(&mut scene, thin, SlotId::Form, "thickness", Value::Number(4.0));
+    keyframed(&mut scene, &reg, thin, &dash(1000.0));
+    let slow = add(&mut scene, &reg, WALL, Vec2::new(0.0, -100.0));
+    set(&mut scene, slow, SlotId::Form, "thickness", Value::Number(4.0));
+    keyframed(
+        &mut scene,
+        &reg,
+        slow,
+        &[("offset", 0.0, Value::Vec2([0.0, 0.0])), ("offset", 2.0, Value::Vec2([100.0, 0.0]))],
+    );
+    let thick = block(&mut scene, &reg, Vec2::new(0.0, 100.0), 100.0, 1.0);
+    keyframed(&mut scene, &reg, thick, &dash(1000.0));
+    let huge = block(&mut scene, &reg, Vec2::new(0.0, 300.0), 1e6, 1.0);
+    keyframed(&mut scene, &reg, huge, &dash(10.0));
+    let started = std::time::Instant::now();
+    let s = setup(&scene, &reg);
+    assert!(started.elapsed().as_secs_f32() < 1.0, "{:?}", started.elapsed());
+    let has = |id: ThingId, note: &str| s.notes.iter().any(|(i, n)| *i == id && *n == note);
+    assert!(has(thin, TOO_FAST), "1000 px in a twentieth of a second is past half its least thickness a step");
+    assert!(!has(slow, TOO_FAST) && !has(thick, TOO_FAST));
+    assert_eq!(s.note_for(huge), Some(TOO_BIG_TO_MOVE));
+    let k = |id: ThingId| s.solids.iter().position(|x| x.id == id).unwrap();
+    assert!(!s.movers.contains(&k(huge)) && s.movers.contains(&k(thin)), "{:?}", s.movers);
+    assert!(s.field().at(Vec2::new(0.0, 380.0)) < 0.0, "the huge one stays where it is, as rock");
 }
 
 #[test]
@@ -1121,4 +1162,334 @@ fn a_water_scenes_things_parts_name_what_the_water_draws() {
         bpe_gfx::GradeShape::Things(t) => assert_eq!(t.things.as_deref(), Some(&[code(a), code(b)][..])),
         other => panic!("{other:?}"),
     }
+}
+
+/// Makes Piece or Wall `id` Keyframed, with `keys` (setting, time, value) on its Moves card.
+fn keyframed(scene: &mut Scene, reg: &Registry, id: ThingId, keys: &[(&str, f64, Value)]) {
+    set(scene, id, SlotId::Moves, "moves", Value::Choice("keyframed".into()));
+    for (key, time, v) in keys {
+        let a = Address { thing: id, slot: Some(SlotId::Moves), key: (*key).into() };
+        scene.set_key(reg, &a, *time, v.clone()).unwrap();
+    }
+}
+
+#[test]
+fn a_keyframed_piece_follows_its_keys() {
+    let reg = crate::registry();
+    let mut scene = water_scene(&reg);
+    carve(&mut scene, vec![hole([0.0, 0.0], 400.0)]);
+    let id = block(&mut scene, &reg, Vec2::new(10.0, 20.0), 80.0, 1.0);
+    scene.things.get_mut(&id).unwrap().transform.rotation = 0.25;
+    let keys = [
+        ("offset", 0.0, Value::Vec2([0.0, 0.0])),
+        ("offset", 1.0, Value::Vec2([100.0, 0.0])),
+        ("turn", 0.0, Value::Number(0.0)),
+        ("turn", 1.0, Value::Number(90.0)),
+    ];
+    keyframed(&mut scene, &reg, id, &keys);
+    let s = setup(&scene, &reg);
+    assert_eq!(s.movers, [0]);
+    assert_eq!(s.poses_at(0.0), [bpe_water::Pose::new(Vec2::new(10.0, 20.0), 0.25, 1.0)]);
+    let half = s.poses_at(0.5)[0];
+    assert!((half.at - Vec2::new(60.0, 20.0)).length() < 1e-3, "{half:?}");
+    assert!((half.turn - (0.25 + std::f32::consts::FRAC_PI_4)).abs() < 1e-3, "{half:?}");
+    assert_eq!(half.scale, 1.0);
+}
+
+#[test]
+fn a_moving_piece_is_not_in_the_still_field() {
+    let reg = crate::registry();
+    let mut scene = water_scene(&reg);
+    carve(&mut scene, vec![hole([0.0, 0.0], 400.0)]);
+    block(&mut scene, &reg, Vec2::new(-200.0, 100.0), 80.0, 1.0);
+    let id = block(&mut scene, &reg, Vec2::new(0.0, 100.0), 80.0, 0.25);
+    let keys = [("offset", 0.0, Value::Vec2([0.0, 0.0])), ("offset", 1.0, Value::Vec2([0.0, -50.0]))];
+    keyframed(&mut scene, &reg, id, &keys);
+    let s = setup(&scene, &reg);
+    let open = s.still_with(&s.mask());
+    assert!(open.at(Vec2::new(0.0, 100.0)) > 20.0, "open where it moves from");
+    assert!(open.at(Vec2::new(-200.0, 100.0)) < -20.0, "the still piece stays");
+    let field = s.field();
+    assert!(field.at(Vec2::new(0.0, 100.0)) < -20.0, "it starts where it is");
+    assert!((field.wetting_at(Vec2::new(0.0, 56.0)) - 0.25).abs() < 1e-6, "as wet as its Material");
+    let movers = s.movers().unwrap();
+    assert_eq!(movers.movers.iter().map(|m| m.owner).collect::<Vec<_>>(), [2], "marked as the course's second part");
+    let later = movers.field_at(&s.poses_at(1.0));
+    assert!(later.at(Vec2::new(0.0, 50.0)) < -20.0 && later.at(Vec2::new(0.0, 125.0)) > 0.0, "and moves");
+}
+
+#[test]
+fn the_moves_card_restarts_the_draft() {
+    let reg = crate::registry();
+    let mut scene = water_scene(&reg);
+    carve(&mut scene, vec![hole([0.0, 0.0], 400.0)]);
+    let id = block(&mut scene, &reg, Vec2::ZERO, 80.0, 1.0);
+    let print = |scene: &Scene| setup(scene, &reg).print;
+    let fixed = print(&scene);
+    let edited = |scene: &Scene, key: &str, v: Value| {
+        let mut s = scene.clone();
+        set(&mut s, id, SlotId::Moves, key, v);
+        print(&s)
+    };
+    assert_eq!(edited(&scene, "offset", Value::Vec2([5.0, 0.0])), fixed, "a Fixed part's Position is no physics");
+    let mut moving = scene.clone();
+    keyframed(&mut moving, &reg, id, &[("offset", 1.0, Value::Vec2([50.0, 0.0]))]);
+    let keyed = print(&moving);
+    assert_ne!(keyed, fixed, "Fixed to Keyframed");
+    for (key, v) in [("offset", Value::Vec2([5.0, 0.0])), ("turn", Value::Number(20.0)), ("scale", Value::Number(2.0))]
+    {
+        assert_ne!(edited(&moving, key, v), keyed, "{key} moves a Keyframed part");
+    }
+    for (key, v) in
+        [("weight", Value::Number(3.0)), ("joint", Value::Choice("pin".into())), ("motor", Value::Number(1.0))]
+    {
+        assert_eq!(edited(&moving, key, v), keyed, "{key} is a Driven part's");
+    }
+    let mut moved = moving.clone();
+    keyframed(&mut moved, &reg, id, &[("offset", 1.0, Value::Vec2([60.0, 0.0]))]);
+    assert_ne!(print(&moved), keyed, "a key moved");
+    keyframed(&mut moved, &reg, id, &[("offset", 2.0, Value::Vec2([0.0, 0.0]))]);
+    assert_ne!(print(&moved), keyed, "a key added");
+}
+
+#[test]
+fn a_moved_key_changes_the_water_from_the_key_before() {
+    let reg = crate::registry();
+    let mut scene = water_scene(&reg);
+    carve(&mut scene, vec![hole([0.0, 0.0], 300.0)]);
+    let id = block(&mut scene, &reg, Vec2::ZERO, 80.0, 1.0);
+    let keys: Vec<(&str, f64, Value)> =
+        [1.0, 2.0, 3.0].iter().map(|t| ("offset", *t, Value::Vec2([*t as f32 * 10.0, 0.0]))).collect();
+    keyframed(&mut scene, &reg, id, &keys);
+    let inputs = |scene: &Scene| WaterSetup::final_of(scene, &bpe_core::resolve(scene, &reg)).inputs();
+    let base = inputs(&scene);
+    assert!(base.parts.iter().any(|p| p.name == "mover:0"));
+    let change = |keys: &[(&str, f64, Value)]| {
+        let mut s = scene.clone();
+        keyframed(&mut s, &reg, id, keys);
+        base.earliest_change(&inputs(&s))
+    };
+    assert_eq!(change(&[("offset", 3.0, Value::Vec2([99.0, 0.0]))]), Some(2.0), "from the key before the one moved");
+    assert_eq!(change(&[("offset", 0.5, Value::Vec2([5.0, 0.0]))]), Some(0.0), "a key before every other");
+    assert_eq!(change(&[("turn", 2.5, Value::Number(30.0))]), Some(0.0), "the first key of a setting");
+    assert_eq!(change(&[]), None);
+}
+
+#[test]
+fn notes_for_moving_parts() {
+    let reg = crate::registry();
+    let mut scene = water_scene(&reg);
+    carve(&mut scene, vec![hole([0.0, 0.0], 500.0)]);
+    let cutter = block(&mut scene, &reg, Vec2::new(0.0, -300.0), 60.0, 1.0);
+    set(&mut scene, cutter, SlotId::Form, "cuts", Value::Bool(true));
+    keyframed(&mut scene, &reg, cutter, &[]);
+    let mut last = cutter;
+    for k in 0..bpe_water::MOST_MOVERS {
+        last = block(&mut scene, &reg, Vec2::new(-400.0 + (k % 8) as f32 * 100.0, (k / 8) as f32 * 50.0), 20.0, 1.0);
+        keyframed(&mut scene, &reg, last, &[]);
+    }
+    let s = setup(&scene, &reg);
+    assert_eq!(s.note_for(cutter), Some(MOVING_CUTS));
+    assert_eq!(s.movers.len(), bpe_water::MOST_MOVERS);
+    assert_eq!(s.note_for(last), Some(TOO_MANY_MOVERS), "the 65th");
+    let place = scene.things[&last].transform.position;
+    assert!(s.still_with(&s.mask()).at(place) < 0.0, "and stays where it is");
+    // A moving part never cuts: it moves as the solid it is.
+    let start = s.field();
+    assert!(start.at(Vec2::new(0.0, -300.0)) < 0.0, "{}", start.at(Vec2::new(0.0, -300.0)));
+}
+
+fn driven(scene: &mut Scene, id: ThingId, joint: &str) {
+    set(scene, id, SlotId::Moves, "moves", Value::Choice("driven".into()));
+    set(scene, id, SlotId::Moves, "joint", Value::Choice(joint.into()));
+}
+
+/// A Driven part moves, starting at its place whatever its Keyframed settings say, with its joint,
+/// its stops (a Pin's in radians, a Slide's Travel in pixels, either way round) and its motor as the
+/// water takes them.
+#[test]
+fn a_driven_part_is_given_to_the_water_as_its_card_says() {
+    use bpe_water::{DrivenSettings, Joint};
+    let reg = crate::registry();
+    let mut scene = water_scene(&reg);
+    carve(&mut scene, vec![hole([0.0, 0.0], 400.0)]);
+    let fixed = block(&mut scene, &reg, Vec2::new(0.0, 200.0), 40.0, 1.0);
+    let wheel = block(&mut scene, &reg, Vec2::new(-100.0, 0.0), 80.0, 1.0);
+    driven(&mut scene, wheel, "pin");
+    set(&mut scene, wheel, SlotId::Moves, "offset", Value::Vec2([50.0, 0.0]));
+    set(&mut scene, wheel, SlotId::Moves, "pin_at", Value::Vec2([10.0, -5.0]));
+    set(&mut scene, wheel, SlotId::Moves, "stops", Value::Bool(true));
+    set(&mut scene, wheel, SlotId::Moves, "stop_low", Value::Number(60.0));
+    set(&mut scene, wheel, SlotId::Moves, "stop_high", Value::Number(-30.0));
+    set(&mut scene, wheel, SlotId::Moves, "weight", Value::Number(0.5));
+    set(&mut scene, wheel, SlotId::Moves, "motor", Value::Number(0.5));
+    let gate = block(&mut scene, &reg, Vec2::new(100.0, 0.0), 40.0, 1.0);
+    scene.things.get_mut(&gate).unwrap().transform.rotation = 0.5;
+    driven(&mut scene, gate, "slide");
+    set(&mut scene, gate, SlotId::Moves, "stops", Value::Bool(true));
+    set(&mut scene, gate, SlotId::Moves, "travel_from", Value::Number(50.0));
+    set(&mut scene, gate, SlotId::Moves, "travel_to", Value::Number(-20.0));
+    set(&mut scene, gate, SlotId::Moves, "motor", Value::Number(3.0));
+    let speed = Address { thing: gate, slot: Some(SlotId::Moves), key: "motor_speed".into() };
+    scene.set_key(&reg, &speed, 0.0, Value::Number(0.0)).unwrap();
+    scene.set_key(&reg, &speed, 1.0, Value::Number(100.0)).unwrap();
+    let float = block(&mut scene, &reg, Vec2::new(0.0, -100.0), 40.0, 1.0);
+    driven(&mut scene, float, "free");
+    set(&mut scene, float, SlotId::Moves, "stops", Value::Bool(true));
+    set(&mut scene, float, SlotId::Moves, "weight", Value::Number(f64::NAN));
+    let s = setup(&scene, &reg);
+    assert_eq!(s.note_for(wheel), None);
+    assert_eq!(s.movers, [1, 2, 3], "every Driven part, not the Fixed one");
+    let _ = fixed;
+    assert_eq!(s.poses_at(1.0)[0], bpe_water::Pose::new(Vec2::new(-100.0, 0.0), 0.0, 1.0), "its Position is not read");
+    assert_eq!(s.poses_at(0.0)[1], bpe_water::Pose::new(Vec2::new(100.0, 0.0), 0.5, 1.0), "turned as it is placed");
+    let d = s.driven();
+    assert_eq!(d.len(), 3);
+    assert_eq!(d[0].0, 0);
+    let deg = |v: f32| v.to_radians();
+    assert_eq!(
+        d[0].1,
+        DrivenSettings {
+            joint: Joint::Pin(Vec2::new(10.0, -5.0)),
+            weight: 0.5,
+            stops: Some((deg(-30.0), deg(60.0))),
+            ..DrivenSettings::default()
+        }
+    );
+    assert_eq!((d[1].0, d[1].1.joint, d[1].1.stops), (1, Joint::Slide, Some((-20.0, 50.0))));
+    assert_eq!((d[2].1.joint, d[2].1.stops, d[2].1.weight), (Joint::Free, None, 1.0), "a Free part has no stops");
+    let motors = s.motors_at(0.5);
+    assert!((motors[0] - std::f32::consts::PI).abs() < 1e-5, "half a turn a second: {motors:?}");
+    assert!((motors[1] - 50.0).abs() < 1e-3, "a Slide's Motor speed, keyed: {motors:?}");
+    assert_eq!(motors[2], 0.0);
+}
+
+/// Every Driven setting is physics on a Driven part, and none of them is on a Keyframed one (its
+/// Position is, and not on a Driven one).
+#[test]
+fn the_driven_settings_restart_the_draft() {
+    let reg = crate::registry();
+    let mut scene = water_scene(&reg);
+    carve(&mut scene, vec![hole([0.0, 0.0], 400.0)]);
+    let id = block(&mut scene, &reg, Vec2::ZERO, 80.0, 1.0);
+    driven(&mut scene, id, "pin");
+    let print = |scene: &Scene| setup(scene, &reg).print;
+    let base = print(&scene);
+    let edited = |key: &str, v: Value| {
+        let mut s = scene.clone();
+        set(&mut s, id, SlotId::Moves, key, v);
+        print(&s)
+    };
+    assert_eq!(edited("offset", Value::Vec2([5.0, 0.0])), base, "a Driven part's Position is no physics");
+    for (key, v) in [
+        ("joint", Value::Choice("slide".into())),
+        ("weight", Value::Number(3.0)),
+        ("drag", Value::Number(0.5)),
+        ("spring", Value::Number(0.5)),
+        ("pin_at", Value::Vec2([5.0, 0.0])),
+        ("stops", Value::Bool(true)),
+        ("stop_low", Value::Number(-10.0)),
+        ("stop_high", Value::Number(10.0)),
+        ("travel_from", Value::Number(-10.0)),
+        ("travel_to", Value::Number(10.0)),
+        ("motor", Value::Number(1.0)),
+        ("motor_speed", Value::Number(10.0)),
+        ("motor_strength", Value::Number(0.9)),
+        ("catches", Value::Bool(true)),
+    ] {
+        assert_ne!(edited(key, v), base, "{key} is a Driven part's physics");
+    }
+    // (A tipping bucket's own two.)
+    let mut bucket = scene.clone();
+    set(&mut bucket, id, SlotId::Form, "piece", Value::Choice("bucket".into()));
+    set(&mut bucket, id, SlotId::Moves, "catches", Value::Bool(true));
+    let tipping = print(&bucket);
+    for (key, v) in [("tips_when", Value::Number(0.5)), ("tips_to", Value::Number(90.0))] {
+        let mut s = bucket.clone();
+        set(&mut s, id, SlotId::Moves, key, v);
+        assert_ne!(print(&s), tipping, "{key} is a tipping bucket's physics");
+    }
+}
+
+/// A Driven Bucket on a Pin with Catches liquid on tips (part 5c): it starts leaning at its rest
+/// toward the side it tips to (the left when Flipped), stops there and at its Tips to, catches in
+/// its room and turns round the point that tips it Tips when full, which the stage shows. On a Free
+/// joint it catches and doesn't tip; a piece with no room catches nothing, and the stage says so.
+#[test]
+fn a_bucket_that_catches_on_a_pin_tips() {
+    let reg = crate::registry();
+    let mut scene = water_scene(&reg);
+    carve(&mut scene, vec![hole([0.0, 0.0], 400.0)]);
+    let bucket = block(&mut scene, &reg, Vec2::new(-150.0, 0.0), 160.0, 1.0);
+    set(&mut scene, bucket, SlotId::Form, "piece", Value::Choice("bucket".into()));
+    driven(&mut scene, bucket, "pin");
+    set(&mut scene, bucket, SlotId::Moves, "catches", Value::Bool(true));
+    set(&mut scene, bucket, SlotId::Moves, "tips_to", Value::Number(100.0));
+    let basin = block(&mut scene, &reg, Vec2::new(150.0, 0.0), 160.0, 1.0);
+    set(&mut scene, basin, SlotId::Form, "piece", Value::Choice("basin".into()));
+    driven(&mut scene, basin, "free");
+    set(&mut scene, basin, SlotId::Moves, "catches", Value::Bool(true));
+    let ramp = block(&mut scene, &reg, Vec2::new(0.0, 250.0), 80.0, 1.0);
+    set(&mut scene, ramp, SlotId::Form, "piece", Value::Choice("ramp".into()));
+    driven(&mut scene, ramp, "pin");
+    set(&mut scene, ramp, SlotId::Moves, "catches", Value::Bool(true));
+    let s = setup(&scene, &reg);
+    assert_eq!(s.movers.len(), 3);
+    let lean = TIP_LEAN.to_radians();
+    assert!((s.poses_at(0.0)[0].turn - lean).abs() < 1e-6, "it starts at its rest");
+    let d = s.driven();
+    let tipping = d[0].1;
+    let tip = tipping.tip.expect("it tips");
+    assert_eq!((tip.when, tip.liquid), (0.8, 1.0));
+    assert!((tip.lean - lean).abs() < 1e-6);
+    let (lo, hi) = tipping.stops.expect("its stops");
+    assert!(lo == 0.0 && (hi - (100.0 - TIP_LEAN).to_radians()).abs() < 1e-5, "{lo} {hi}");
+    let cup = tipping.cup.expect("a cup");
+    assert!(cup.contains(Vec2::ZERO) && cup.area() > 0.5 * 160.0 * 160.0 * 0.5, "its room: {:?}", cup.corners);
+    // Its pin: on its middle line, a little over its middle; the stage shows it where it starts.
+    let solid = &s.solids[s.movers[0]];
+    let pin = solid.tip_pin(4.0, 1.0).expect("a pin");
+    assert!(pin.x.abs() < 0.5 && pin.y.abs() < 40.0, "{pin}");
+    let Some(JointGuide::Pin(shown)) = solid.joint_guide(1.0) else { panic!("a pin shown") };
+    assert!((shown - s.poses_at(0.0)[0].to_world(pin)).length() < 1e-3, "{shown}");
+    // A heavier liquid tips it with less in it: its pin is nearer the liquid.
+    assert!(solid.tip_pin(4.0, 3.0).unwrap().y < pin.y);
+    // Free: it catches and doesn't tip.
+    assert!(d[1].1.cup.is_some() && d[1].1.tip.is_none() && d[1].1.stops.is_none());
+    assert_eq!(s.poses_at(0.0)[1].turn, 0.0);
+    // No room: nothing caught, and the stage says so.
+    assert!(d[2].1.cup.is_none() && d[2].1.tip.is_none());
+    assert_eq!(s.note_for(ramp), Some(CATCHES_ONLY_BOWLS));
+    assert_eq!(s.note_for(bucket), None);
+    // Flipped, it tips the other way.
+    set(&mut scene, bucket, SlotId::Form, "flip", Value::Bool(true));
+    let s = setup(&scene, &reg);
+    assert!((s.poses_at(0.0)[0].turn + lean).abs() < 1e-6);
+    let flipped = s.driven()[0].1;
+    let (lo, hi) = flipped.stops.unwrap();
+    assert!(hi == 0.0 && (lo + (100.0 - TIP_LEAN).to_radians()).abs() < 1e-5, "{lo} {hi}");
+    assert!((flipped.tip.unwrap().lean + lean).abs() < 1e-6);
+}
+
+/// A moved Motor key remakes a final from the key before it, any other Driven change from the start.
+#[test]
+fn a_moved_motor_key_changes_the_water_from_the_key_before() {
+    let reg = crate::registry();
+    let mut scene = water_scene(&reg);
+    carve(&mut scene, vec![hole([0.0, 0.0], 300.0)]);
+    let id = block(&mut scene, &reg, Vec2::ZERO, 80.0, 1.0);
+    driven(&mut scene, id, "pin");
+    let motor = Address { thing: id, slot: Some(SlotId::Moves), key: "motor".into() };
+    for t in [1.0, 2.0, 3.0] {
+        scene.set_key(&reg, &motor, t, Value::Number(t)).unwrap();
+    }
+    let inputs = |scene: &Scene| WaterSetup::final_of(scene, &bpe_core::resolve(scene, &reg)).inputs();
+    let base = inputs(&scene);
+    let mut moved = scene.clone();
+    moved.set_key(&reg, &motor, 3.0, Value::Number(-1.0)).unwrap();
+    assert_eq!(base.earliest_change(&inputs(&moved)), Some(2.0), "from the key before the one moved");
+    let mut heavier = scene.clone();
+    set(&mut heavier, id, SlotId::Moves, "weight", Value::Number(2.0));
+    assert_eq!(base.earliest_change(&inputs(&heavier)), Some(0.0));
+    assert_eq!(base.earliest_change(&inputs(&scene)), None);
 }

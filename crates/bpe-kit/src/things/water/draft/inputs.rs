@@ -90,10 +90,11 @@ impl WaterSetup {
             part("course".into(), 0.0, |h| {
                 self.strokes.hash64().hash(h);
                 for s in &self.solids {
-                    (s.id, s.kind, s.at.x.to_bits(), s.at.y.to_bits(), s.turn.to_bits()).hash(h);
+                    (s.id, s.kind, s.at.x.to_bits(), s.at.y.to_bits(), s.turn.to_bits(), s.motion()).hash(h);
                     s.form.hash_into(None, h);
                     s.material.hash_into(Some(&["wetting"]), h);
                 }
+                self.movers.hash(h);
                 Vec::new()
             }),
             part("rock".into(), 0.0, |h| self.rock.describe(Some(&["wetting"]), h)),
@@ -105,6 +106,12 @@ impl WaterSetup {
                 Vec::new()
             }),
         ];
+        // (Each moving part's keys: a moved key remakes from the key before it, a Driven part's
+        // Motor's too; any other Driven setting from the start.)
+        for (k, &i) in self.movers.iter().enumerate() {
+            let s = &self.solids[i];
+            parts.push(part(format!("mover:{k}"), 0.0, |h| s.moves.describe(Some(s.moves_keys()), h)));
+        }
         for (k, l) in self.liquids.iter().enumerate() {
             parts.push(part(format!("liquid:{k}"), 0.0, |h| {
                 l.id.hash(h);

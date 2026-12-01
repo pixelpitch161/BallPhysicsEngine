@@ -22,7 +22,8 @@
 //!   the extras and wet marks on a final (`LOOK_ONLY=water-extras`), and the eight ready-made looks on a final
 //!   (`LOOK_ONLY=water-looks`; `LOOK_SCENES=<folder>` saves each look's scene file there, to render), and the
 //!   ready-made liquids in nine basins (`LOOK_ONLY=water-liquids`), and Honey poured, on a ledge and thrown at a
-//!   wall every half second (`LOOK_ONLY=water-thick`).
+//!   wall every half second (`LOOK_ONLY=water-thick`), and moving parts on a final (`LOOK_ONLY=water-moving`),
+//!   and parts the water drives (`LOOK_ONLY=water-driven`), and a bucket that tips (`LOOK_ONLY=water-buckets`).
 //! - `LOOK_TAKES`: a folder the extras' and the looks' finals are kept in, so a change to the look draws again
 //!   without making it again (about 20 minutes on the cloud's software card).
 
@@ -1560,6 +1561,391 @@ fn water_extras_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u
     out
 }
 
+/// Water mode part 5b's driven parts at full size (`LOOK_ONLY=water-driven`): a final made at Coarse detail (3 px)
+/// for 2.5 s of a carved chamber a third full, a tap pouring onto a pinned Wheel, a Float (Weight 0.5) dropped into
+/// the pool, and a Gate pinned at its top holding a shelf of water, pushed open by it and sprung shut, under a Spot,
+/// drawn from the take at 1 s and 2.5 s with each part where the water moved it (`water-driven-1s`,
+/// `water-driven-2.5s`). Look for a part sinking into the rock or into the water's top, water leaking through a
+/// part as it moves, and a float shaking at rest.
+fn water_driven_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8>)> {
+    use bpe_kit::modules::water::{LineEnds, WallLine};
+    use bpe_kit::things::water::finals::Finals;
+    use bpe_kit::things::water::make::{MakeFinal, MakeProgress};
+    use bpe_kit::things::water::{LIQUID, PIECE, POUR, WALL, course_of, new_water_scene};
+    use bpe_water::draw::look::{Lamp, LampKind};
+    use bpe_water::draw::wet::HeldWet;
+    use bpe_water::draw::{LookDraw, LookGpu, StoredDrops, View};
+    use bpe_water::take::{Chunk, FrameCodec, chunk};
+    if !wanted("water-driven", only) {
+        return Vec::new();
+    }
+    let reg = kit().registry;
+    let mut scene = new_water_scene(&reg, "Driven parts");
+    scene.things.get_mut(&ThingId::ROOT).unwrap().params.set("duration", Value::Number(2.5));
+    let water = scene.card_mut(ThingId::ROOT, SlotId::Water).unwrap();
+    water.params.set("final_detail", Value::Choice("coarse".into()));
+    let course = course_of(&scene).unwrap();
+    let r = 540.0 - 24.0;
+    let chamber = bpe_core::Stroke {
+        points: vec![[0.0, -960.0 + 24.0 + r], [0.0, 960.0 - 24.0 - r]],
+        size: r,
+        strength: 1.0,
+        square: true,
+        ..Default::default()
+    };
+    let carved = Value::Strokes(bpe_core::Strokes { list: vec![chamber] });
+    scene.card_mut(course, SlotId::Form).unwrap().params.set("carved", carved);
+    bpe_kit::add_thing(&mut scene, &reg, LIQUID, ThingId::ROOT).unwrap();
+    let add = |scene: &mut Scene, kind: &str, at: Vec2| {
+        let id = bpe_kit::add_thing(scene, &reg, kind, ThingId::ROOT).unwrap();
+        scene.things.get_mut(&id).unwrap().transform.position = at;
+        id
+    };
+    let fill_at = |scene: &mut Scene, lo: Vec2, hi: Vec2| {
+        let fill = add(scene, POUR, 0.5 * (lo + hi));
+        let main = &mut scene.card_mut(fill, SlotId::Main).unwrap().params;
+        main.set("kind", Value::Choice("fill_at_the_start".into()));
+        main.set("fill_size", Value::Vec2((hi - lo).to_array()));
+    };
+    // (The pool a third full, and the shelf's water held by the gate.)
+    fill_at(&mut scene, Vec2::new(-r, 936.0 - 1872.0 / 3.0), Vec2::new(r, 936.0));
+    fill_at(&mut scene, Vec2::new(50.0, -500.0), Vec2::new(500.0, -320.0));
+    let shelf = add(&mut scene, WALL, Vec2::new(268.0, -300.0));
+    let line = WallLine {
+        points: vec![[-248.0, 0.0], [248.0, 0.0]],
+        thickness: 24.0,
+        curved: false,
+        ends: LineEnds::Round,
+        cuts: false,
+    };
+    scene.card_mut(shelf, SlotId::Form).unwrap().params = line.to_params();
+    let tap = add(&mut scene, POUR, Vec2::new(-330.0, -880.0));
+    scene.card_mut(tap, SlotId::Main).unwrap().params.set("width", Value::Number(60.0));
+    let piece = |scene: &mut Scene, kind: &str, at: Vec2, size: [f32; 2], colour: [u8; 3], moves: &[(&str, Value)]| {
+        let id = add(scene, PIECE, at);
+        let form = &mut scene.card_mut(id, SlotId::Form).unwrap().params;
+        form.set("piece", Value::Choice(kind.into()));
+        form.set("size", Value::Vec2(size));
+        let [r, g, b] = colour;
+        scene.card_mut(id, SlotId::Material).unwrap().params.set("colour", Value::Color(bpe_core::Color::rgb(r, g, b)));
+        let card = &mut scene.card_mut(id, SlotId::Moves).unwrap().params;
+        card.set("moves", Value::Choice("driven".into()));
+        for (key, v) in moves {
+            card.set(key, v.clone());
+        }
+    };
+    piece(
+        &mut scene,
+        "wheel",
+        Vec2::new(-250.0, -380.0),
+        [300.0, 300.0],
+        [200, 60, 50],
+        &[("joint", Value::Choice("pin".into())), ("drag", Value::Number(0.2))],
+    );
+    piece(
+        &mut scene,
+        "float",
+        Vec2::new(250.0, 120.0),
+        [200.0, 80.0],
+        [220, 150, 60],
+        &[("weight", Value::Number(0.5))],
+    );
+    piece(
+        &mut scene,
+        "gate",
+        Vec2::new(32.0, -414.0),
+        [20.0, 200.0],
+        [120, 140, 170],
+        &[
+            ("joint", Value::Choice("pin".into())),
+            ("pin_at", Value::Vec2([0.0, -100.0])),
+            ("stops", Value::Bool(true)),
+            ("stop_low", Value::Number(0.0)),
+            ("stop_high", Value::Number(75.0)),
+            ("spring", Value::Number(0.3)),
+        ],
+    );
+    let resolved = bpe_core::resolve(&scene, &reg);
+    let make = MakeFinal::of(&scene, &resolved, 2.5);
+    let kept = std::env::var_os("LOOK_TAKES").map(std::path::PathBuf::from);
+    let finals = Finals::at(
+        kept.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("bpe-look-driven-{}", std::process::id()))),
+    );
+    if kept.is_none() {
+        std::fs::remove_dir_all(finals.dir()).ok();
+    }
+    let water_gpu = bpe_water::WaterGpu::new(&gpu.device, &gpu.queue);
+    let started = std::time::Instant::now();
+    let head = make.make(&water_gpu, &finals, &MakeProgress::default(), &AtomicBool::new(false)).unwrap();
+    eprintln!("water-driven: made in {:.0} s", started.elapsed().as_secs_f32());
+    let dir = finals.take_dir(head.print);
+    let layout = head.layout();
+    let movers = make.setup.movers().expect("three parts move");
+    let mut drawing =
+        LookDraw::new(LookGpu::new(&gpu.device, &gpu.queue), &make.setup.field(), make.setup.numbers().wall_off);
+    let mut stored = StoredDrops::new(&gpu.device, &gpu.queue, &[]);
+    let mut wet = HeldWet::default();
+    let spot = Lamp { kind: LampKind::Spot, place: Vec2::new(100.0, -900.0), spread: 90.0, ..Lamp::default() };
+    let view = View::screen(1.0);
+    let mut out = Vec::new();
+    for (name, second, moment) in [("1s", 1u32, 0usize), ("2.5s", 2, 29)] {
+        let mut c = Chunk::open(&dir, second).unwrap();
+        let frame = FrameCodec::new().decode(&c.bytes(moment).unwrap(), &layout).unwrap();
+        stored.set(&gpu.device, &gpu.queue, &frame.xv, &frame.kinds, &frame.mixes);
+        let poses = frame.poses_at(0.0);
+        eprintln!("water-driven {name}: {poses:?}");
+        drawing.set_movers(&movers, &poses);
+        let time = f64::from(second) + moment as f64 / 60.0;
+        let marks = std::sync::Arc::new(chunk::read_wet(&dir, second, layout.nodes()).unwrap());
+        let mut look = bpe_kit::things::water::look::look_of(&scene, &resolved, time);
+        look.lamps = vec![spot.clone()];
+        look.light.ambient = 0.35;
+        wet.give(&gpu.device, &gpu.queue, layout, Some(&(marks, 60 * second + moment as u32)), &mut drawing);
+        drawing.draw(&stored.buffers(), &view, &look);
+        out.push((format!("water-driven-{name}"), drawing.read()));
+    }
+    eprintln!("water-driven: {} drops at {} px", head.drops, make.setup.cell);
+    if kept.is_none() {
+        std::fs::remove_dir_all(finals.dir()).ok();
+    }
+    out
+}
+
+/// Water mode part 5c's tipping bucket at full size (`LOOK_ONLY=water-buckets`): a final made at Coarse detail
+/// (3 px) for 4.5 s of a carved room with a Driven Bucket on a Pin with Catches liquid on (as a Bucket made Driven
+/// gets it) under a tap, under a Spot, drawn from the take as it is fullest before it tips, as it has tipped the
+/// furthest, and at the end (`water-buckets-full`, `-tipped`, `-end`). Look for water leaking through the bucket's
+/// walls, a seam between the bucket and its water, water standing off its walls, and the water in it not moving
+/// with it as it tips.
+fn water_buckets_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8>)> {
+    use bpe_kit::things::water::finals::Finals;
+    use bpe_kit::things::water::make::{MakeFinal, MakeProgress};
+    use bpe_kit::things::water::{LIQUID, PIECE, POUR, course_of, new_water_scene};
+    use bpe_water::draw::look::{Lamp, LampKind};
+    use bpe_water::draw::wet::HeldWet;
+    use bpe_water::draw::{LookDraw, LookGpu, StoredDrops, View};
+    use bpe_water::take::{Chunk, FrameCodec, chunk};
+    if !wanted("water-buckets", only) {
+        return Vec::new();
+    }
+    let reg = kit().registry;
+    let mut scene = new_water_scene(&reg, "Tipping bucket");
+    let length = 4.5;
+    scene.things.get_mut(&ThingId::ROOT).unwrap().params.set("duration", Value::Number(length));
+    let water = scene.card_mut(ThingId::ROOT, SlotId::Water).unwrap();
+    water.params.set("final_detail", Value::Choice("coarse".into()));
+    let course = course_of(&scene).unwrap();
+    let room = bpe_core::Stroke {
+        points: vec![[0.0, -400.0], [0.0, 500.0]],
+        size: 420.0,
+        strength: 1.0,
+        square: true,
+        ..Default::default()
+    };
+    let carved = Value::Strokes(bpe_core::Strokes { list: vec![room] });
+    scene.card_mut(course, SlotId::Form).unwrap().params.set("carved", carved);
+    bpe_kit::add_thing(&mut scene, &reg, LIQUID, ThingId::ROOT).unwrap();
+    let add = |scene: &mut Scene, kind: &str, at: Vec2| {
+        let id = bpe_kit::add_thing(scene, &reg, kind, ThingId::ROOT).unwrap();
+        scene.things.get_mut(&id).unwrap().transform.position = at;
+        id
+    };
+    let tap = add(&mut scene, POUR, Vec2::new(-20.0, -700.0));
+    scene.card_mut(tap, SlotId::Main).unwrap().params.set("width", Value::Number(50.0));
+    let bucket = add(&mut scene, PIECE, Vec2::new(0.0, -250.0));
+    let form = &mut scene.card_mut(bucket, SlotId::Form).unwrap().params;
+    form.set("piece", Value::Choice("bucket".into()));
+    form.set("size", Value::Vec2([260.0, 280.0]));
+    scene
+        .card_mut(bucket, SlotId::Material)
+        .unwrap()
+        .params
+        .set("colour", Value::Color(bpe_core::Color::rgb(200, 120, 50)));
+    let card = &mut scene.card_mut(bucket, SlotId::Moves).unwrap().params;
+    card.set("moves", Value::Choice("driven".into()));
+    for (key, v) in bpe_kit::modules::water::pieces::driven_defaults(bpe_kit::modules::water::PieceKind::Bucket) {
+        card.set(key, v);
+    }
+    let resolved = bpe_core::resolve(&scene, &reg);
+    let make = MakeFinal::of(&scene, &resolved, length);
+    let kept = std::env::var_os("LOOK_TAKES").map(std::path::PathBuf::from);
+    let finals = Finals::at(
+        kept.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("bpe-look-buckets-{}", std::process::id()))),
+    );
+    if kept.is_none() {
+        std::fs::remove_dir_all(finals.dir()).ok();
+    }
+    let water_gpu = bpe_water::WaterGpu::new(&gpu.device, &gpu.queue);
+    let started = std::time::Instant::now();
+    let head = make.make(&water_gpu, &finals, &MakeProgress::default(), &AtomicBool::new(false)).unwrap();
+    eprintln!("water-buckets: made in {:.0} s", started.elapsed().as_secs_f32());
+    let dir = finals.take_dir(head.print);
+    let layout = head.layout();
+    let movers = make.setup.movers().expect("the bucket moves");
+    // (Its turn every tenth of a second: its furthest tip, and the last moment before it that it leaned under half as
+    // far, full and going over. A tall tap's stream can rock it partway early, so not its first move.)
+    let mut codec = FrameCodec::new();
+    let last = (length * 60.0) as u32 - 1;
+    let mut turn_at = |frame: u32| {
+        let mut c = Chunk::open(&dir, frame / 60).unwrap();
+        codec.decode(&c.bytes((frame % 60) as usize).unwrap(), &layout).unwrap().poses_at(0.0)[0].turn
+    };
+    let rest = turn_at(0);
+    let turns: Vec<(u32, f32)> = (0..=last).step_by(6).map(|f| (f, turn_at(f))).collect();
+    eprintln!("water-buckets: turns {turns:?}");
+    let far = |t: f32| (t - rest).abs();
+    let (tipped, most) = turns.iter().copied().max_by(|a, b| far(a.1).total_cmp(&far(b.1))).unwrap_or((last, rest));
+    let full = turns.iter().rfind(|(f, t)| *f < tipped && far(*t) < 0.5 * far(most)).map_or(0, |(f, _)| *f);
+    let mut drawing =
+        LookDraw::new(LookGpu::new(&gpu.device, &gpu.queue), &make.setup.field(), make.setup.numbers().wall_off);
+    let mut stored = StoredDrops::new(&gpu.device, &gpu.queue, &[]);
+    let mut wet = HeldWet::default();
+    let spot = Lamp { kind: LampKind::Spot, place: Vec2::new(100.0, -900.0), spread: 90.0, ..Lamp::default() };
+    let view = View::screen(1.0);
+    let mut out = Vec::new();
+    for (name, frame) in [("full", full), ("tipped", tipped), ("end", last)] {
+        let (second, moment) = (frame / 60, (frame % 60) as usize);
+        let mut c = Chunk::open(&dir, second).unwrap();
+        let decoded = codec.decode(&c.bytes(moment).unwrap(), &layout).unwrap();
+        stored.set(&gpu.device, &gpu.queue, &decoded.xv, &decoded.kinds, &decoded.mixes);
+        let poses = decoded.poses_at(0.0);
+        eprintln!("water-buckets {name} (frame {frame}): {poses:?}");
+        drawing.set_movers(&movers, &poses);
+        let time = f64::from(frame) / 60.0;
+        let marks = std::sync::Arc::new(chunk::read_wet(&dir, second, layout.nodes()).unwrap());
+        let mut look = bpe_kit::things::water::look::look_of(&scene, &resolved, time);
+        look.lamps = vec![spot.clone()];
+        look.light.ambient = 0.35;
+        wet.give(&gpu.device, &gpu.queue, layout, Some(&(marks, frame)), &mut drawing);
+        drawing.draw(&stored.buffers(), &view, &look);
+        out.push((format!("water-buckets-{name}"), drawing.read()));
+    }
+    eprintln!("water-buckets: {} drops at {} px", head.drops, make.setup.cell);
+    if kept.is_none() {
+        std::fs::remove_dir_all(finals.dir()).ok();
+    }
+    out
+}
+
+/// Water mode part 5a's moving parts at full size (`LOOK_ONLY=water-moving`): a final made at Coarse detail (3 px)
+/// for 2 s of a carved chamber a quarter full, a shelf of water held by a Keyframed gate that lifts at 0.5 s, a
+/// Keyframed bar turning under it and a Keyframed paddle sweeping the pool, under a Spot, drawn from the take at
+/// 1 s and 2 s with each part where the take kept it and its wet marks (`water-moving-1s`, `water-moving-2s`).
+/// Look for seams where a part meets the rock or the water, a part's texture staying put while it moves, and
+/// light leaking under a moved part.
+fn water_moving_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8>)> {
+    use bpe_core::Address;
+    use bpe_kit::modules::water::{LineEnds, WallLine};
+    use bpe_kit::things::water::finals::Finals;
+    use bpe_kit::things::water::make::{MakeFinal, MakeProgress};
+    use bpe_kit::things::water::{LIQUID, PIECE, POUR, WALL, course_of, new_water_scene};
+    use bpe_water::draw::look::{Lamp, LampKind};
+    use bpe_water::draw::wet::HeldWet;
+    use bpe_water::draw::{LookDraw, LookGpu, StoredDrops, View};
+    use bpe_water::take::{Chunk, FrameCodec, chunk};
+    if !wanted("water-moving", only) {
+        return Vec::new();
+    }
+    let reg = kit().registry;
+    let mut scene = new_water_scene(&reg, "Moving parts");
+    scene.things.get_mut(&ThingId::ROOT).unwrap().params.set("duration", Value::Number(2.0));
+    let water = scene.card_mut(ThingId::ROOT, SlotId::Water).unwrap();
+    water.params.set("final_detail", Value::Choice("coarse".into()));
+    let course = course_of(&scene).unwrap();
+    let r = 540.0 - 24.0;
+    let chamber = bpe_core::Stroke {
+        points: vec![[0.0, -960.0 + 24.0 + r], [0.0, 960.0 - 24.0 - r]],
+        size: r,
+        strength: 1.0,
+        square: true,
+        ..Default::default()
+    };
+    let carved = Value::Strokes(bpe_core::Strokes { list: vec![chamber] });
+    scene.card_mut(course, SlotId::Form).unwrap().params.set("carved", carved);
+    bpe_kit::add_thing(&mut scene, &reg, LIQUID, ThingId::ROOT).unwrap();
+    let mut add = |scene: &mut Scene, kind: &str, at: Vec2| {
+        let id = bpe_kit::add_thing(scene, &reg, kind, ThingId::ROOT).unwrap();
+        scene.things.get_mut(&id).unwrap().transform.position = at;
+        id
+    };
+    let fill_at = |scene: &mut Scene, add: &mut dyn FnMut(&mut Scene, &str, Vec2) -> ThingId, lo: Vec2, hi: Vec2| {
+        let fill = add(scene, POUR, 0.5 * (lo + hi));
+        let main = &mut scene.card_mut(fill, SlotId::Main).unwrap().params;
+        main.set("kind", Value::Choice("fill_at_the_start".into()));
+        main.set("fill_size", Value::Vec2((hi - lo).to_array()));
+    };
+    // (The pool a quarter full, and the shelf's water held by the gate.)
+    fill_at(&mut scene, &mut add, Vec2::new(-r, 936.0 - 1872.0 / 4.0), Vec2::new(r, 936.0));
+    fill_at(&mut scene, &mut add, Vec2::new(-500.0, -520.0), Vec2::new(-20.0, -320.0));
+    let shelf = add(&mut scene, WALL, Vec2::new(-258.0, -300.0));
+    let line = WallLine {
+        points: vec![[-258.0, 0.0], [258.0, 0.0]],
+        thickness: 24.0,
+        curved: false,
+        ends: LineEnds::Round,
+        cuts: false,
+    };
+    scene.card_mut(shelf, SlotId::Form).unwrap().params = line.to_params();
+    let piece = |scene: &mut Scene, at: Vec2, size: [f32; 2], colour: [u8; 3], keys: &[(&str, f64, Value)]| {
+        let id = add(scene, PIECE, at);
+        let form = &mut scene.card_mut(id, SlotId::Form).unwrap().params;
+        form.set("piece", Value::Choice("pillar".into()));
+        form.set("size", Value::Vec2(size));
+        let [r, g, b] = colour;
+        scene.card_mut(id, SlotId::Material).unwrap().params.set("colour", Value::Color(bpe_core::Color::rgb(r, g, b)));
+        scene.card_mut(id, SlotId::Moves).unwrap().params.set("moves", Value::Choice("keyframed".into()));
+        for (key, time, v) in keys {
+            let a = Address { thing: id, slot: Some(SlotId::Moves), key: (*key).into() };
+            scene.set_key(&reg, &a, *time, v.clone()).unwrap();
+        }
+    };
+    let up = [("offset", 0.5, Value::Vec2([0.0, 0.0])), ("offset", 1.0, Value::Vec2([0.0, -300.0]))];
+    piece(&mut scene, Vec2::new(15.0, -430.0), [30.0, 260.0], [120, 140, 170], &up);
+    let turning = [("turn", 0.0, Value::Number(0.0)), ("turn", 2.0, Value::Number(180.0))];
+    piece(&mut scene, Vec2::new(150.0, 100.0), [360.0, 24.0], [200, 60, 50], &turning);
+    let sweep = [("offset", 0.0, Value::Vec2([0.0, 0.0])), ("offset", 2.0, Value::Vec2([650.0, 0.0]))];
+    piece(&mut scene, Vec2::new(-350.0, 700.0), [40.0, 380.0], [220, 150, 60], &sweep);
+    let resolved = bpe_core::resolve(&scene, &reg);
+    let make = MakeFinal::of(&scene, &resolved, 2.0);
+    let kept = std::env::var_os("LOOK_TAKES").map(std::path::PathBuf::from);
+    let finals = Finals::at(
+        kept.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("bpe-look-moving-{}", std::process::id()))),
+    );
+    if kept.is_none() {
+        std::fs::remove_dir_all(finals.dir()).ok();
+    }
+    let water_gpu = bpe_water::WaterGpu::new(&gpu.device, &gpu.queue);
+    let head = make.make(&water_gpu, &finals, &MakeProgress::default(), &AtomicBool::new(false)).unwrap();
+    let dir = finals.take_dir(head.print);
+    let layout = head.layout();
+    let movers = make.setup.movers().expect("three parts move");
+    let mut drawing =
+        LookDraw::new(LookGpu::new(&gpu.device, &gpu.queue), &make.setup.field(), make.setup.numbers().wall_off);
+    let mut stored = StoredDrops::new(&gpu.device, &gpu.queue, &[]);
+    let mut wet = HeldWet::default();
+    let spot = Lamp { kind: LampKind::Spot, place: Vec2::new(100.0, -900.0), spread: 90.0, ..Lamp::default() };
+    let view = View::screen(1.0);
+    let mut out = Vec::new();
+    for second in [1u32, 2] {
+        let mut c = Chunk::open(&dir, second).unwrap();
+        let frame = FrameCodec::new().decode(&c.bytes(0).unwrap(), &layout).unwrap();
+        stored.set(&gpu.device, &gpu.queue, &frame.xv, &frame.kinds, &frame.mixes);
+        drawing.set_movers(&movers, &frame.poses_at(0.0));
+        let marks = std::sync::Arc::new(chunk::read_wet(&dir, second, layout.nodes()).unwrap());
+        let mut look = bpe_kit::things::water::look::look_of(&scene, &resolved, f64::from(second));
+        look.lamps = vec![spot.clone()];
+        look.light.ambient = 0.35;
+        wet.give(&gpu.device, &gpu.queue, layout, Some(&(marks, 60 * second)), &mut drawing);
+        drawing.draw(&stored.buffers(), &view, &look);
+        out.push((format!("water-moving-{second}s"), drawing.read()));
+    }
+    eprintln!("water-moving: {} drops at {} px", head.drops, make.setup.cell);
+    if kept.is_none() {
+        std::fs::remove_dir_all(finals.dir()).ok();
+    }
+    out
+}
+
 /// Water mode part 6c's ready-made looks at full size (`LOOK_ONLY=water-looks`): one demo course (a carved chamber,
 /// a pool a quarter full, a tap pouring onto a Ramp that spills into a Basin over the pool), made once at Coarse
 /// detail for 3 s and drawn at 2 s from its take in each look, set with `apply_look` (`water-looks-<look>`).
@@ -2022,7 +2408,10 @@ fn render_at_full_size() {
         .chain(water_looks_pictures(&gpu, &only))
         .chain(water_liquids_pictures(&gpu, &only))
         .chain(water_thick_pictures(&gpu, &only))
-        .chain(water_ferrofluid_pictures(&gpu, &only));
+        .chain(water_ferrofluid_pictures(&gpu, &only))
+        .chain(water_moving_pictures(&gpu, &only))
+        .chain(water_driven_pictures(&gpu, &only))
+        .chain(water_buckets_pictures(&gpu, &only));
     for (name, pixels) in water.chain(finals) {
         thumbs.push((name.clone(), save_all(&dir, &name, &pixels)));
         count += 1;

@@ -12,6 +12,10 @@ use super::drains::MOST_DRAINS;
 pub const MOST_POURS: usize = 64;
 /// Reports on their way back at once.
 pub(super) const SLOTS: usize = 3;
+/// The words of the water's push on the driven parts in a report: `PUSH_WORDS` (16) for each of
+/// the most moving parts (movers.wgsl).
+pub const PUSH_WORDS: usize = 16;
+pub(super) const PUSHES: usize = PUSH_WORDS * crate::parts::MOST_MOVERS;
 
 /// What the card reports at the end of a frame. Matches `Report` in report.wgsl.
 #[repr(C)]
@@ -32,6 +36,9 @@ pub struct Report {
     pub spout: [f32; MOST_POURS],
     /// The liquid's drops each drain took in the frame.
     pub drained: [u32; MOST_DRAINS],
+    /// The water's push on each driven part over the frame (part 5b): [`PUSH_WORDS`] words a moving
+    /// part, eight 64-bit whole numbers (low word first), as [`Pushes`] reads them.
+    pub movers: [u32; PUSHES],
 }
 
 impl Report {
@@ -42,7 +49,16 @@ impl Report {
     }
 
     fn of(live: u32) -> Report {
-        Report { fastest: 0, live, deep: 0, air: 0, liquid: 0, spout: [0.0; MOST_POURS], drained: [0; MOST_DRAINS] }
+        Report {
+            fastest: 0,
+            live,
+            deep: 0,
+            air: 0,
+            liquid: 0,
+            spout: [0.0; MOST_POURS],
+            drained: [0; MOST_DRAINS],
+            movers: [0; PUSHES],
+        }
     }
 }
 
@@ -91,6 +107,8 @@ pub(super) struct Clock {
     /// What each drain took in that report's frame, and how much of it went to the tank.
     pub(super) drained: [u32; MOST_DRAINS],
     pub(super) fed: u64,
+    /// The water's push on the driven parts in that report.
+    pub(super) pushes: Box<[u32; PUSHES]>,
 }
 
 impl Clock {
@@ -127,6 +145,7 @@ impl Clock {
             last_steps: 0,
             drained: [0; MOST_DRAINS],
             fed: 0,
+            pushes: Box::new([0; PUSHES]),
         }
     }
 
@@ -230,6 +249,7 @@ impl Clock {
         self.air = 0;
         self.drained = [0; MOST_DRAINS];
         self.fed = 0;
+        *self.pushes = [0; PUSHES];
         let mut go = 0;
         if k >= 2
             && let Some((report, count, poured, feeds)) = self.report_of(device, k - 2)
@@ -241,6 +261,7 @@ impl Clock {
             self.spouts = report.spout;
             self.deep = report.deep;
             self.air = report.air;
+            *self.pushes = report.movers;
             // (The dead at the end of frame k - 2, less those let go at the last boundary: they were
             // among them.)
             go = count.saturating_sub(report.live).saturating_sub(self.let_go);
@@ -286,6 +307,7 @@ impl Clock {
             last_steps: self.last_steps,
             drained: self.drained,
             fed: self.fed,
+            pushes: self.pushes.clone(),
         }
     }
 
@@ -313,6 +335,7 @@ impl Clock {
         self.last_steps = state.last_steps;
         self.drained = state.drained;
         self.fed = state.fed;
+        self.pushes.clone_from(&state.pushes);
     }
 
     /// The host's side of this clock, for a copy (every report read back first).
@@ -330,6 +353,7 @@ impl Clock {
         to.last_steps = self.last_steps;
         to.drained = self.drained;
         to.fed = self.fed;
+        to.pushes.clone_from(&self.pushes);
     }
 }
 
@@ -349,6 +373,7 @@ pub(super) struct ClockState {
     last_steps: u32,
     drained: [u32; MOST_DRAINS],
     fed: u64,
+    pushes: Box<[u32; PUSHES]>,
 }
 
 impl ClockState {
@@ -379,6 +404,7 @@ impl ClockState {
         }
         o.u32(self.fed as u32);
         o.u32((self.fed >> 32) as u32);
+        o.bytes(bytemuck::bytes_of(&*self.pushes));
     }
 
     pub(super) fn read(i: &mut super::state::In) -> anyhow::Result<ClockState> {
@@ -411,6 +437,8 @@ impl ClockState {
             *d = i.u32()?;
         }
         let fed = u64::from(i.u32()?) | (u64::from(i.u32()?) << 32);
+        let pushes: [u32; PUSHES] = bytemuck::try_pod_read_unaligned(&i.bytes()?)
+            .map_err(|_| anyhow::anyhow!("the state's pushes are the wrong size"))?;
         Ok(ClockState {
             recent,
             let_go,
@@ -424,6 +452,49 @@ impl ClockState {
             last_steps,
             drained,
             fed,
+            pushes: Box::new(pushes),
         })
+    }
+}
+
+/// The water's push on each driven part in a report's words (movers.wgsl's sums).
+pub struct Pushes<'a>(pub &'a [u32; PUSHES]);
+
+impl Pushes<'_> {
+    /// Sum `k` (0 to 7) of moving part `m`, as a signed whole number.
+    pub fn sum(&self, m: usize, k: usize) -> i64 {
+        let at = m * PUSH_WORDS + 2 * k;
+        (u64::from(self.0[at]) | (u64::from(self.0[at + 1]) << 32)) as i64
+    }
+
+    /// Moving part `m`'s push over a frame on cells of `cell` pixels: its mean force (water weighing
+    /// 1 a square pixel), its mean turn about its centre of mass, the drops at its faces at the
+    /// frame's end, and the liquid in its cup then.
+    pub fn push(&self, m: usize, cell: f32) -> crate::parts::Push {
+        // (A drop weighs a quarter of a cell's square: four fill a cell.)
+        let drop = f64::from(cell) * f64::from(cell) / 4.0;
+        let over = drop / f64::from(super::FRAME);
+        let force = glam::DVec2::new(self.sum(m, 0) as f64, self.sum(m, 1) as f64) / 1024.0 * over * f64::from(cell);
+        let turn = self.sum(m, 2) as f64 / 64.0 * over * f64::from(cell) * f64::from(cell);
+        // (The liquid in its cup, part 5c: its drops' weights, times their places in the part's own
+        // frame and their distances squared from its middle, in cells, over 64.)
+        let held = self.sum(m, 4) as f64;
+        let caught = if held > 0.0 {
+            let cell = f64::from(cell);
+            crate::parts::Caught {
+                mass: (held / 64.0 * drop) as f32,
+                at: (glam::DVec2::new(self.sum(m, 5) as f64, self.sum(m, 6) as f64) / held * cell).as_vec2(),
+                spread: (self.sum(m, 7) as f64 / 64.0 * drop * cell * cell) as f32,
+            }
+            .sane()
+        } else {
+            crate::parts::Caught::default()
+        };
+        crate::parts::Push {
+            force: force.as_vec2(),
+            turn: turn as f32,
+            touches: self.sum(m, 3).clamp(0, i64::from(u32::MAX)) as u32,
+            caught,
+        }
     }
 }
