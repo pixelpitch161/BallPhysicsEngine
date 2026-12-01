@@ -2134,7 +2134,9 @@ works. One branch, one pull request (9a to 9d).
   tile reads as the whole grid held it (no drops, no pressure, full, no depth share, its solids worked out on the spot
   from the field), so while every drop is inside the ring the water is **the same to the bit** as with every tile live
   (`Numbers::tiles_all`, env `BPE_WATER_TILES_ALL=1`, the test reference). `cs_deep_fresh` empties fresh tiles at a
-  frame's start.
+  frame's start. A body still writes a first frame's numbers as it is made (they went with the old whole-course walls
+  pass): a final's first moment, and the first moment of a final remade from a restart point, are packed by them
+  before any frame is played (`a_final_is_made_and_reads_back` checks the first moment holds the fill).
 - **Trapped air is numbered in the course's row order** (its sums go over the live tiles' rows, not the slots), so a
   slot's number never reaches the water. The shader's depth share is `depth_share_at` (it clashed with the solver's
   `share_of`).

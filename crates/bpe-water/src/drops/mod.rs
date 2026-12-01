@@ -375,8 +375,10 @@ impl Water {
         water
     }
 
-    /// The pressure passes' numbers (twice the level, plus the colour), each at its own slot: once,
-    /// as the body is made. (The solids by cell are worked out as each tile is made.)
+    /// The pressure passes' numbers (twice the level, plus the colour), each at its own slot, and a
+    /// first frame's numbers (what a moment kept before any frame is played packs by: a new body's
+    /// first moment, or a body made from a restart point's): once, as the body is made. (The solids
+    /// by cell are worked out as each tile is made.)
     fn put_ticks(&mut self) {
         let mut ticks = vec![0u8; (TICKS * STEP_ROOM as u32) as usize];
         for k in 0..TICKS {
@@ -384,6 +386,9 @@ impl Water {
             ticks[at..at + 4].copy_from_slice(&k.to_le_bytes());
         }
         self.gpu.queue.write_buffer(&self.step_uniform, u64::from(TICK_SLOT) * STEP_ROOM, &ticks);
+        let n = self.numbers.floor.max(1);
+        let frame = self.frame_gpu(FRAME / n as f32, false, 0.0);
+        self.gpu.queue.write_buffer(&self.frame_uniform, 0, bytemuck::bytes_of(&frame));
     }
 
     /// Writes the tiles' uniforms when they changed.
