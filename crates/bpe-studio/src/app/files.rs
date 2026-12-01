@@ -14,6 +14,8 @@ impl Studio {
         // And a mixer card, for its sound.
         bpe_kit::ensure_mixer(&mut scene, &self.kit.registry);
         self.saved = scene.clone();
+        // (Auto draft detail picks again for the new scene.)
+        self.water_draft.auto.forget_scene();
         self.scene = scene;
         self.path = path;
         self.history = History::default();
@@ -43,7 +45,7 @@ impl Studio {
         self.particle_print = bpe_runtime::beside_fingerprint(ball, ball_resolved, &self.kit.sims);
         self.particle_job = ParticleJob::start_if_wanted(ball, ball_resolved, self.kit.sims.clone(), 0.0);
         // The water starts over for the new scene (and stops for a Balls scene).
-        let water = crate::water_mode::draft::WaterRun::setup_of(&self.scene, &self.resolved);
+        let water = self.water_draft.setup_of(&self.scene, &self.resolved);
         self.water_draft.set(water, self.panels.inspector.render.as_ref());
         self.water_final.stale = true;
         // (A make of the scene before goes no further, and exports nothing.)

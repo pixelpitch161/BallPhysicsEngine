@@ -2308,3 +2308,85 @@ exported. The video side is in `docs/notes/video.md` ("Water clips"). The old Li
   water to be worked out.
 - **Making a final from Video mode** happens only through the Export window (Make finals and export); the kept
   scene's inspector says whether its final is made, and Edit scene opens it in Build mode to make it there.
+
+## R1: the draft is the final (as built)
+
+Spec: `docs/superpowers/specs/2026-12-01-water-review-fixes-design.md` (R1); plan:
+`docs/superpowers/plans/water-fixes/r1-the-draft-is-the-final.md` (its Decisions list every call). The review found
+the draft and the final differ at every detail. R1 makes the draft play the final's own water where the card can, and
+makes the final by itself in the background while the scene rests, so the stage shows the final wherever it is made.
+
+- **Auto draft detail** (`bpe-kit modules/water/scene.rs`): Draft detail gains `Auto` (the default: a scene that never
+  set it opens at Auto) and `Very fine` (4 px). `auto_ladder(final)` is 12, 8, 6, 4, 3 px where coarser than the
+  Final cell, then the Final cell itself. Outside the editor (the command line's `--draft`, Video mode's draft clips,
+  posters) Auto is 8 px. `WaterSetup::draft_at(scene, resolved, cell)` is the draft at any cell, and at the Final cell
+  it is `final_of` itself (the same print, so the draft's water is the final's by construction). Every setup's print
+  hashes its cell and its most drops; `WaterSetup.most` is `DRAFT_MOST` (500 k) for a fixed detail and `FINAL_MOST`
+  (8 M) for the final and for Auto's picks, and the draft thread takes the most with each setup
+  (`DraftJob::restart(setup, most)`).
+- **The draft's pace** (`bpe-studio water_mode/pace.rs`, `draft.rs`): the draft thread times each frame: back to back
+  from the end of the last frame (the card's own pace, as `Water::frame` waits for the report two frames back), after a
+  rest from its start to the card finishing it (an empty submit polled with the body's lock let go). The first 10
+  frames of a body are left out; `DraftPace` keeps the slowest whole second's mean ms, drops and steps.
+  `DraftJob::pace()` is `None` until a whole second is timed; a new body starts again.
+- **Auto's picks** (`water_mode/auto.rs`, `auto_ui.rs`; `WaterRun.auto`, kept when the draft stops): never while
+  playing. The first pick for a scene (opened, or its Final detail changed) comes once the final's drops are estimated:
+  with a known card cost the finest rung predicted at most half a frame (`CardCost::predict`: ms a million drop-steps
+  x drops at the cell x steps, `min(32, 128 / cell)`), else 8 px; never a rung `bpe_water::too_big` refuses. When a
+  play stops, and before a physics edit starts the draft over while paused: a slowest second over a frame steps one
+  rung coarser (and marks that rung too slow at these drops), under half a frame one finer unless that rung was found
+  too slow with about as many drops (more than 0.8 of them); no whole second timed, no move. A draft too big for the
+  card at its rung steps coarser at once. The cost learned is kept with the editor's settings for the window's card.
+- **The status line** says `· Water: 52,300 drops (draft 3 px, Auto)`, and at the Final cell `(draft 2 px, Auto: the
+  same as the final)`.
+- **Finals made by themselves** (kit `finals.rs`, `make.rs`): a take made by itself has a `by-itself` file in its
+  folder; Make final (any make not by itself) and an export that uses a whole final remove it. `room_by_itself(budget,
+  needed, spare)` removes the oldest unlocked marked takes (never one spared or being made) until they and the make fit.
+  `MakeProgress.hold` makes a make wait before its next frame (10 ms naps); `paced` waits for the card after each frame.
+- **The final made by itself** (`water_mode/final_job.rs` `WaterFinal::by_itself_frame`, `final_ui.rs`): starts when
+  the switch is on, the scene is a Water scene in Build mode with no export running, nothing is being made, its final
+  isn't whole, it isn't one that's not to make itself (`auto_off`: stopped by hand, failed, or a make by itself that ran
+  to its end), the budget has room, and the scene has rested `QUIET` (1.5 s, no edit and no pointer held) with nothing
+  going on (not playing, no pointer held, no run due, the draft not catching up). It is held while you work and paced
+  always. It stops at once when the scene's final's print changes (worked out per revision while it runs), the switch
+  goes off, Video mode opens, an export starts, or another scene opens. A take an edit stopped is removed once the next
+  make by itself has begun, unless the scene is back at it. Make final asked for meanwhile takes over (`then_make`).
+  Owner's makes behave as before: not held, not paced, not stopped by an edit.
+- **The Finals menu** has **Make the final by itself** and **Room for finals made by themselves** (GB, 2 to 1000, 20 by
+  default), kept in `water-finals-next.txt` in the settings folder with the card's cost (`settings::WaterPrefs`).
+  Words: `· Making the final by itself: 40 %` (` (waiting while you work)` while held), `· The final couldn't make
+  itself: <why>`, `· Final: about <room>, more than the <budget> for finals made by themselves: press Make final to make
+  it`; the Final lane `being made by itself, at 0:01.00`.
+- **The stage** (`stage.rs` `water()`, `final_view::shows_final`): the Draft view shows the final's moment wherever it is
+  made and right for the scene as it is (no pill), the draft elsewhere; the Final view is as before. The draft follows
+  the playhead always. During any make the finals folder is looked in again each second of water made, so made frames
+  appear as they are made.
+
+### Measured on the card
+
+(Filled in from the card job's "Timings on the card" step: `water_final_beside_the_draft`.)
+
+### Tests
+
+- `bpe-kit`: `modules::water` `detail_reads_as_the_design_says`; `draft::tests::the_draft_at_a_cell_and_at_the_final_cell`;
+  `finals::tests::by_itself_takes_are_marked_kept_and_made_room_for`; `tests/water_final.rs`
+  `a_make_by_itself_is_marked_and_make_final_keeps_it`, `a_held_make_waits_and_a_paced_make_makes_the_same_take`, and
+  the ignored timing test `water_final_beside_the_draft`.
+- `bpe-studio`: `water_mode::pace`, `water_mode::auto` (moves, the first pick and the ladder, no whole second no move,
+  too big steps coarser, a rung found too slow), `water_mode::draft::tests` (`the_draft_times_its_frames`,
+  `a_draft_holds_the_most_it_is_given_with_each_setup`), `final_view::tests::draft_view_shows_the_final_where_it_is_made`,
+  `settings` `water_prefs_round_trip_and_default_to_making_finals_by_themselves`, `app::water_tests`
+  `auto_detail_picks_before_plays_and_says_so`, `app::final_tests` (`the_final_makes_itself_when_the_scene_rests`,
+  `an_edit_stops_it_and_a_look_edit_does_not`, `it_holds_while_you_work`,
+  `it_waits_for_video_mode_exports_and_the_switch`, `a_final_too_big_for_the_budget_waits_for_make_final`,
+  `the_finals_menu_has_the_switch_and_the_room`, `an_export_keeps_the_final`,
+  `make_final_takes_over_from_a_make_by_itself`).
+
+### Known, left for later
+
+- **The draft's frames aren't kept as the take** (plan decision 4): the final made by itself makes it separately, so at
+  the Final cell the card works the same water out twice while both run.
+- **The first pick before the card is known** is 8 px; the cost is learned from the first play that times a whole
+  second, and kept for that card only.
+- **Grid costs**: the prediction counts drop-steps only, so a scene with few drops in a big course can be predicted
+  quicker at a fine rung than it plays; the first play stopped moves it back.

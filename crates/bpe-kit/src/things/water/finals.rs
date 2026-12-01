@@ -39,6 +39,9 @@ const STALE: Duration = Duration::from_secs(120);
 const LOCK_EVERY: Duration = Duration::from_secs(20);
 const HEAD: &str = "head.ron";
 const LOCK: &str = "make.lock";
+/// The file that marks a take made by itself (Water fixes R1): the budget for finals made by
+/// themselves may remove it. A take made by an owner's Make final, or exported, has none.
+pub const BY_ITSELF: &str = "by-itself";
 
 /// A take's head.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -311,11 +314,8 @@ impl Finals {
         let dir = self.take_dir(head.print);
         std::fs::create_dir_all(&dir).with_context(|| format!("couldn't make {}", dir.display()))?;
         let lock = dir.join(LOCK);
-        if let Ok(meta) = std::fs::metadata(&lock) {
-            let fresh = meta.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|age| age < STALE);
-            if fresh {
-                anyhow::bail!("This final is being made by another window or the command line.");
-            }
+        if locked(&dir) {
+            anyhow::bail!("This final is being made by another window or the command line.");
         }
         write_whole(&lock, format!("{}", std::process::id()).as_bytes())?;
         let at = from.map_or(0, |(_, f)| f);
@@ -353,6 +353,72 @@ impl Finals {
         let take = TakeDir { dir, head, from: at, locked: Instant::now() };
         take.write_head()?;
         Ok(take)
+    }
+
+    /// Marks the take with `print` as made by itself (its folder must be there).
+    pub fn mark_by_itself(&self, print: u64) {
+        let dir = self.take_dir(print);
+        if dir.is_dir() {
+            write_whole(&dir.join(BY_ITSELF), b"").ok();
+        }
+    }
+
+    /// Keeps the take with `print` for good: the budget for finals made by themselves never
+    /// removes it (Make final asked for it, or an export used it).
+    pub fn keep(&self, print: u64) {
+        std::fs::remove_file(self.take_dir(print).join(BY_ITSELF)).ok();
+    }
+
+    /// Whether the take with `print` was made by itself (and not kept since).
+    pub fn by_itself(&self, print: u64) -> bool {
+        self.take_dir(print).join(BY_ITSELF).is_file()
+    }
+
+    /// The takes made by themselves: print, bytes and when last used, oldest first.
+    fn takes_by_itself(&self) -> Vec<(u64, u64, u64)> {
+        let mut takes: Vec<(u64, u64, u64)> = self
+            .heads()
+            .into_iter()
+            .filter(|h| self.by_itself(h.print))
+            .map(|h| (h.print, dir_size(&self.take_dir(h.print)), h.last_used))
+            .collect();
+        takes.sort_by_key(|t| (t.2, t.0));
+        takes
+    }
+
+    /// The bytes the takes made by themselves take, but those in `except`.
+    pub fn by_itself_bytes(&self, except: &[u64]) -> u64 {
+        self.takes_by_itself().iter().filter(|t| !except.contains(&t.0)).map(|t| t.1).sum()
+    }
+
+    /// Makes room for a make by itself of about `needed` bytes inside `budget` for every final made
+    /// by itself: removes the oldest of them (never one in `spare`, nor one being made) until the
+    /// rest and `needed` fit. Whether they fit.
+    pub fn room_by_itself(&self, budget: u64, needed: u64, spare: &[u64]) -> bool {
+        if needed > budget {
+            return false;
+        }
+        let takes = self.takes_by_itself();
+        let mut bytes: u64 = takes.iter().filter(|t| !spare.contains(&t.0)).map(|t| t.1).sum();
+        for (print, size, _) in takes {
+            if bytes.saturating_add(needed) <= budget {
+                break;
+            }
+            if !spare.contains(&print) && self.clear_by_itself(print) {
+                bytes = bytes.saturating_sub(size);
+            }
+        }
+        bytes.saturating_add(needed) <= budget
+    }
+
+    /// Removes the take with `print` if it was made by itself and no make is writing it. Whether it
+    /// was removed.
+    pub fn clear_by_itself(&self, print: u64) -> bool {
+        let dir = self.take_dir(print);
+        if !self.by_itself(print) || locked(&dir) {
+            return false;
+        }
+        std::fs::remove_dir_all(&dir).is_ok()
     }
 
     /// Notes that the take with `print` was used now (the 30-day clean-up keeps it).
@@ -418,18 +484,29 @@ impl Finals {
 
     /// The bytes every take's files take.
     pub fn size(&self) -> u64 {
-        fn walk(dir: &Path) -> u64 {
-            let Ok(list) = std::fs::read_dir(dir) else { return 0 };
-            list.filter_map(|e| e.ok())
-                .map(|e| match e.metadata() {
-                    Ok(m) if m.is_dir() => walk(&e.path()),
-                    Ok(m) => m.len(),
-                    Err(_) => 0,
-                })
-                .sum()
-        }
-        walk(&self.dir)
+        dir_size(&self.dir)
     }
+}
+
+/// The bytes the files in `dir` and the folders in it take.
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(list) = std::fs::read_dir(dir) else { return 0 };
+    list.filter_map(|e| e.ok())
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => dir_size(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+/// Whether a make holds the take in `dir` (its lock written within [`STALE`]).
+fn locked(dir: &Path) -> bool {
+    std::fs::metadata(dir.join(LOCK))
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|m| m.elapsed().ok())
+        .is_some_and(|age| age < STALE)
 }
 
 fn read_head(dir: &Path) -> Option<TakeHead> {
@@ -656,6 +733,39 @@ mod tests {
         assert!(finals.begin(head.clone(), None).is_err(), "a take being made is refused");
         drop(take);
         assert!(finals.begin(head, None).is_ok(), "and taken once let go");
+        std::fs::remove_dir_all(finals.dir()).ok();
+    }
+
+    /// Finals made by themselves (Water fixes R1): marked, kept, and the oldest removed to make
+    /// room inside their budget, never a kept one, a spared one or one being made.
+    #[test]
+    fn by_itself_takes_are_marked_kept_and_made_room_for() {
+        let finals = folder("by-itself");
+        let day = 86_400;
+        for (print, age) in [(1u64, 3), (2, 2), (3, 1), (4, 4)] {
+            let mut head = made(&finals, print, inputs(1), 1, "card A");
+            head.last_used = now() - age * day;
+            std::fs::write(finals.take_dir(print).join(HEAD), ron::to_string(&head).unwrap()).unwrap();
+            if print != 4 {
+                finals.mark_by_itself(print);
+            }
+        }
+        assert!(finals.by_itself(1) && finals.by_itself(3) && !finals.by_itself(4), "4 is kept");
+        let one = dir_size(&finals.take_dir(1));
+        assert_eq!(finals.by_itself_bytes(&[]), 3 * one);
+        assert_eq!(finals.by_itself_bytes(&[3]), 2 * one);
+        assert!(!finals.room_by_itself(one, one + 1, &[]), "a make bigger than the budget never fits");
+        assert!(finals.head(1).is_some(), "and nothing was removed for it");
+        assert!(finals.room_by_itself(one, one, &[3]), "room for one more beside the spared newest");
+        assert!(finals.head(1).is_none() && finals.head(2).is_none(), "the two older are gone");
+        assert!(finals.head(3).is_some() && finals.head(4).is_some(), "the spared and the kept stay");
+        // (A take being made is never removed.)
+        std::fs::write(finals.take_dir(3).join(LOCK), "1").unwrap();
+        assert!(!finals.clear_by_itself(3) && finals.head(3).is_some());
+        std::fs::remove_file(finals.take_dir(3).join(LOCK)).unwrap();
+        assert!(!finals.clear_by_itself(4), "a kept take is never removed this way");
+        finals.keep(3);
+        assert!(!finals.by_itself(3) && !finals.clear_by_itself(3) && finals.head(3).is_some());
         std::fs::remove_dir_all(finals.dir()).ok();
     }
 

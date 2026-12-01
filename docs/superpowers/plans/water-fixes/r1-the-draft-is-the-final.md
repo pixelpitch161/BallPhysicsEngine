@@ -405,4 +405,22 @@ the card), 10 (`WaterStore`); hand-over `/mnt/project-files/ballphysics/water-fi
 
 ## As built
 
-(Filled in at the end.)
+Built as planned, with these differences (the notes, `docs/notes/water.md` "R1: the draft is the final", have the
+whole as-built summary):
+
+- **The most drops travel with the setup**: `WaterSetup.most` (kit) is `DRAFT_MOST` for a draft at its own detail and
+  `FINAL_MOST` for the final and for `draft_at`, and the print hashes it, so `WaterRun::most_of` wasn't needed;
+  `WaterRun` passes `setup.most` to `DraftJob::start`/`restart`.
+- **Studio glue** for Auto lives in `water_mode/auto_ui.rs` (`Studio::{pick_water_detail, water_frames_played,
+  retune_water_draft, water_prefs, use_water_prefs, save_water_prefs, water_card}`); the first pick runs each frame from
+  `follow_water_final` (and again when the scene's Final detail changes, `AutoDetail::final_is`); a draft too big for
+  the card steps coarser there too. `WaterRun::pace()` reads the thread's pace (tests set `pretend_pace`).
+- **`WaterPrefs`** lives in `settings.rs` with `budget_gb: u32`; `WaterFinal::new` starts with the switch off and
+  `Studio::new` turns it on from the prefs (default on), so tests opt in.
+- **`auto_off` is a list** of prints (stopped by hand, failed, or a make by itself that ran to its end, so a final
+  cleared by hand isn't made again by itself); a budget refusal is remembered per (print, budget) so the folder isn't
+  read every frame (cleared by Clear this scene's final and Clear every final).
+- **Make final while the final makes itself** (`then_make`): the make by itself stops and Make final's starts from where
+  it got to; Make final and export waits for that.
+- **The timing test** prints the draft at each of Auto's cells, the 6 px draft played live alone and beside an owner's,
+  a paced and a held make on a second device, and a make's wall time unpaced and paced.

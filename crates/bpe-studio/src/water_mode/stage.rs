@@ -340,14 +340,17 @@ pub(super) fn water(ui: &Ui, studio: &mut Studio, view: &CourseView, room: Rect)
     update_preview(studio);
     let painter = ui.painter_at(room);
     let look_here = look_now(studio, view);
-    // The Final view: the final's moment, unless it isn't made (the draft shows then).
+    // The draft always follows the playhead, also while the final shows, so leaving the made
+    // stretch never waits for it (Water fixes R1).
+    let target = frame_of(studio.time);
+    if let Some(job) = &studio.water_draft.job {
+        job.follow(target);
+    }
+    // The final's moment where it is made (the Final view: out of date too), else the draft.
     let wf = &mut studio.water_final;
-    let final_shown = match (&wf.found, wf.view) {
-        (Some(found), WaterView::Final) => Some(final_view::shown_at(found, studio.time)),
-        _ => None,
-    };
+    let final_shown = wf.found.as_ref().map(|found| final_view::shown_at(found, studio.time));
     if let Some(shown) = final_shown
-        && shown != FinalShown::NotMade
+        && final_view::shows_final(wf.view, shown)
         && let Some(found) = &wf.found
     {
         let drawn = wf.picture.show(&painter, &render, found, &wf.finals, &look_here, view, studio.time);
@@ -359,8 +362,6 @@ pub(super) fn water(ui: &Ui, studio: &mut Studio, view: &CourseView, room: Rect)
         }
     }
     let job = studio.water_draft.job.as_ref()?;
-    let target = frame_of(studio.time);
-    job.follow(target);
     let restarting = studio.water_draft.setup.as_ref().is_some_and(|s| s.print != job.plays());
     // (Until the new body comes, the old one keeps the look its liquids were numbered for, with
     // the finish as it is now, so Grade mode's changes show meanwhile.)
@@ -385,7 +386,7 @@ pub(super) fn water(ui: &Ui, studio: &mut Studio, view: &CourseView, room: Rect)
         };
         pill(ui, &painter, view.seen_rect().center_top() + vec2(0.0, 14.0), behind);
     }
-    if final_shown == Some(FinalShown::NotMade) {
+    if final_shown == Some(FinalShown::NotMade) && studio.water_final.view == WaterView::Final {
         pill(ui, &painter, view.seen_rect().center_bottom() - vec2(0.0, 14.0), final_view::NOT_MADE.to_owned());
     } else if let Some(note) = studio.water_draft.picture.notes().first() {
         pill(ui, &painter, view.seen_rect().center_bottom() - vec2(0.0, 14.0), note.clone());
@@ -447,7 +448,7 @@ fn update_preview(studio: &mut Studio) {
         }
         return;
     }
-    let Some(setup) = super::draft::WaterRun::setup_of(&studio.scene, &studio.resolved) else { return };
+    let Some(setup) = studio.water_draft.setup_of(&studio.scene, &studio.resolved) else { return };
     let stroke = studio.water_stage.field_version;
     if studio.water_stage.preview.as_ref().is_some_and(|p| p.stroke == stroke && p.print == setup.print) {
         return;
