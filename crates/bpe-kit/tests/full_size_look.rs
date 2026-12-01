@@ -23,7 +23,8 @@
 //!   (`LOOK_ONLY=water-looks`; `LOOK_SCENES=<folder>` saves each look's scene file there, to render), and the
 //!   ready-made liquids in nine basins (`LOOK_ONLY=water-liquids`), and Honey poured, on a ledge and thrown at a
 //!   wall every half second (`LOOK_ONLY=water-thick`), and moving parts on a final (`LOOK_ONLY=water-moving`),
-//!   and parts the water drives (`LOOK_ONLY=water-driven`), and a bucket that tips (`LOOK_ONLY=water-buckets`).
+//!   and parts the water drives (`LOOK_ONLY=water-driven`), and a bucket that tips (`LOOK_ONLY=water-buckets`),
+//!   and a course three screens tall with the camera following the water's front (`LOOK_ONLY=water-tall`).
 //! - `LOOK_TAKES`: a folder the extras' and the looks' finals are kept in, so a change to the look draws again
 //!   without making it again (about 20 minutes on the cloud's software card).
 
@@ -1827,6 +1828,123 @@ fn water_buckets_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<
     out
 }
 
+/// Water mode part 9's big courses at full size (`LOOK_ONLY=water-tall`): a final made at Coarse detail (3 px) for
+/// 4 s of a course one screen wide and three tall, a tap at its top running down three ledges into the pool at its
+/// foot, the Camera following the water's front (its defaults: Smoothness 0.6, Lead 0.3 s), drawn from the take
+/// through the shot the export takes at 1 s, 2.5 s and the end (`water-tall-1s`, `-2.5s`, `-end`). Look for the
+/// shot being on the water's front, seams at the deep water's 32-cell tiles (there should be none: tiles never reach
+/// the drawing) and the shot never showing past the course's edge.
+fn water_tall_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8>)> {
+    use bpe_kit::modules::water::{LineEnds, WallLine};
+    use bpe_kit::things::water::camera::{FollowData, Shots};
+    use bpe_kit::things::water::finals::Finals;
+    use bpe_kit::things::water::make::{MakeFinal, MakeProgress};
+    use bpe_kit::things::water::{LIQUID, POUR, WALL, course_of, new_water_scene};
+    use bpe_water::draw::wet::HeldWet;
+    use bpe_water::draw::{LookDraw, LookGpu, StoredDrops, View};
+    use bpe_water::follow::{FollowGrid, Summary};
+    use bpe_water::take::{Chunk, FrameCodec, chunk};
+    if !wanted("water-tall", only) {
+        return Vec::new();
+    }
+    let reg = kit().registry;
+    let mut scene = new_water_scene(&reg, "Tall course");
+    let length = 4.0;
+    scene.things.get_mut(&ThingId::ROOT).unwrap().params.set("duration", Value::Number(length));
+    let water = scene.card_mut(ThingId::ROOT, SlotId::Water).unwrap();
+    water.params.set("final_detail", Value::Choice("coarse".into()));
+    water.params.set("screens_tall", Value::Number(3.0));
+    let course = course_of(&scene).unwrap();
+    let r = 540.0 - 24.0;
+    let shaft = bpe_core::Stroke {
+        points: vec![[0.0, -2880.0 + 24.0 + r], [0.0, 2880.0 - 24.0 - r]],
+        size: r,
+        strength: 1.0,
+        square: true,
+        ..Default::default()
+    };
+    let carved = Value::Strokes(bpe_core::Strokes { list: vec![shaft] });
+    scene.card_mut(course, SlotId::Form).unwrap().params.set("carved", carved);
+    bpe_kit::add_thing(&mut scene, &reg, LIQUID, ThingId::ROOT).unwrap();
+    let add = |scene: &mut Scene, kind: &str, at: Vec2| {
+        let id = bpe_kit::add_thing(scene, &reg, kind, ThingId::ROOT).unwrap();
+        scene.things.get_mut(&id).unwrap().transform.position = at;
+        id
+    };
+    let tap = add(&mut scene, POUR, Vec2::new(-300.0, -2700.0));
+    scene.card_mut(tap, SlotId::Main).unwrap().params.set("width", Value::Number(60.0));
+    // (Three ledges leaning down to one side and then the other, each leaving a gap at its low end.)
+    for (at, fall) in
+        [(Vec2::new(-150.0, -1700.0), 120.0), (Vec2::new(150.0, -400.0), -120.0), (Vec2::new(-150.0, 900.0), 120.0)]
+    {
+        let ledge = add(&mut scene, WALL, at);
+        let line = WallLine {
+            points: vec![[-360.0, -fall * 0.5], [360.0, fall * 0.5]],
+            thickness: 30.0,
+            curved: false,
+            ends: LineEnds::Round,
+            cuts: false,
+        };
+        scene.card_mut(ledge, SlotId::Form).unwrap().params = line.to_params();
+    }
+    let camera = bpe_kit::camera_of(&scene).unwrap();
+    let p = &mut scene.things.get_mut(&camera).unwrap().params;
+    p.set("follow", Value::Bool(true));
+    p.set("position", Value::Vec2([0.0, -1920.0]));
+    let resolved = bpe_core::resolve(&scene, &reg);
+    let make = MakeFinal::of(&scene, &resolved, length);
+    let kept = std::env::var_os("LOOK_TAKES").map(std::path::PathBuf::from);
+    let finals = Finals::at(
+        kept.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("bpe-look-tall-{}", std::process::id()))),
+    );
+    if kept.is_none() {
+        std::fs::remove_dir_all(finals.dir()).ok();
+    }
+    let water_gpu = bpe_water::WaterGpu::new(&gpu.device, &gpu.queue);
+    let started = std::time::Instant::now();
+    let head = make.make(&water_gpu, &finals, &MakeProgress::default(), &AtomicBool::new(false)).unwrap();
+    eprintln!("water-tall: made in {:.0} s", started.elapsed().as_secs_f32());
+    let dir = finals.take_dir(head.print);
+    let layout = head.layout();
+    let last = (length * 60.0) as u32 - 1;
+    let mut summary = Summary::new(FollowGrid::of(&layout));
+    for second in 0..=last / 60 {
+        for map in chunk::read_follow(&dir, second).unwrap().iter() {
+            summary.push(map);
+        }
+    }
+    assert_eq!(summary.frames().len() as u32, last + 1, "a follow map for every frame");
+    let mut shots = Shots::new();
+    let mut drawing =
+        LookDraw::new(LookGpu::new(&gpu.device, &gpu.queue), &make.setup.field(), make.setup.numbers().wall_off);
+    let mut stored = StoredDrops::new(&gpu.device, &gpu.queue, &[]);
+    let mut wet = HeldWet::default();
+    let mut codec = FrameCodec::new();
+    let mut out = Vec::new();
+    for (name, frame) in [("1s", 60), ("2.5s", 150), ("end", last)] {
+        let (second, moment) = (frame / 60, (frame % 60) as usize);
+        let mut c = Chunk::open(&dir, second).unwrap();
+        let decoded = codec.decode(&c.bytes(moment).unwrap(), &layout).unwrap();
+        stored.set(&gpu.device, &gpu.queue, &decoded.xv, &decoded.kinds, &decoded.mixes);
+        let time = f64::from(frame) / 60.0;
+        let data = FollowData { frames: summary.frames(), parts: &[], id: head.print };
+        let (centre, shot) = shots.shot_at(&scene, &reg, time, Some(data));
+        let front = summary.frames()[frame as usize].front.map(|s| s.centre);
+        eprintln!("water-tall {name} (frame {frame}): shot at {centre} ({shot}), the front at {front:?}");
+        let view = View { lo: centre - shot / 2.0, scale: 1080.0 / shot.x, width: 1080, height: 1920 };
+        let marks = std::sync::Arc::new(chunk::read_wet(&dir, second, layout.nodes()).unwrap());
+        let look = bpe_kit::things::water::look::look_of(&scene, &resolved, time);
+        wet.give(&gpu.device, &gpu.queue, layout, Some(&(marks, frame)), &mut drawing);
+        drawing.draw(&stored.buffers(), &view, &look);
+        out.push((format!("water-tall-{name}"), drawing.read()));
+    }
+    eprintln!("water-tall: {} drops at {} px", head.drops, make.setup.cell);
+    if kept.is_none() {
+        std::fs::remove_dir_all(finals.dir()).ok();
+    }
+    out
+}
+
 /// Water mode part 5a's moving parts at full size (`LOOK_ONLY=water-moving`): a final made at Coarse detail (3 px)
 /// for 2 s of a carved chamber a quarter full, a shelf of water held by a Keyframed gate that lifts at 0.5 s, a
 /// Keyframed bar turning under it and a Keyframed paddle sweeping the pool, under a Spot, drawn from the take at
@@ -2411,7 +2529,8 @@ fn render_at_full_size() {
         .chain(water_ferrofluid_pictures(&gpu, &only))
         .chain(water_moving_pictures(&gpu, &only))
         .chain(water_driven_pictures(&gpu, &only))
-        .chain(water_buckets_pictures(&gpu, &only));
+        .chain(water_buckets_pictures(&gpu, &only))
+        .chain(water_tall_pictures(&gpu, &only));
     for (name, pixels) in water.chain(finals) {
         thumbs.push((name.clone(), save_all(&dir, &name, &pixels)));
         count += 1;

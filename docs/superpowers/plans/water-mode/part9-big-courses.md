@@ -299,4 +299,23 @@ Files: `src/drops/tiles.rs` (new: `Tiles`, `TilesGpu` the uniform's layout, `pla
 
 ## As built
 
-(Filled in as the pieces land.)
+All four sub-parts landed in one pull request; the detail is in `docs/notes/water.md`, "Part 9: big courses (as
+built)". Where it differs from the decisions above:
+
+- **9a**: the tile table and the live list are **two** uniforms (bindings 35 `TileTable` and 36 `TileList`, with each
+  row of tiles' first live tile) rather than one. The pool may grow to `MOST_SLOTS` = `MOST_TILES` (16384) slots,
+  limited by what the card binds (`most_slots(binding)`), not 4096. The ring is `ring(depth_reach, air_reach, cell,
+  fastest)`: the reach plus 3 cells, plus three frames of the fastest drop's travel times 1.25 plus 2 cells. Trapped air
+  is numbered in the course's row order through the live tiles' rows. The shader's `share_of` clashed with the
+  solver's and is `depth_share_at`. `a_drop_faster_than_the_ring_is_kept` became
+  `a_pool_with_too_few_tiles_keeps_its_water` (the drops past the tiles a body has room for are kept as thin water,
+  the same path a drop past the ring takes). Checked bit-identical to main on six scenes before 9c.
+- **9b**: `bpe_gfx::raised_limits(base, card)` (not `wanted_limits(adapter)`), so a test can give made-up limits;
+  `too_big(limits, layout)` checks the solid field (16 bytes a node), the picture side and the tiles (no `moving`:
+  moving parts add nothing that grows with the course).
+- **9c**: the follow file's magic is `BPEFOL01`. The draft's maps live in the draft job (`DraftJob::follow_frames()`)
+  rather than a `Live.follow`. The front holds 30 frames (half a second). The cache key has no map count: the track
+  grows as maps come, and a new body gives new maps an id of their own.
+- **9d**: as planned; the Camera path strip's Zoom is a plain drag value labelled Zoom.
+- Not done: the hand-timed `tiles_pace` (left for part 10 or the card). The look check `water-tall` is a 1 x 3 course
+  with three ledges and a tap, drawn through the export's shot at 1 s, 2.5 s and the end.
