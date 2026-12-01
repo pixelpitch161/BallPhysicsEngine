@@ -150,6 +150,9 @@ impl MakeFinal {
             bpe_water::take::frame::fits(&layout),
             "This course is too big for a final at this detail: pick a coarser Final detail or fewer screens."
         );
+        if let Some(why) = bpe_water::too_big(&gpu.device().limits(), &layout) {
+            anyhow::bail!("{why}");
+        }
         // (Room for the moments still to make, by the bytes a drop took last time.)
         let drops = status
             .take
@@ -227,6 +230,8 @@ impl MakeFinal {
         from: u32,
     ) -> anyhow::Result<()> {
         let mut capture = Capture::new();
+        // (The follow maps handed out and not yet sent, part 9c: a chunk's are its frames'.)
+        let mut follow: Vec<bpe_water::follow::FollowMap> = Vec::new();
         let started = Instant::now();
         let mut timed = from;
         let mut mark = started;
@@ -246,15 +251,21 @@ impl MakeFinal {
             water.frame_keeping(self.speeds.keep_for(k), &mut capture);
             let now = water.frames();
             wet.mark(&water.drop_buffers(), now);
-            // (The marks by a chunk's end go to the writer before any moment of the next chunk; the
-            // last frame's end may be a chunk of its own.)
+            follow.extend(water.follow_maps());
+            // (The marks and the follow maps by a chunk's end go to the writer before any moment of
+            // the next chunk; the last frame's end may be a chunk of its own.)
             let ends = k + 1 == self.frames;
             if now.is_multiple_of(60) || ends {
                 let marks = wet.read();
+                follow.extend(water.finish_reports());
+                let (mine, later): (Vec<_>, Vec<_>) = follow.drain(..).partition(|m| m.frame / 60 <= k / 60);
+                follow = later;
                 if ends && now / 60 != k / 60 {
                     let _ = send.send(Message::Wet { second: now / 60, marks: marks.clone() });
+                    let _ = send.send(Message::Follow { second: now / 60, maps: Vec::new() });
                 }
                 let _ = send.send(Message::Wet { second: k / 60, marks });
+                let _ = send.send(Message::Follow { second: k / 60, maps: mine });
             }
             let ready = capture.take(gpu.device(), false);
             if !ready.is_empty() {
@@ -298,6 +309,11 @@ enum Message {
         second: u32,
         marks: Vec<u32>,
     },
+    /// The follow maps of chunk `second`'s frames (part 9c).
+    Follow {
+        second: u32,
+        maps: Vec<bpe_water::follow::FollowMap>,
+    },
     /// The make is over: the last chunk is whole when `complete` (else it is let go).
     End {
         complete: bool,
@@ -305,14 +321,16 @@ enum Message {
 }
 
 /// The writer: packs each moment (several at once), writes them into their second's chunk, and
-/// tells the head when a chunk is whole (its wet marks written first).
+/// tells the head when a chunk is whole (its wet marks and follow maps written first).
 fn write(recv: Receiver<Message>, take: Arc<Mutex<TakeDir>>, cells: u32) -> anyhow::Result<()> {
     let dir = take.lock().map_err(|_| anyhow::anyhow!("the take's lock broke"))?.dir.clone();
     let mut chunk: Option<ChunkWriter> = None;
     let (mut seconds, mut frames, mut most) = (0.0, 0u32, 0u32);
     let mut wet: Vec<(u32, Vec<u32>)> = Vec::new();
+    let mut follow: Vec<(u32, Vec<bpe_water::follow::FollowMap>)> = Vec::new();
     let finish = |w: ChunkWriter,
                   wet: &mut Vec<(u32, Vec<u32>)>,
+                  follow: &mut Vec<(u32, Vec<bpe_water::follow::FollowMap>)>,
                   seconds: &mut f64,
                   frames: &mut u32,
                   most: u32|
@@ -320,9 +338,12 @@ fn write(recv: Receiver<Message>, take: Arc<Mutex<TakeDir>>, cells: u32) -> anyh
         let second = w.second();
         let marks = wet.iter().position(|m| m.0 == second).map(|i| wet.remove(i).1);
         let marks = marks.with_context(|| format!("the wet marks of second {second} never came"))?;
+        let maps = follow.iter().position(|m| m.0 == second).map(|i| follow.remove(i).1);
+        let maps = maps.with_context(|| format!("the follow maps of second {second} never came"))?;
         let wet_bytes = chunk::write_wet(&dir, second, &marks)?;
+        let follow_bytes = chunk::write_follow(&dir, second, &maps)?;
         let mut info = w.finish()?;
-        info.bytes += wet_bytes;
+        info.bytes += wet_bytes + follow_bytes;
         take.lock().map_err(|_| anyhow::anyhow!("the take's lock broke"))?.chunk_done(info, most, *seconds, *frames)?;
         *seconds = 0.0;
         *frames = 0;
@@ -344,7 +365,7 @@ fn write(recv: Receiver<Message>, take: Arc<Mutex<TakeDir>>, cells: u32) -> anyh
                         if chunk.as_ref().is_some_and(|w| w.second() != second)
                             && let Some(w) = chunk.take()
                         {
-                            finish(w, &mut wet, &mut seconds, &mut frames, most)?;
+                            finish(w, &mut wet, &mut follow, &mut seconds, &mut frames, most)?;
                         }
                         if chunk.is_none() {
                             chunk = Some(ChunkWriter::new(&dir, second)?);
@@ -355,10 +376,11 @@ fn write(recv: Receiver<Message>, take: Arc<Mutex<TakeDir>>, cells: u32) -> anyh
                     }
                 }
                 Message::Wet { second, marks } => wet.push((second, marks)),
+                Message::Follow { second, maps } => follow.push((second, maps)),
                 Message::End { complete } => {
                     if let Some(w) = chunk.take() {
                         if complete {
-                            finish(w, &mut wet, &mut seconds, &mut frames, most)?;
+                            finish(w, &mut wet, &mut follow, &mut seconds, &mut frames, most)?;
                         } else {
                             w.abandon();
                         }

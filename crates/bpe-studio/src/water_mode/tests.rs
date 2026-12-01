@@ -179,17 +179,15 @@ fn the_stage_follows_the_courses_size_on_the_water_card() {
 }
 
 #[test]
-fn the_rail_has_the_nine_tools_and_only_the_built_ones_work() {
+fn the_rail_has_the_nine_tools_and_every_one_works() {
     let mut h = harness(water_studio());
     let mut last = f32::MIN;
     for tool in Tool::ALL {
         let node = h.get_by_role_and_label(Role::Button, tool.name());
         assert!(node.rect().min.y > last, "{} is below the tool before it", tool.name());
         last = node.rect().min.y;
-        assert_eq!(node.accesskit_node().is_disabled(), !tool.ready(), "{}", tool.name());
+        assert!(!node.accesskit_node().is_disabled(), "{}", tool.name());
     }
-    let disabled: Vec<&str> = Tool::ALL.into_iter().filter(|t| !t.ready()).map(Tool::name).collect();
-    assert_eq!(disabled, ["Camera path"]);
     // The strip says what the tool in hand does.
     assert!(h.query_by_label(Tool::Select.hint()).is_some());
     h.get_by_role_and_label(Role::Button, "Pour").click();
@@ -315,7 +313,6 @@ fn carve_studio<'a>() -> Harness<'a, Studio> {
 
 #[test]
 fn carve_is_ready_on_the_rail() {
-    assert!(Tool::Carve.ready());
     let h = carve_studio();
     assert!(h.query_by_label("Brush size").is_some() && h.query_by_label("Hardness").is_some());
 }

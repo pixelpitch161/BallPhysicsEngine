@@ -27,6 +27,20 @@ impl FillEdges {
     }
 }
 
+/// What a Water scene's camera follows (part 9c).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Choice)]
+pub enum FollowWater {
+    /// Where the water has just arrived.
+    #[default]
+    TheFront,
+    /// The part of the water that moves most.
+    TheBusiestWater,
+    /// All the liquid.
+    AllTheWater,
+    /// A Piece, a Wall or any placed thing.
+    AThing,
+}
+
 #[derive(Clone, Debug, PartialEq, Settings)]
 pub struct CameraSettings {
     /// The world point at the middle of the shot.
@@ -44,6 +58,12 @@ pub struct CameraSettings {
     /// What to follow: a thing, a tag, or every ball.
     #[setting(label = "Follow what", when = "follow", group = "Follow")]
     pub follow_target: Target,
+    /// What a Water scene's camera follows: the water's front, its busiest part, all of it, or a thing.
+    #[setting(label = "Follow what", when = "follow", group = "Follow")]
+    pub follow_water: FollowWater,
+    /// The thing a Water scene's camera follows.
+    #[setting(label = "Thing", when = "follow and follow_water=a_thing", group = "Follow")]
+    pub follow_thing: Target,
     /// 0 keeps the shot you set, 1 follows fully; in between mixes the two.
     #[setting(label = "Follow amount", when = "follow", range(0, 1), group = "Follow", keyframe)]
     pub follow_amount: f32,
@@ -53,6 +73,9 @@ pub struct CameraSettings {
     /// Leads a moving target by this much of its travel, so fast balls don't leave the shot.
     #[setting(label = "Look ahead", when = "follow", range(0, 1), unit = "s", group = "Follow")]
     pub look_ahead: f32,
+    /// Puts the shot where the water will be this much later at its speed (a Water scene's camera).
+    #[setting(label = "Lead", when = "follow", range(0, 2), unit = "s", group = "Follow")]
+    pub lead: f32,
     /// A middle part of the shot the target can move in without the camera moving.
     #[setting(label = "Slack", when = "follow", range(0, 0.8), group = "Follow")]
     pub slack: f32,
@@ -143,9 +166,12 @@ impl Default for CameraSettings {
             turn: 0.0,
             follow: false,
             follow_target: balls(),
+            follow_water: FollowWater::TheFront,
+            follow_thing: Target::Kind(KindId::from(crate::things::water::PIECE)),
             follow_amount: 1.0,
             smoothness: 0.6,
             look_ahead: 0.15,
+            lead: 0.3,
             slack: 0.1,
             fit_all: false,
             fit_margin: 120.0,
@@ -196,14 +222,35 @@ impl ThingKind for CameraKind {
     fn in_sim(&self, _sim: bpe_core::SimKind) -> bool {
         true
     }
-    /// A Water scene has no balls to follow, no hits and no Stage lighting: only where the
-    /// camera looks and its world box are offered there.
+    /// A Water scene has no balls to follow, no hits, no Stage lighting and a shot that never turns:
+    /// where the camera looks, how it follows the water and its world box are offered there, and
+    /// the water's own follow settings only there.
     fn offered(&self, def: &SettingDef, sim: bpe_core::SimKind) -> bool {
-        // By key: the inspector may blank a def's group.
-        let group = CameraSettings::defs().iter().find(|d| d.key == def.key).map(|d| d.group);
-        sim == bpe_core::SimKind::Balls || group.is_some_and(|g| WATER_GROUPS.contains(&g))
+        // (By key: the inspector may blank a def's group.)
+        match sim {
+            bpe_core::SimKind::Water => WATER_KEYS.contains(&def.key),
+            _ => !WATER_ONLY.contains(&def.key),
+        }
     }
 }
 
-/// The groups of camera settings a Water scene offers.
-pub const WATER_GROUPS: [&str; 2] = ["Shot", "World box"];
+/// The camera settings a Water scene offers.
+pub const WATER_KEYS: [&str; 14] = [
+    "position",
+    "zoom",
+    "follow",
+    "follow_water",
+    "follow_thing",
+    "follow_amount",
+    "smoothness",
+    "lead",
+    "slack",
+    "fit_all",
+    "fit_margin",
+    "stay_inside",
+    "box_size",
+    "box_centre",
+];
+
+/// The camera settings only a Water scene offers.
+pub const WATER_ONLY: [&str; 3] = ["follow_water", "follow_thing", "lead"];

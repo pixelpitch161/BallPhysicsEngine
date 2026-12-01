@@ -236,6 +236,12 @@ pub struct Numbers {
     /// gravity, Wetting 1 spreads into a film at every detail, and Wetting 0 is as it was (its
     /// table is not used) (part 3's plan, "As built and measured").
     pub wet_bend: f32,
+    /// 1: every tile of the deep water's is live, wherever the drops are (part 9a: the reference the
+    /// sparse tiles are tested against, the same water to the bit); 0: only the tiles round the drops.
+    pub tiles_all: u32,
+    /// The most tiles live at once (0: as many as the card binds); past it the drops furthest on in
+    /// the course's order are the drops' own water, as thin water is (tested with a few).
+    pub tiles_most: u32,
 }
 
 impl Default for Numbers {
@@ -293,6 +299,8 @@ impl Default for Numbers {
             air_most: 65_536,
             wet_drag: 1.0,
             wet_bend: 1.0,
+            tiles_all: 0,
+            tiles_most: 0,
         }
     }
 }
@@ -375,6 +383,8 @@ impl Numbers {
             air_most: num("AIR_MOST", d.air_most),
             wet_drag: num("WET_DRAG", d.wet_drag),
             wet_bend: num("WET_BEND", d.wet_bend),
+            tiles_all: num("TILES_ALL", d.tiles_all),
+            tiles_most: num("TILES_MOST", d.tiles_most),
         }
     }
 

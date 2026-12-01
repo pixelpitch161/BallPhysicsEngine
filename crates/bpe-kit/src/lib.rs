@@ -266,8 +266,12 @@ mod tests {
         let k = CameraKind;
         let shown: Vec<&str> =
             CameraSettings::defs().iter().filter(|d| k.offered(d, SimKind::Water)).map(|d| d.key).collect();
-        assert_eq!(shown, ["position", "zoom", "turn", "stay_inside", "box_size", "box_centre"]);
-        assert!(CameraSettings::defs().iter().all(|d| k.offered(d, SimKind::Balls)));
+        assert_eq!(shown, crate::things::camera::WATER_KEYS, "in the order the inspector shows them");
+        let balls: Vec<&str> =
+            CameraSettings::defs().iter().filter(|d| k.offered(d, SimKind::Balls)).map(|d| d.key).collect();
+        let hidden: Vec<&str> =
+            CameraSettings::defs().iter().map(|d| d.key).filter(|key| !balls.contains(key)).collect();
+        assert_eq!(hidden, crate::things::camera::WATER_ONLY, "a Balls scene offers the rest");
     }
 
     #[test]

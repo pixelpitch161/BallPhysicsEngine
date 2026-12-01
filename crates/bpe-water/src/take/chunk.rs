@@ -16,6 +16,7 @@ use crate::drops::capture::Moment;
 const MAGIC: &[u8; 8] = b"BPECHNK1";
 const POINT_MAGIC: &[u8; 8] = b"BPEPNT01";
 const WET_MAGIC: &[u8; 8] = b"BPEWET01";
+const FOLLOW_MAGIC: &[u8; 8] = b"BPEFOL01";
 
 /// What a take's head keeps of a whole chunk.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -41,6 +42,11 @@ pub fn point_path(dir: &Path, frame: u32) -> PathBuf {
 /// chunk's end.
 pub fn wet_path(dir: &Path, second: u32) -> PathBuf {
     dir.join(format!("wet-{second:06}.bin"))
+}
+
+/// The follow maps kept with chunk `second` in `dir` (part 9c): its frames' (`crate::follow`).
+pub fn follow_path(dir: &Path, second: u32) -> PathBuf {
+    dir.join(format!("follow-{second:06}.bin"))
 }
 
 fn part(path: &Path) -> PathBuf {
@@ -198,6 +204,31 @@ pub fn write_wet(dir: &Path, second: u32, marks: &[u32]) -> anyhow::Result<u64> 
     Ok(bytes.len() as u64)
 }
 
+/// Writes `maps` as chunk `second`'s follow maps in `dir`, compressed; returns its bytes.
+pub fn write_follow(dir: &Path, second: u32, maps: &[crate::follow::FollowMap]) -> anyhow::Result<u64> {
+    let path = follow_path(dir, second);
+    let mut bytes = FOLLOW_MAGIC.to_vec();
+    bytes.extend_from_slice(&lz4_flex::compress_prepend_size(&crate::follow::FollowMap::to_bytes(maps)));
+    let mut file = File::create(part(&path)).with_context(|| format!("couldn't write {}", path.display()))?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(part(&path), &path)?;
+    Ok(bytes.len() as u64)
+}
+
+/// Chunk `second`'s follow maps in `dir`.
+pub fn read_follow(dir: &Path, second: u32) -> anyhow::Result<Vec<crate::follow::FollowMap>> {
+    let path = follow_path(dir, second);
+    let bytes = std::fs::read(&path).with_context(|| format!("no {}", path.display()))?;
+    ensure!(bytes.starts_with(FOLLOW_MAGIC), "{} isn't follow maps", path.display());
+    // (A second's maps of a course at the most blocks stay well under this.)
+    let size = bytes.get(8..12).map(|b| u32::from_le_bytes(b.try_into().expect("four bytes")) as u64);
+    ensure!(size.is_some_and(|s| s <= 256 << 20), "the follow maps are broken");
+    let raw = lz4_flex::decompress_size_prepended(&bytes[8..]).context("the follow maps are broken")?;
+    crate::follow::FollowMap::from_bytes(&raw)
+}
+
 /// Chunk `second`'s wet marks in `dir`, on a layout of `nodes` nodes.
 pub fn read_wet(dir: &Path, second: u32, nodes: usize) -> anyhow::Result<Vec<u32>> {
     let path = wet_path(dir, second);
@@ -257,6 +288,22 @@ mod tests {
         std::fs::write(&path, &all[..all.len() - 1]).unwrap();
         assert!(Chunk::open(&d, 2).is_err(), "a chunk cut short is refused");
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn follow_maps_read_back_as_written() {
+        let d = dir("follow");
+        let block = crate::follow::FollowBlock { at: 4, drops: 9, speed: 300, x: 20, y: 40 };
+        let maps = vec![
+            crate::follow::FollowMap { frame: 60, blocks: vec![block], parts: vec![glam::Vec2::new(3.0, 4.0)] },
+            crate::follow::FollowMap { frame: 61, blocks: Vec::new(), parts: Vec::new() },
+        ];
+        write_follow(&d, 1, &maps).unwrap();
+        assert_eq!(read_follow(&d, 1).unwrap(), maps);
+        assert!(read_follow(&d, 2).is_err(), "no file");
+        std::fs::write(follow_path(&d, 3), b"BPEFOL01\xff\xff\xff\x7f").unwrap();
+        assert!(read_follow(&d, 3).is_err(), "a garbled size");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

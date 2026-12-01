@@ -11,6 +11,7 @@
 pub mod draw;
 pub mod drop;
 pub mod drops;
+pub mod follow;
 pub mod lumps;
 pub mod parts;
 pub mod probe;
@@ -21,7 +22,10 @@ pub mod take;
 
 pub use drop::{AIR, Drop, Pour, Poured, STOPS, WATER, fill, fill_stacked, mix_word};
 pub use drops::numbers::{Feel, MixWhen, Numbers};
-pub use drops::{Drain, DropBuffers, Force, MOST_DRAINS, MOST_DROPS, MOST_FORCES, Push, Water, WaterGpu, WaterState};
+pub use drops::{
+    Drain, DropBuffers, Force, MOST_DRAINS, MOST_DROPS, MOST_FORCES, Push, TOO_BIG_FOR_CARD, Water, WaterGpu,
+    WaterState, too_big,
+};
 pub use lumps::{LumpKind, Lumps, Throw, Timed};
 pub use parts::{
     Caught, Cup, DrivenSettings, DrivenState, Joint, MOST_MOVERS, Mover, MoverShape, Movers, Pose, Tip, tipping_pin,

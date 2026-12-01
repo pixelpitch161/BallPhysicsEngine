@@ -229,12 +229,44 @@ pub fn headless_adapter(power: wgpu::PowerPreference) -> anyhow::Result<wgpu::Ad
     Err(last.map_or_else(|| anyhow::anyhow!("no graphics interface to look on"), anyhow::Error::from))
 }
 
-/// Creates a GPU device without a window, for exporting from the command line and for tests.
+/// The most a buffer, a storage buffer's binding and a picture's side are asked to be (Water mode
+/// part 9: a course of 16 screens at the finest Final detail needs about 240 MB for its solid field
+/// and 10,247 nodes down; every desktop card does both).
+pub const MOST_BUFFER: u64 = 2 << 30;
+pub const MOST_BINDING: u64 = (2 << 30) - 4;
+pub const MOST_PICTURE_SIDE: u32 = 16_384;
+
+/// `base` with the largest buffer, the largest storage buffer's binding and the largest picture
+/// side raised to what the card (`card`, its adapter's limits) has, up to [`MOST_BUFFER`],
+/// [`MOST_BINDING`] and [`MOST_PICTURE_SIDE`]: never below `base`, never past the card.
+pub fn raised_limits(base: wgpu::Limits, card: &wgpu::Limits) -> wgpu::Limits {
+    let raise = |b: u64, c: u64, most: u64| if c > b { c.min(most).max(b) } else { b };
+    wgpu::Limits {
+        max_buffer_size: raise(base.max_buffer_size, card.max_buffer_size, MOST_BUFFER),
+        max_storage_buffer_binding_size: raise(
+            base.max_storage_buffer_binding_size,
+            card.max_storage_buffer_binding_size,
+            MOST_BINDING.min(card.max_buffer_size.max(base.max_buffer_size)),
+        ),
+        max_texture_dimension_2d: raise(
+            u64::from(base.max_texture_dimension_2d),
+            u64::from(card.max_texture_dimension_2d),
+            u64::from(MOST_PICTURE_SIDE),
+        ) as u32,
+        ..base
+    }
+}
+
+/// Creates a GPU device without a window, for exporting from the command line and for tests: the
+/// default limits, raised to the card's own where big courses need them ([`raised_limits`]).
 pub fn headless_device() -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
     let adapter = headless_adapter(wgpu::PowerPreference::HighPerformance)?;
-    let (device, queue) = pollster::block_on(
-        adapter.request_device(&wgpu::DeviceDescriptor { label: Some("bpe headless"), ..Default::default() }),
-    )?;
+    let required_limits = raised_limits(wgpu::Limits::default(), &adapter.limits());
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("bpe headless"),
+        required_limits,
+        ..Default::default()
+    }))?;
     Ok((device, queue))
 }
 
@@ -418,6 +450,38 @@ mod test_device_tests {
         assert_eq!(crlf, CardGolden::Compare { expected: "scene\t1\tabc\n".into(), driver_note: None });
         let other = card_golden_compare(file, "llvmpipe (LLVM 19.1.1, 256 bits) (llvmpipe, Mesa 25.2)");
         assert!(matches!(other, CardGolden::NotCompared(why) if why.contains("RX 9070 XT")));
+    }
+
+    #[test]
+    fn limits_are_raised_to_the_cards_and_no_further() {
+        let base = wgpu::Limits::default();
+        let big = wgpu::Limits {
+            max_buffer_size: 1 << 40,
+            max_storage_buffer_binding_size: (1 << 32) - 1,
+            max_texture_dimension_2d: 32_768,
+            ..wgpu::Limits::default()
+        };
+        let raised = raised_limits(base.clone(), &big);
+        assert_eq!(raised.max_buffer_size, MOST_BUFFER);
+        assert_eq!(raised.max_storage_buffer_binding_size, MOST_BINDING);
+        assert_eq!(raised.max_texture_dimension_2d, MOST_PICTURE_SIDE);
+        assert_eq!(raised.max_storage_buffers_per_shader_stage, base.max_storage_buffers_per_shader_stage);
+        // (A card with less than the defaults: the defaults, as asked for before.)
+        let small = wgpu::Limits { max_storage_buffer_binding_size: 1 << 20, ..wgpu::Limits::downlevel_defaults() };
+        let raised = raised_limits(base.clone(), &small);
+        assert_eq!(raised.max_storage_buffer_binding_size, base.max_storage_buffer_binding_size);
+        assert_eq!(raised.max_texture_dimension_2d, base.max_texture_dimension_2d);
+        // (Lavapipe's: a 128 MiB binding and 16384 a side.)
+        let lavapipe = wgpu::Limits {
+            max_storage_buffer_binding_size: 128 << 20,
+            max_buffer_size: 1 << 31,
+            max_texture_dimension_2d: 16_384,
+            ..wgpu::Limits::default()
+        };
+        let raised = raised_limits(base, &lavapipe);
+        assert_eq!(raised.max_storage_buffer_binding_size, 128 << 20);
+        assert_eq!(raised.max_texture_dimension_2d, 16_384);
+        assert_eq!(raised.max_buffer_size, 1 << 31);
     }
 
     #[test]

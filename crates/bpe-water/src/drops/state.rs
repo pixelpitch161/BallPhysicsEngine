@@ -7,13 +7,14 @@ use anyhow::{Context, bail};
 use super::Water;
 use super::clock::ClockState;
 use super::drains::{Drain, MOST_DRAINS};
+use super::tiles::{MAP_WORDS, SLOT_CELLS, TILE_CELLS, TileMap};
 use crate::drop::{Drop, Pour, Poured};
 use crate::drops::numbers::{Feel, Numbers};
 use crate::lumps::Timed;
 use crate::parts::{DrivenState, MOST_MOVERS, Pose};
 use crate::solid::SolidField;
 
-const MAGIC: &[u8; 8] = b"BPESTAT4";
+const MAGIC: &[u8; 8] = b"BPESTAT5";
 
 /// A body's state at a frame boundary (before frame `frames` starts).
 #[derive(Clone, Debug, PartialEq)]
@@ -45,7 +46,13 @@ pub struct WaterState {
     /// The driven parts' states (part 5b), in the order they were given ([`Water::set_driven`]).
     pub driven: Vec<DrivenState>,
     pub(super) clock: ClockState,
-    /// The kept drops' buffers (`count` x 16 bytes each) and the deep water's kept cells (whole).
+    /// The deep water's live tiles in tile order, and the tiles of the drops born or added in the
+    /// last two frames (part 9a).
+    pub tiles: Vec<u32>,
+    pub(super) marks: [TileMap; 2],
+    /// The kept drops' buffers (`count` x 16 bytes each) and the deep water's kept cells: the
+    /// pressure's coarse levels, then each live tile's share of the pressure, of the solids by cell and
+    /// of the depth share, in the tiles' order.
     pub xv: Vec<u8>,
     pub nf: Vec<u8>,
     pub id: Vec<u8>,
@@ -161,6 +168,13 @@ impl WaterState {
             }
         }
         self.clock.write(&mut o);
+        o.u32(self.tiles.len() as u32);
+        for t in &self.tiles {
+            o.u32(*t);
+        }
+        for m in &self.marks {
+            o.bytes(bytemuck::bytes_of(m));
+        }
         for b in [&self.xv, &self.nf, &self.id, &self.cellp, &self.wallc, &self.dfa] {
             o.bytes(b);
         }
@@ -256,11 +270,31 @@ impl WaterState {
             });
         }
         let clock = ClockState::read(&mut i)?;
+        let n = i.u32()? as usize;
+        if n > super::tiles::MOST_TILES as usize {
+            bail!("the state has too many tiles");
+        }
+        let mut tiles = Vec::with_capacity(n);
+        for _ in 0..n {
+            tiles.push(i.u32()?);
+        }
+        let mut marks = [[0u32; MAP_WORDS]; 2];
+        for m in &mut marks {
+            *m = bytemuck::try_pod_read_unaligned(&i.bytes()?)
+                .map_err(|_| anyhow::anyhow!("the state's tile marks are the wrong size"))?;
+        }
         let (xv, nf, id) = (i.bytes()?, i.bytes()?, i.bytes()?);
         let (cellp, wallc, dfa) = (i.bytes()?, i.bytes()?, i.bytes()?);
         let drops = u64::from(count) * 16;
         if [&xv, &nf, &id].iter().any(|b| b.len() as u64 != drops) || room < count || now > 1 {
             bail!("the state's drops don't add up");
+        }
+        let cells = n as u64 * u64::from(TILE_CELLS);
+        if wallc.len() as u64 != cells * 16
+            || dfa.len() as u64 != cells * 4
+            || (cellp.len() as u64) < n as u64 * u64::from(SLOT_CELLS) * 16
+        {
+            bail!("the state's deep water doesn't add up");
         }
         Ok(WaterState {
             cols,
@@ -286,6 +320,8 @@ impl WaterState {
             speeds,
             driven,
             clock,
+            tiles,
+            marks,
             xv,
             nf,
             id,
@@ -303,6 +339,23 @@ impl Water {
         let clock = self.clock.lock().expect("the clock").state(device);
         let drops = u64::from(self.count) * 16;
         let read = |b: &wgpu::Buffer, n: u64| if n == 0 { Vec::new() } else { self.read_buffer(b, n) };
+        // (The deep water's kept cells: the coarse levels, then each live tile's, in tile order.)
+        let (all_p, all_w, all_f) = (
+            read(&self.deep.cellp, self.deep.cellp.size()),
+            read(&self.deep.wallc, self.deep.wallc.size()),
+            read(&self.deep.dfa, self.deep.dfa.size()),
+        );
+        let dense = self.deep.dense as usize * 16;
+        let mut cellp = all_p[..dense].to_vec();
+        let (mut wallc, mut dfa) = (Vec::new(), Vec::new());
+        let tiles: Vec<u32> = self.tiles.live_tiles().collect();
+        for t in &tiles {
+            let slot = self.tiles.slot_of(*t).expect("a live tile has a slot") as usize;
+            let (sc, tc) = (SLOT_CELLS as usize, TILE_CELLS as usize);
+            cellp.extend_from_slice(&all_p[dense + slot * sc * 16..dense + (slot + 1) * sc * 16]);
+            wallc.extend_from_slice(&all_w[slot * tc * 16..(slot + 1) * tc * 16]);
+            dfa.extend_from_slice(&all_f[slot * tc * 4..(slot + 1) * tc * 4]);
+        }
         WaterState {
             cols: self.layout.cols,
             rows: self.layout.rows,
@@ -327,12 +380,14 @@ impl Water {
             speeds: self.move_speeds().to_vec(),
             driven: self.driven_states(),
             clock,
+            marks: self.tiles.marks(),
+            tiles,
             xv: read(&self.by.xv, drops),
             nf: read(&self.by.nf, drops),
             id: read(&self.by.id[self.now], drops),
-            cellp: read(&self.deep.cellp, self.deep.cellp.size()),
-            wallc: read(&self.deep.wallc, self.deep.wallc.size()),
-            dfa: read(&self.deep.dfa, self.deep.dfa.size()),
+            cellp,
+            wallc,
+            dfa,
         }
     }
 
@@ -351,9 +406,14 @@ impl Water {
             bail!("the state was made on another course");
         }
         let mut new = Water::new(gpu, field, gravity, numbers, feels);
-        let deep = [(&new.deep.cellp, &state.cellp), (&new.deep.wallc, &state.wallc), (&new.deep.dfa, &state.dfa)];
-        if deep.iter().any(|(b, s)| b.size() != s.len() as u64) {
+        let dense = new.deep.dense as u64 * 16;
+        if state.cellp.len() as u64 != dense + state.tiles.len() as u64 * u64::from(SLOT_CELLS) * 16 {
             bail!("the state's deep water doesn't fit this course");
+        }
+        new.tiles.restore(&state.tiles, state.marks)?;
+        if new.tiles.room > new.deep.room {
+            new.deep = super::deep::Deep::new(&new.gpu.device, &new.layout, new.tiles.room);
+            new.air = super::air::Air::new(&new.gpu.device, new.tiles.room);
         }
         if state.room > super::MOST_DROPS {
             bail!("the state holds too many drops");
@@ -371,10 +431,14 @@ impl Water {
             queue.write_buffer(&new.by.nf, 0, &state.nf);
             queue.write_buffer(&new.by.id[new.now], 0, &state.id);
         }
+        // (The live tiles take slots 0, 1, 2… in order: just after the coarse levels on the ladder.)
         queue.write_buffer(&new.deep.cellp, 0, &state.cellp);
-        queue.write_buffer(&new.deep.wallc, 0, &state.wallc);
-        queue.write_buffer(&new.deep.dfa, 0, &state.dfa);
+        if !state.wallc.is_empty() {
+            queue.write_buffer(&new.deep.wallc, 0, &state.wallc);
+            queue.write_buffer(&new.deep.dfa, 0, &state.dfa);
+        }
         queue.submit([]);
+        new.write_tiles();
         new.count = state.count;
         new.serial = state.serial;
         new.poured = state.poured;

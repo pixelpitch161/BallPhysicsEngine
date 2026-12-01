@@ -2,6 +2,7 @@
 //! stage in place of the ball preview; the water's draft playing there (part 2b); Make final, the
 //! Final view and the Final lane (part 8).
 
+pub mod camera_tool;
 pub mod carve_tool;
 pub mod chooser;
 pub mod course_view;
@@ -9,6 +10,7 @@ pub mod draft;
 pub mod final_job;
 pub mod final_ui;
 pub mod final_view;
+pub mod follow;
 pub mod graded;
 pub mod pen_tool;
 pub mod picture;
@@ -20,6 +22,8 @@ pub mod stage;
 pub use chooser::{Chooser, ChooserOutcome, NewScene};
 pub use stage::{WaterStage, stage};
 
+#[cfg(test)]
+mod camera_tests;
 #[cfg(test)]
 mod solid_tests;
 #[cfg(test)]

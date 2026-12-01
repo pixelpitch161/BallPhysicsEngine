@@ -43,6 +43,10 @@ pub(crate) fn side_frame() -> egui::Frame {
 /// How tall the Rules view opens: room for a rule that branches (two rows of blocks) under the play row.
 const RULES_HEIGHT: f32 = 340.0;
 
+/// The status line when a Water scene's course is too big for the card at its Draft detail.
+const WATER_TOO_BIG: &str =
+    "· Water draft: too big for this graphics card. Pick a coarser Draft detail or fewer screens.";
+
 /// How wide the toolbar's save status may be.
 pub(super) const SAVE_STATUS_WIDTH: f32 = 180.0;
 
@@ -578,6 +582,7 @@ impl Studio {
             if let Some(job) = &self.water_draft.job {
                 let (text, colour) = match (job.failed(), &self.water_draft.setup) {
                     (true, _) => ("· Water draft stopped".to_owned(), style::PROBLEM),
+                    (false, Some(_)) if job.too_big() => (WATER_TOO_BIG.to_owned(), style::PROBLEM),
                     (false, Some(setup)) => (water_readout(job.count(), setup.cell, job.full()), style::MUTED),
                     (false, None) => (String::new(), style::MUTED),
                 };

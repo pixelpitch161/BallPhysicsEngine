@@ -61,6 +61,13 @@ pub struct WaterStage {
     pub keep: Keep,
     /// What the stage shows: the whole course, or the camera's shot with its whole finish.
     pub seen: Seen,
+    /// The camera's travel and the final's follow maps (part 9c).
+    pub follow: super::follow::StageFollow,
+    /// The whole course zoomed in (part 9d): how far (1 is fitted) and the world point at the room's
+    /// middle; `None` fitted.
+    pub zoom: Option<(f32, Vec2)>,
+    /// The Camera path tool's key being dragged (its index on the Position track).
+    pub(super) camera_drag: Option<usize>,
     /// Grade mode's scopes and clipping picture of the shot.
     pub graded: super::graded::Graded,
 }
@@ -105,6 +112,57 @@ pub fn course_size(studio: &Studio) -> Vec2 {
     card.map_or(SCREEN, |card| WaterWorld::from_params(&card.params).course_size())
 }
 
+/// Zooms the whole course with the mouse wheel (or a pinch) about the pointer, pans it with the middle
+/// button or with Space held, and fits it again with a double middle-click (part 9d). Whether the
+/// view is being panned (the tools then leave the pointer alone).
+fn zoom_and_pan(ui: &Ui, response: &egui::Response, studio: &mut Studio, room: Rect) -> bool {
+    let course = course_size(studio);
+    let (zoom, centre) = studio.water_stage.zoom.unwrap_or((1.0, Vec2::ZERO));
+    let view = CourseView::fit_zoomed(room, course, zoom, centre);
+    let typing = ui.ctx().text_edit_focused();
+    let (wheel, pinch, middle, space, primary, moved, pointer, refit) = ui.input(|i| {
+        (
+            i.smooth_scroll_delta.y,
+            i.zoom_delta(),
+            i.pointer.middle_down(),
+            !typing && i.key_down(egui::Key::Space),
+            i.pointer.primary_down(),
+            i.pointer.delta(),
+            i.pointer.hover_pos(),
+            i.pointer.button_double_clicked(egui::PointerButton::Middle),
+        )
+    });
+    let over = pointer.is_some_and(|p| room.contains(p)) && response.hovered();
+    if over && refit {
+        studio.water_stage.zoom = None;
+        return true;
+    }
+    let mut zoom_now = zoom;
+    let mut centre_now = centre;
+    let factor = pinch * (wheel * 0.002).exp();
+    if over
+        && (factor - 1.0).abs() > 1e-4
+        && let Some(p) = pointer
+    {
+        // (The world point under the pointer stays under it.)
+        let held = view.to_world(p);
+        zoom_now = (zoom * factor).clamp(1.0, super::course_view::MOST_ZOOM);
+        let scale = CourseView::fit(room, course).scale() * zoom_now;
+        let off = (p - room.center()) / scale;
+        centre_now = held - Vec2::new(off.x, off.y);
+    }
+    let panning = (over || response.dragged()) && (middle || (space && primary));
+    if panning && moved != egui::Vec2::ZERO && zoom_now > 1.0001 {
+        let off = moved / view.scale();
+        centre_now -= Vec2::new(off.x, off.y);
+    }
+    if (zoom_now, centre_now) != (zoom, centre) {
+        studio.water_stage.zoom = (zoom_now > 1.0001).then(|| (zoom_now, CourseView::kept_centre(centre_now, course)));
+        ui.ctx().request_repaint();
+    }
+    panning || (space && over)
+}
+
 /// The things with a marker, in the scene's order: the ones at a place.
 fn placed(studio: &Studio) -> Vec<(ThingId, Vec2)> {
     let scene = &studio.scene;
@@ -146,6 +204,7 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
             super::pen_tool::strip(&mut bar, &mut studio.water_stage.pen);
             bar.label(RichText::new(tool.hint()).color(style::MUTED));
         }
+        Tool::CameraPath => super::camera_tool::strip(&mut bar, studio),
         _ => {
             bar.label(RichText::new(tool.hint()).color(style::MUTED));
         }
@@ -189,10 +248,14 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
     let tool = studio.water_stage.tool;
 
     let response = ui.allocate_rect(room, Sense::click_and_drag());
+    let panning = studio.water_stage.seen == Seen::Course && zoom_and_pan(ui, &response, studio, room);
     let view = match studio.water_stage.seen {
-        Seen::Course => CourseView::fit(room, course_size(studio)),
+        Seen::Course => {
+            let (zoom, centre) = studio.water_stage.zoom.unwrap_or((1.0, Vec2::ZERO));
+            CourseView::fit_zoomed(room, course_size(studio), zoom, centre)
+        }
         Seen::Shot => {
-            let (centre, shot) = bpe_cli::water::shot_at(&studio.scene, &studio.kit.registry, studio.time);
+            let (centre, shot) = super::follow::shot_at(studio);
             CourseView::fit_shot(room, course_size(studio), centre, shot)
         }
     };
@@ -200,7 +263,9 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
     let step = studio.grid.step(ui.input(|i| i.modifiers.alt));
     let things = placed(studio);
 
-    if let Some(kind) = tool.places() {
+    if panning {
+        // (A pan's drag is the view's, not the tool's.)
+    } else if let Some(kind) = tool.places() {
         if response.clicked()
             && let Some(at) = response.interact_pointer_pos()
             && view.holds(at)
@@ -215,6 +280,8 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
         super::pen_tool::draw(ui, &response, studio, &view);
     } else if tool == Tool::Select {
         super::solid_edit::select(ui, &response, studio, &view, &things);
+    } else if tool == Tool::CameraPath {
+        super::camera_tool::use_tool(ui, &response, studio, &view);
     }
     if !response.dragged() {
         super::solid_edit::let_go(studio);
@@ -228,6 +295,9 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
     let shown = water(ui, studio, &view, room).is_some();
     paint(ui, studio, &view, room, shown);
     super::solid_edit::paint(ui, studio, &view, room, tool == Tool::Select);
+    if tool == Tool::CameraPath {
+        super::camera_tool::paint(ui, studio, &view, room);
+    }
     let hover = response.hover_pos().filter(|p| view.holds(*p));
     match tool {
         Tool::Carve => {
@@ -318,7 +388,7 @@ pub(super) fn water(ui: &Ui, studio: &mut Studio, view: &CourseView, room: Rect)
 /// Grade mode the grade is shown as Grade mode shows it (Before, Split, the overlay, a stroke being
 /// painted), and with the snapshot the pointer is over put on.
 pub(super) fn look_now(studio: &Studio, view: &CourseView) -> Look {
-    let grading = studio.mode == crate::grade_mode::EditorMode::Grade && view.shot.is_some();
+    let grading = studio.mode == crate::grade_mode::EditorMode::Grade && view.is_shot();
     let peeked = grading.then(|| crate::preview::peeked(studio)).flatten();
     let (scene, resolved) = match peeked.as_ref().and_then(|p| p.as_ref()) {
         Some(p) => (&p.scene, &p.resolved),
@@ -331,7 +401,7 @@ pub(super) fn look_now(studio: &Studio, view: &CourseView) -> Look {
     if studio.hold_runs && !grading {
         look.light.quality = Quality::Draft;
     }
-    if view.shot.is_none() {
+    if !view.is_shot() {
         look.finish = look.finish.without_shot_finish();
     } else if grading {
         studio.grade.show_on(&mut look.finish.grade);
@@ -445,7 +515,7 @@ fn place(studio: &mut Studio, kind: &'static str, at: Vec2) {
 /// The course's outline with a line between its screens, the camera's shot, and the markers; the
 /// flat ground under them where no water picture is (`shown` false).
 fn paint(ui: &Ui, studio: &Studio, view: &CourseView, room: Rect, shown: bool) {
-    // (In the Shot view only the shot: the course reaches past it.)
+    // (In the Shot view only the shot, and on a zoomed course only the room: the course reaches past it.)
     let painter = ui.painter_at(if view.shot.is_some() { room.intersect(view.seen_rect()) } else { room });
     if !shown {
         painter.rect_filled(view.seen_rect(), 0.0, style::GROUND);
@@ -462,7 +532,7 @@ fn paint(ui: &Ui, studio: &Studio, view: &CourseView, room: Rect, shown: bool) {
 
     let small = egui::TextStyle::Small.resolve(ui.style());
     // (The Shot view is the shot.)
-    if view.shot.is_none()
+    if !view.is_shot()
         && let Some(shot) = camera_shot(studio, view)
     {
         painter.rect_stroke(shot, 0.0, Stroke::new(1.0, style::MUTED), egui::StrokeKind::Inside);
@@ -687,10 +757,10 @@ fn pour_marks(
     painter.line_segment([at + way * (MARKER_R + 3.0) - across, at + way * (MARKER_R + 3.0) + across], line);
 }
 
-/// The camera's 9:16 shot on screen, at its Position and Zoom at the playhead.
+/// The camera's 9:16 shot on screen at the playhead (where it follows the water to, with Follow on).
 fn camera_shot(studio: &Studio, view: &CourseView) -> Option<Rect> {
     bpe_kit::camera_of(&studio.scene)?;
-    let (centre, shot) = bpe_cli::water::shot_at(&studio.scene, &studio.kit.registry, studio.time);
+    let (centre, shot) = super::follow::shot_at(studio);
     let size = shot * view.scale();
     Some(Rect::from_center_size(view.to_screen(centre), vec2(size.x, size.y)))
 }

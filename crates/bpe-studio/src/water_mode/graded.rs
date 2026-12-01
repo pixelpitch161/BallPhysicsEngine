@@ -39,7 +39,7 @@ impl Graded {
 
 /// The camera's shot at the playhead, fitted into `room`.
 pub fn shot_view(studio: &Studio, room: Rect) -> CourseView {
-    let (centre, shot) = bpe_cli::water::shot_at(&studio.scene, &studio.kit.registry, studio.time);
+    let (centre, shot) = super::follow::shot_at(studio);
     CourseView::fit_shot(room, course_size(studio), centre, shot)
 }
 

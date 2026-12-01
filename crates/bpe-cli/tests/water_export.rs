@@ -171,3 +171,44 @@ fn a_final_frame_draws_a_moving_part_where_it_was() {
     assert!(red_share(&early, later) < 0.05, "at 0.2 s it isn't there yet: {}", red_share(&early, later));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A made final keeps what the camera follows (part 9c): a frame of it a moment, and a camera that
+/// follows all the water puts its shot on the liquid there.
+#[test]
+fn a_final_keeps_its_follow_maps_and_the_shot_follows_them() {
+    let (device, queue) = gpu();
+    let kit = kit();
+    let reg = &kit.registry;
+    let mut scene = small(&kit);
+    let camera = bpe_kit::camera_of(&scene).unwrap();
+    let p = &mut scene.things.get_mut(&camera).unwrap().params;
+    p.set("follow", Value::Bool(true));
+    p.set("follow_water", Value::Choice("all_the_water".into()));
+    p.set("smoothness", Value::Number(0.0));
+    p.set("lead", Value::Number(0.0));
+    p.set("slack", Value::Number(0.0));
+    p.set("zoom", Value::Number(4.0));
+    let dir = temp_dir("follow");
+    let finals = dir.join("finals");
+    water::final_frame(&device, &queue, &scene, &kit, 0.0, 0.25, &finals).unwrap_err();
+    let video = water::WaterVideo::of(&scene, &kit).unwrap();
+    let fin = video.final_of(&scene);
+    let shelf = bpe_kit::things::water::finals::Finals::at(&finals);
+    let gpu = bpe_water::WaterGpu::new(&device, &queue);
+    fin.make(&gpu, &shelf, &Default::default(), &Default::default()).unwrap();
+    let status = fin.status(&shelf, bpe_kit::things::water::make::this_card());
+    assert!(status.complete(), "{status:?}");
+    let mut reader = water::TakeReader::open(&shelf, &status).unwrap();
+    let frames = reader.follow();
+    assert_eq!(frames.len(), 15, "a frame of follow maps a water frame: {}", frames.len());
+    let all = frames.last().unwrap().all.expect("the liquid is somewhere");
+    assert!(all.centre.x.abs() < 20.0 && all.centre.y > 60.0 && all.centre.y < 220.0, "{all:?}");
+    let parts = fin.setup.mover_things();
+    let data = bpe_kit::things::water::camera::FollowData { frames: &frames, parts: &parts, id: reader.print() };
+    let mut shots = bpe_kit::things::water::camera::Shots::new();
+    let (centre, shot) = shots.shot_at(&scene, reg, 0.25, Some(data));
+    assert_eq!(shot, bpe_kit::modules::water::SCREEN / 4.0);
+    assert!(centre.distance(all.centre) < 1.0, "on the water: {centre} {:?}", all.centre);
+    assert!(water::final_frame(&device, &queue, &scene, &kit, 0.2, 0.25, &finals).is_ok());
+    std::fs::remove_dir_all(&dir).ok();
+}

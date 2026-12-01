@@ -48,6 +48,15 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, studio: &mut Studio) {
             *seen = part;
         }
     }
+    // The whole course zoomed in (part 9d): Fit shows all of it again.
+    let zoomed = !grading && *seen == Seen::Course && studio.water_stage.zoom.is_some();
+    let fit = ui.add_enabled(zoomed, Button::new("Fit").frame_when_inactive(false));
+    if fit
+        .on_hover_text("Show the whole course again. The mouse wheel zooms it; drag with the middle button or Space held to move it.")
+        .clicked()
+    {
+        studio.water_stage.zoom = None;
+    }
     ui.separator();
     if studio.water_final.job.is_some() {
         let stop = ui

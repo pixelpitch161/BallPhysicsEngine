@@ -5,6 +5,7 @@
 
 use bpe_core::{Registry, Scene, SettingDef, SimKind, SlotId, ThingId, ThingKind, Value};
 
+pub mod camera;
 pub mod draft;
 pub mod finals;
 pub mod look;

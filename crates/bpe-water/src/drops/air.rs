@@ -2,24 +2,25 @@
 //! (`shaders/air.wgsl`). The cells' and the blocks' buffers live here; the passes are encoded into
 //! the frame's last step by [`super::Water`].
 
-use super::BLOCK;
 use super::buffers::storage;
-use crate::solid::Layout;
+use super::tiles::TILE_CELLS;
 
-/// A body's buffers for trapped air.
+/// A body's buffers for trapped air, in the deep water's tiles (part 9a).
 pub(super) struct Air {
-    /// Per cell: its spots, the running sum within its block, the liquid's speed round it.
+    /// Per cell (in its tile's slot): its spots, the running sum within its block, the liquid's
+    /// speed round it.
     pub(super) cells: wgpu::Buffer,
-    /// Per block of cells, its running sum; then every spot found. Cleared each frame.
+    /// Per block of cells (two a live tile), its running sum; then every spot found. Cleared each
+    /// frame.
     pub(super) blocks: wgpu::Buffer,
 }
 
 impl Air {
-    pub(super) fn new(device: &wgpu::Device, layout: &Layout) -> Air {
-        let nodes = layout.nodes() as u64;
+    pub(super) fn new(device: &wgpu::Device, room: u32) -> Air {
+        let cells = u64::from(room) * u64::from(TILE_CELLS);
         Air {
-            cells: storage(device, "water air cells", nodes * 16),
-            blocks: storage(device, "water air blocks", (nodes.div_ceil(u64::from(BLOCK)) + 1) * 4),
+            cells: storage(device, "water air cells", cells * 16),
+            blocks: storage(device, "water air blocks", (2 * u64::from(room) + 1) * 4),
         }
     }
 }
