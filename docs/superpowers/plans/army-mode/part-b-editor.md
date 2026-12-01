@@ -79,8 +79,8 @@ Inputs the spec implies but no step spells out. Each has a test in the task that
 2. **Two `SlotId`s, `Battle` and `Squad`, appended after `Main`** (`ALL` grows to 24; the
    `sound_and_mixer_slots_are_last_and_hidden` test's length and indices move with it). `name()`: "Battle",
    "Squad". `in_sim`: both `sim == Army`; `Look | Shader | Grade` become `sim != Army` (no Look, Effects or Grade
-   on an Army scene). `shown_in(Army) = &[SlotId::Battle, SlotId::Squad]` (`ARMY_ORDER`). `in_card_list` false for
-   both (cards come with the thing; there is no Add card menu for them).
+   on an Army scene). `shown_in(Army) = &[SlotId::Battle, SlotId::Squad]` (`ARMY_ORDER`). Both are `in_card_list`
+   (the inspector lists them with the others, as Water's slots).
 3. **Format 14** (`scene.rs`: `FORMAT = 14`). Pins move: `save.rs` (`"format: 13"` → 14 in
    `a_file_with_no_sim_is_a_balls_scene_and_balls_files_gain_no_line`, `"(format: 14)"` → 15 in
    `newer_files_are_refused`), `rules/tests.rs:31`. Docs that state the number (`CLAUDE.md` line "Scene files are
@@ -388,7 +388,7 @@ The stub is the branch's **first** commit, so Task 8 drops it with one `git reba
   - `sim.rs` `a_scene_is_balls_unless_it_says_water` grows: `SimKind::ALL.map(SimKind::name) == ["Balls",
     "Water", "Army"]` and `SimKind::Army.a_scene() == "an Army scene"`.
   - `ids.rs` `army_slots_are_army_only`: `Battle` and `Squad` are `in_sim(Army)` and not in Balls or Water;
-    `Look`, `Shader`, `Grade` are not `in_sim(Army)`; `shown_in(Army) == [Battle, Squad]`; neither is
+    `Look`, `Shader`, `Grade` are not `in_sim(Army)`; `shown_in(Army) == [Battle, Squad]`; both are
     `in_card_list`. `every_slot_belongs_to_a_scene_kind_and_shows_once` passes over `SimKind::ALL` with Army.
   - `save.rs`: an Army scene saves `sim: Army` and loads back equal; `format: 14` is written; 12 and 13 still open.
   - `resolve.rs` `an_army_scene_leaves_out_a_ball_thing` (beside the Water one): a hand-made Army scene holding

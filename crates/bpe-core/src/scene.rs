@@ -378,8 +378,9 @@ impl Default for Scene {
 
 impl Scene {
     /// The save format this version writes. 13 added the kind of scene (`sim`), so that a
-    /// program from before Water scenes refuses one cleanly instead of opening it as balls.
-    pub const FORMAT: u32 = 13;
+    /// program from before Water scenes refuses one cleanly instead of opening it as balls; 14
+    /// added Army scenes, which a program from before them can't open.
+    pub const FORMAT: u32 = 14;
     /// The oldest format that still opens: there's no keeping old files working until the
     /// program settles, so only this version's own.
     pub const OLDEST_FORMAT: u32 = 12;
