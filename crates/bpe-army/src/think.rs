@@ -38,7 +38,7 @@ pub(crate) fn think(b: &Battle, n: usize) -> Thought {
     }
     let q = &mut out.squad;
     q.target = best.map(|(i, _)| i as u32);
-    let Some((best, _)) = best else {
+    let Some((best, bd)) = best else {
         q.state = SquadState::Hold;
         return out;
     };
@@ -57,11 +57,59 @@ pub(crate) fn think(b: &Battle, n: usize) -> Thought {
     if q.state == SquadState::Fight {
         // A squad in the thick of it barely moves.
         speed *= 0.22;
+    } else if q.kind == Kind::Archers {
+        // The nearest enemy squad that isn't archers, measured to the archers' anchor.
+        let mut threat: Option<((f32, f32), f32)> = None;
+        for (_, o) in foes().filter(|(_, o)| o.kind != Kind::Archers) {
+            let d = dist(o.middle, (q.x, q.y));
+            if threat.is_none_or(|(_, td)| d < td) {
+                threat = Some((o.middle, d));
+            }
+        }
+        let td = threat.map_or(f32::MAX, |(_, td)| td);
+        if q.cornered && td > 95.0 {
+            q.cornered = false;
+        }
+        let keep_off = if q.state == SquadState::KeepAway { 78.0 } else { 50.0 };
+        if let Some((from, _)) = threat
+            && !q.cornered
+            && td < keep_off
+        {
+            q.state = SquadState::KeepAway;
+            back_away(q, from, k.speed);
+            return out;
+        }
+        if bd < k.range.unwrap_or(0.0) {
+            q.state = SquadState::Shoot;
+            speed = 0.0;
+        } else {
+            q.state = SquadState::Advance;
+        }
     } else {
         q.state = SquadState::Advance;
     }
     walk(q, goal, speed);
     out
+}
+
+/// The squad's anchor backs straight away from `from` at `speed`, kept on the field, turning to face away. A squad
+/// that can hardly move for half a second is cornered.
+fn back_away(q: &mut Squad, from: (f32, f32), speed: f32) {
+    let (dx, dy) = (q.x - from.0, q.y - from.1);
+    let d = (dx * dx + dy * dy).sqrt();
+    let d = if d > 0.0 { d } else { 1.0 };
+    let (ox, oy) = (q.x, q.y);
+    q.x = (q.x + dx / d * speed * DT).clamp(EDGE, FIELD.0 - EDGE);
+    q.y = (q.y + dy / d * speed * DT).clamp(EDGE, FIELD.1 - EDGE);
+    q.facing = turn_towards(q.facing, (q.y - from.1).det_atan2(q.x - from.0), 3.0 * DT);
+    if dist((ox, oy), (q.x, q.y)) < speed * DT * 0.35 {
+        q.stuck += DT;
+        if q.stuck > 0.5 {
+            q.cornered = true;
+        }
+    } else {
+        q.stuck = 0.0;
+    }
 }
 
 /// The squad's anchor walks towards `goal` at `speed`, turning to face the way it walks.

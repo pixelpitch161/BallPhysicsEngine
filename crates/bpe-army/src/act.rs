@@ -3,7 +3,7 @@
 
 use bpe_core::maths::Maths;
 
-use crate::battle::{Battle, DT, slot, turn_towards};
+use crate::battle::{Arrow, Battle, DT, SquadState, slot, turn_towards};
 use crate::luck::{For, luck};
 use crate::strikes::strike_odds;
 use crate::{Kind, Side};
@@ -24,6 +24,8 @@ pub(crate) struct Deed {
     pub hit: Option<(u32, i32)>,
     /// A rider's head-on charge into spears hurt the rider.
     pub backfired: bool,
+    /// An arrow it shot.
+    pub arrow: Option<Arrow>,
 }
 
 /// Whether a striker at (`sx`, `sy`) stands in front of a fighter at (`x`, `y`) facing `facing`: more than 1 unit
@@ -64,10 +66,16 @@ pub(crate) fn act(b: &Battle, i: usize, n: u32) -> Deed {
         contact: false,
         hit: None,
         backfired: false,
+        arrow: None,
     };
     let search = if f.kind == Kind::Riders { 30.0 } else { 20.0 };
     let foe = nearest_enemy(b, f.side, f.x, f.y, search);
     deed.contact = foe.is_some_and(|(_, d)| d < CONTACT);
+    // Archers that are shooting fight only a foe that is on top of them; a squad that is going round, keeping away
+    // or waiting doesn't stop for a foe that isn't right there.
+    let shooter = f.kind == Kind::Archers && q.state == SquadState::Shoot;
+    let busy = matches!(q.state, SquadState::GoRound | SquadState::KeepAway | SquadState::Wait);
+    let foe = foe.filter(|&(_, fd)| !(shooter && fd > 14.0) && !(busy && fd > 9.0));
     let (tx, ty) = match foe {
         Some((j, fd)) => {
             let o = &b.fighters[j as usize];
@@ -81,6 +89,9 @@ pub(crate) fn act(b: &Battle, i: usize, n: u32) -> Deed {
         }
         None => {
             deed.facing = turn_towards(f.facing, q.facing, 4.0 * DT);
+            if shooter {
+                shoot(b, i, n, &mut deed);
+            }
             slot(q, f.ox, f.oy)
         }
     };
@@ -109,6 +120,37 @@ fn strike(b: &Battle, i: usize, j: usize, n: u32, deed: &mut Deed) {
     if draw(For::StrikeLands) < odds.lands {
         deed.hit = Some((j as u32, odds.takes));
     }
+}
+
+/// Archer `i` shoots at a fighter of its squad's target if its wait is over.
+fn shoot(b: &Battle, i: usize, n: u32, deed: &mut Deed) {
+    let f = &b.fighters[i];
+    deed.cool -= DT;
+    if deed.cool > 0.0 {
+        return;
+    }
+    let draw = |what| luck(b.setup().luck, n, i as u32, what);
+    deed.cool = 1.5 + draw(For::ShotWait) * 1.1;
+    let Some(t) = b.squads[f.squad as usize].target else { return };
+    let living = &b.living[b.living_from[t as usize] as usize..b.living_from[t as usize + 1] as usize];
+    if living.is_empty() {
+        return;
+    }
+    let pick = ((draw(For::ShotAt) * living.len() as f32) as usize).min(living.len() - 1);
+    let g = &b.fighters[living[pick] as usize];
+    let (dx, dy) = (g.x - f.x, g.y - f.y);
+    let d = (dx * dx + dy * dy).sqrt();
+    if d > f.kind.values().range.unwrap_or(0.0) + 25.0 {
+        return;
+    }
+    deed.arrow = Some(Arrow {
+        from: (f.x, f.y),
+        to: (g.x + (draw(For::ShotAimX) - 0.5) * 9.0, g.y + (draw(For::ShotAimY) - 0.5) * 9.0),
+        shot_at: n,
+        lands_at: n + ((0.45 + d / 190.0) * 60.0).ceil() as u32,
+        side: f.side,
+        shooter: i as u32,
+    });
 }
 
 /// From `from` towards `to` by at most `most`.

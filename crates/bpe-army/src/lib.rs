@@ -13,6 +13,7 @@
 //! comes from a hash of (Luck, step, fighter, what it is for), never a shared stream.
 
 mod act;
+mod arrows;
 mod battle;
 mod grid;
 mod kinds;

@@ -3,6 +3,7 @@
 use bpe_core::maths::Maths;
 
 use crate::act::act;
+use crate::arrows::arrow_hits;
 use crate::grid::Grid;
 use crate::luck::{For, luck};
 use crate::push::{keep_on_the_field, pushes};
@@ -254,7 +255,8 @@ impl Battle {
     /// Each stage reads the battle as the stage before left it and gathers its writes, which land after the whole
     /// stage, in fighter order: (a) the grids of the living; (b) the census (each squad's living count and middle,
     /// kept from the end of the last step); (c) squads think; (d) fighters act; (e) hits land and fighters fall;
-    /// (f) bodies push apart and stay on the field; (h) the census again, and the outcome.
+    /// (f) bodies push apart and stay on the field; (g) arrows due this step land; (h) the census again, and the
+    /// outcome.
     pub fn step(&mut self) {
         let n = self.step + 1;
         // (a)
@@ -287,6 +289,7 @@ impl Battle {
                 hits.push((i as u32, 2));
             }
             hits.extend(d.hit);
+            self.arrows.extend(d.arrow);
         }
         // (e)
         self.land(&hits, n);
@@ -298,6 +301,13 @@ impl Battle {
             f.y += py;
         }
         keep_on_the_field(self);
+        // (g)
+        if self.arrows.iter().any(|w| w.lands_at <= n) {
+            self.build_grids();
+            let hits = arrow_hits(self, n);
+            self.arrows.retain(|w| w.lands_at > n);
+            self.land(&hits, n);
+        }
         // (h)
         self.step = n;
         self.census();

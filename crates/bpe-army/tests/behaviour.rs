@@ -103,3 +103,61 @@ fn nothing_to_fight_means_no_winner() {
         }
     }
 }
+
+#[test]
+fn archers_stop_in_range_and_shoot() {
+    let mut b = Battle::new(&setups::get("archers_archers"));
+    let mut shot_at_step = None;
+    while b.step_no() < 30 * 60 && shot_at_step.is_none() {
+        b.step();
+        if !b.arrows().is_empty() {
+            shot_at_step = Some(b.step_no());
+        }
+    }
+    assert!(shot_at_step.is_some());
+    let (a, z) = (b.squads()[0].middle, b.squads()[1].middle);
+    assert!(dist(a, z) <= 136.0, "they stopped once in range");
+    assert!(b.squads().iter().all(|q| q.state == SquadState::Shoot));
+    assert!(b.arrows().iter().all(|w| w.lands_at > w.shot_at && w.shot_at == b.step_no()));
+    // Arrows come down, and some of them hit.
+    b.run_to(b.step_no() + 20 * 60);
+    assert!(!b.fallen().is_empty());
+}
+
+#[test]
+fn archers_keep_away_then_stand_when_cornered() {
+    let mut b = Battle::new(&setups::get("spears_archers"));
+    let (mut shot, mut kept_away, mut fought) = (false, false, false);
+    while b.outcome().is_none() && b.step_no() < 9_000 {
+        b.step();
+        match b.squads()[1].state {
+            SquadState::Shoot => shot = true,
+            SquadState::KeepAway => kept_away = true,
+            SquadState::Fight => fought = true,
+            _ => {}
+        }
+    }
+    assert!(shot && kept_away && fought, "shoot {shot}, keep away {kept_away}, fight {fought}");
+}
+
+#[test]
+fn arrows_never_hit_their_own_side() {
+    // Blue archers shoot over Blue spearmen at Red spearmen. Until the two spear squads meet, Blue loses nobody.
+    let s = |side, kind, y, wide, deep| SquadSetup { side, kind, x: 135.0, y, wide, deep };
+    let mut b = Battle::new(&Setup {
+        squads: vec![
+            s(Side::Blue, Kind::Archers, 300.0, 12, 2),
+            s(Side::Blue, Kind::Spearmen, 270.0, 10, 2),
+            s(Side::Red, Kind::Spearmen, 190.0, 10, 3),
+        ],
+        luck: 1,
+        can_run_away: false,
+    });
+    let mut shots = 0;
+    while b.squads()[1].state != SquadState::Fight && b.step_no() < 600 {
+        b.step();
+        shots += b.arrows().iter().filter(|w| w.shot_at == b.step_no()).count();
+        assert_eq!(b.count(Side::Blue), 44);
+    }
+    assert!(shots > 0, "the archers shot over their own spearmen");
+}
