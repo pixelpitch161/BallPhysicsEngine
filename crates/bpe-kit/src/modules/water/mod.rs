@@ -25,7 +25,7 @@ pub use look::{
 };
 pub use looks::{Keep, ReadyLook, apply_look};
 pub use pieces::{PALETTE, default_size, placed};
-pub use places::{CourseEdge, DrainCard, DrainKind, ForceCard, ForceKind, PourCard, PourKind};
+pub use places::{CourseEdge, DrainCard, DrainKind, ForceCard, ForceKind, PourCard, PourKind, PourPreset};
 pub use rooms::StartingRoom;
 pub use scene::{DraftDetail, FinalDetail, SCREEN, WaterWorld, auto_ladder};
 pub use solids::{Joint, LineEnds, MaterialCard, MaterialKind, MovesCard, MovesKind, PieceKind, PieceShape, WallLine};

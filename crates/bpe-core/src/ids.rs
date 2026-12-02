@@ -198,9 +198,13 @@ impl SlotId {
 
     /// Whether the inspector lists this slot's card with the others. The sound, the mixer and the
     /// grade have panels of their own; Trail and Particles are kept only for the test scenes' old
-    /// cards.
+    /// cards; a Water Liquid's Heat card does nothing until heat is built (Water review fixes R5), so
+    /// it isn't offered, and one a saved scene has is kept but not shown.
     pub fn in_card_list(self) -> bool {
-        !matches!(self, SlotId::Sound | SlotId::Mixer | SlotId::Grade | SlotId::Trail | SlotId::Particles)
+        !matches!(
+            self,
+            SlotId::Sound | SlotId::Mixer | SlotId::Grade | SlotId::Trail | SlotId::Particles | SlotId::Heat
+        )
     }
 }
 
@@ -259,8 +263,10 @@ mod tests {
         assert_eq!(SlotId::shown_in(SimKind::Balls), &SlotId::ALL[..12]);
         assert!(SlotId::Look.in_sim(SimKind::Water) && !SlotId::Mixer.in_sim(SimKind::Water));
         assert!(!SlotId::Feel.in_sim(SimKind::Balls));
-        for s in SlotId::ALL.into_iter().skip(12) {
+        // (Heat waits for heat to exist before it is offered, Water review fixes R5.)
+        for s in SlotId::ALL.into_iter().skip(12).filter(|s| *s != SlotId::Heat) {
             assert!(s.in_card_list(), "{s:?}");
         }
+        assert!(!SlotId::Heat.in_card_list());
     }
 }

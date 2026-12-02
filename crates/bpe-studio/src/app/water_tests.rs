@@ -159,6 +159,8 @@ fn a_water_scene_has_no_lights_tab_no_mixer_tab_and_no_rules_view() {
     let mut h = harness(Studio::headless_water(), egui::vec2(900.0, 80.0), crate::transport::controls);
     h.run();
     assert!(!has(&h, "Rules") && !has(&h, "Timeline"));
+    // (No sound in a Water scene: no speaker or volume, R5.)
+    assert!(!has(&h, "Speaker") && !has(&h, "Listening volume"));
 
     let mut h = harness(Studio::headless(), egui::vec2(900.0, 500.0), side);
     h.run();
@@ -166,6 +168,7 @@ fn a_water_scene_has_no_lights_tab_no_mixer_tab_and_no_rules_view() {
     let mut h = harness(Studio::headless(), egui::vec2(900.0, 80.0), crate::transport::controls);
     h.run();
     assert!(has(&h, "Rules") && has(&h, "Timeline"));
+    assert!(has(&h, "Speaker") && has(&h, "Listening volume"));
 }
 
 #[test]

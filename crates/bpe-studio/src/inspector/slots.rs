@@ -163,7 +163,9 @@ fn slot_body(
         crate::look_editor::liquid::show_layers(ui, inspector, &look, edits);
         return;
     }
-    slot_grid(ui, inspector, cx, slot, card_kind, edits);
+    // (Under the card's own title, so no heading inside repeats it.)
+    let title = cx.kit.registry.thing(&cx.thing.kind).map(|k| k.slot_label(slot));
+    slot_grid(ui, inspector, cx, slot, card_kind, title, edits);
     // A Liquid thing's lists: its Pours and its rules for other liquids.
     if card_kind == bpe_kit::things::liquid::FILL {
         crate::look_editor::liquid::show_pours(ui, inspector, &look, edits);
@@ -188,13 +190,15 @@ fn slot_body(
 }
 
 /// A plain card's settings: the card in `slot`, of kind `card_kind`, as a grid with folding
-/// groups. Its edits are pushed to `edits`.
+/// groups. Under a card titled `title`, the group of that name has no heading of its own (a Pour
+/// card's Pour group, R5). Its edits are pushed to `edits`.
 pub(super) fn slot_grid(
     ui: &mut Ui,
     inspector: &mut Inspector,
     cx: &OwnCx,
     slot: SlotId,
     card_kind: &str,
+    title: Option<&str>,
     edits: &mut Vec<Edit>,
 ) {
     let Some(ckind) = cx.kit.registry.module(card_kind) else { return };
@@ -205,7 +209,14 @@ pub(super) fn slot_grid(
         card_kind,
         unknown_groups(defs)
     );
-    slot_grid_of(ui, inspector, cx, slot, ("slot", cx.id, slot), defs, edits);
+    let defs: Vec<SettingDef> = match title {
+        Some(title) if defs.iter().any(|d| d.group == title) => defs
+            .iter()
+            .map(|d| if d.group == title { SettingDef { group: "", ..d.clone() } } else { d.clone() })
+            .collect(),
+        _ => defs.to_vec(),
+    };
+    slot_grid_of(ui, inspector, cx, slot, ("slot", cx.id, slot), &defs, edits);
 }
 
 /// The grid of `defs`, settings of the thing's card in `slot`.
