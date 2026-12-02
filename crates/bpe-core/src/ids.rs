@@ -263,8 +263,10 @@ mod tests {
         assert_eq!(SlotId::shown_in(SimKind::Balls), &SlotId::ALL[..12]);
         assert!(SlotId::Look.in_sim(SimKind::Water) && !SlotId::Mixer.in_sim(SimKind::Water));
         assert!(!SlotId::Feel.in_sim(SimKind::Balls));
-        for s in SlotId::ALL.into_iter().skip(12) {
+        // (Heat waits for heat to exist before it is offered, Water review fixes R5.)
+        for s in SlotId::ALL.into_iter().skip(12).filter(|s| *s != SlotId::Heat) {
             assert!(s.in_card_list(), "{s:?}");
         }
+        assert!(!SlotId::Heat.in_card_list());
     }
 }

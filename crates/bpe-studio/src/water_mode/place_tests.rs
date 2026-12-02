@@ -121,21 +121,34 @@ fn a_drains_ring_sets_its_radius_and_a_click_on_it_keeps_it_picked() {
     assert_eq!(card::<DrainCard>(&h, drain).radius, 160.0);
 }
 
+// (One harness a test: the editor is big, and a test thread's stack holds only a couple.)
 #[test]
-fn a_forces_ring_sets_its_reach_and_a_winds_arrow_its_aim() {
+fn a_forces_ring_sets_its_reach() {
     let place = Vec2::new(0.0, 300.0);
     let (mut h, force) = with(water::FORCE, place, &[]);
     let (at, scale) = (screen(&h, place), view(&h).scale());
     let r = 300.0 * scale;
     drag(&mut h, at + vec2(0.0, -r), at + vec2(0.0, -r / 2.0));
     assert!((card::<ForceCard>(&h, force).reach - 150.0).abs() <= 1.0);
+}
 
+#[test]
+fn a_winds_arrow_sets_its_aim() {
+    let place = Vec2::new(0.0, 300.0);
     let wind = Value::Choice("wind".into());
-    let (mut h, force) = with(water::FORCE, place, &[("kind", wind.clone()), ("aim", n(0.0))]);
+    let (mut h, force) = with(water::FORCE, place, &[("kind", wind), ("aim", n(0.0))]);
+    let at = screen(&h, place);
     drag(&mut h, at + way(0.0) * WIND_TIP, at + way(90.0) * WIND_TIP);
     assert!((card::<ForceCard>(&h, force).aim - 90.0).abs() < 1.0);
+}
+
+#[test]
+fn a_wind_blowing_backwards_is_aimed_by_the_tip_it_shows() {
     // Blowing backwards, it is drawn the other way round: its tip still sets where it blows from.
+    let place = Vec2::new(0.0, 300.0);
+    let wind = Value::Choice("wind".into());
     let (mut h, force) = with(water::FORCE, place, &[("kind", wind), ("aim", n(0.0)), ("strength", n(-1.0))]);
+    let at = screen(&h, place);
     drag(&mut h, at + way(180.0) * WIND_TIP, at + way(-90.0) * WIND_TIP);
     assert!((card::<ForceCard>(&h, force).aim - 90.0).abs() < 1.0, "{}", card::<ForceCard>(&h, force).aim);
 }
