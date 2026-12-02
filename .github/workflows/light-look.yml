@@ -7,6 +7,7 @@ on:
   push:
     branches: [claude/project-thread-92e3y2]
     paths: [crates/bpe-light/speed-run.txt]
+  workflow_dispatch:
 
 concurrency:
   group: light-speed
