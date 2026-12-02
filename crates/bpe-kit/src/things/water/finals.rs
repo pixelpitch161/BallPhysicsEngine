@@ -210,12 +210,12 @@ pub struct Finals {
 }
 
 /// Seconds since 1970.
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Writes `bytes` to `path` whole: to a `.part` file, then renamed.
-fn write_whole(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let mut part = path.as_os_str().to_os_string();
     part.push(".part");
     std::fs::write(&part, bytes).with_context(|| format!("couldn't write {}", path.display()))?;
@@ -374,13 +374,23 @@ impl Finals {
         self.take_dir(print).join(BY_ITSELF).is_file()
     }
 
-    /// The takes made by themselves: print, bytes and when last used, oldest first.
+    /// The print and when last used of the take in `dir`: a Water take's head or a Sand take's
+    /// book (Sand S2), whichever reads.
+    pub fn book(dir: &Path) -> Option<(u64, u64)> {
+        read_head(dir)
+            .map(|h| (h.print, h.last_used))
+            .or_else(|| crate::things::sand::finals::read_book(dir).map(|b| (b.print, b.last_used)))
+    }
+
+    /// The takes made by themselves, Water's and Sand's: print, bytes and when last used, oldest
+    /// first.
     fn takes_by_itself(&self) -> Vec<(u64, u64, u64)> {
-        let mut takes: Vec<(u64, u64, u64)> = self
-            .heads()
-            .into_iter()
-            .filter(|h| self.by_itself(h.print))
-            .map(|h| (h.print, dir_size(&self.take_dir(h.print)), h.last_used))
+        let Ok(list) = std::fs::read_dir(&self.dir) else { return Vec::new() };
+        let mut takes: Vec<(u64, u64, u64)> = list
+            .filter_map(|e| e.ok())
+            .filter_map(|e| Finals::book(&e.path()))
+            .filter(|(print, _)| self.by_itself(*print))
+            .map(|(print, used)| (print, dir_size(&self.take_dir(print)), used))
             .collect();
         takes.sort_by_key(|t| (t.2, t.0));
         takes
@@ -423,15 +433,33 @@ impl Finals {
 
     /// Notes that the take with `print` was used now (the 30-day clean-up keeps it).
     pub fn touch(&self, print: u64) {
+        use crate::things::sand::finals::{read_book, write_book};
         let dir = self.take_dir(print);
-        if let Some(mut head) = read_head(&dir)
-            && now().saturating_sub(head.last_used) > 3600
-        {
-            head.last_used = now();
-            if let Ok(text) = ron::to_string(&head) {
-                write_whole(&dir.join(HEAD), text.as_bytes()).ok();
+        if let Some(mut head) = read_head(&dir) {
+            if now().saturating_sub(head.last_used) > 3600 {
+                head.last_used = now();
+                if let Ok(text) = ron::to_string(&head) {
+                    write_whole(&dir.join(HEAD), text.as_bytes()).ok();
+                }
             }
+        } else if let Some(mut book) = read_book(&dir)
+            && now().saturating_sub(book.last_used) > 3600
+        {
+            book.last_used = now();
+            write_book(&dir, &book).ok();
         }
+    }
+
+    /// Takes the lock of the take with `print` (its folder made), for a make that writes its files
+    /// itself (a Sand final). A take another maker is writing is refused.
+    pub fn lock_take(&self, print: u64) -> anyhow::Result<TakeLock> {
+        let dir = self.take_dir(print);
+        std::fs::create_dir_all(&dir).with_context(|| format!("couldn't make {}", dir.display()))?;
+        if locked(&dir) {
+            anyhow::bail!("This final is being made by another window or the command line.");
+        }
+        write_whole(&dir.join(LOCK), format!("{}", std::process::id()).as_bytes())?;
+        Ok(TakeLock { dir, locked: Instant::now() })
     }
 
     /// Removes the take with `print`.
@@ -466,8 +494,11 @@ impl Finals {
             if !path.is_dir() {
                 continue;
             }
-            let old = match read_head(&path) {
-                Some(head) => now().saturating_sub(head.last_used) > days * 86_400,
+            if locked(&path) {
+                continue;
+            }
+            let old = match Finals::book(&path) {
+                Some((_, used)) => now().saturating_sub(used) > days * 86_400,
                 None => e
                     .metadata()
                     .ok()
@@ -567,6 +598,40 @@ impl TakeDir {
 }
 
 impl Drop for TakeDir {
+    fn drop(&mut self) {
+        std::fs::remove_file(self.dir.join(LOCK)).ok();
+    }
+}
+
+/// A take's lock, held while a make writes it (Sand S2); let go when dropped.
+pub struct TakeLock {
+    dir: PathBuf,
+    locked: Instant,
+}
+
+impl TakeLock {
+    /// Writes the lock again when it is getting old (each frame of a make asks).
+    pub fn keep_fresh(&mut self) {
+        if self.locked.elapsed() >= LOCK_EVERY {
+            self.locked = Instant::now();
+            write_whole(&self.dir.join(LOCK), format!("{}", std::process::id()).as_bytes()).ok();
+        }
+    }
+
+    /// Removes every file and folder of the take but its lock.
+    pub fn clear_files(&self) -> anyhow::Result<()> {
+        for e in std::fs::read_dir(&self.dir)?.filter_map(|e| e.ok()) {
+            let path = e.path();
+            if path.file_name().is_some_and(|n| n == LOCK) {
+                continue;
+            }
+            if path.is_dir() { std::fs::remove_dir_all(&path)? } else { std::fs::remove_file(&path)? }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TakeLock {
     fn drop(&mut self) {
         std::fs::remove_file(self.dir.join(LOCK)).ok();
     }
@@ -766,6 +831,44 @@ mod tests {
         assert!(!finals.clear_by_itself(4), "a kept take is never removed this way");
         finals.keep(3);
         assert!(!finals.by_itself(3) && !finals.clear_by_itself(3) && finals.head(3).is_some());
+        std::fs::remove_dir_all(finals.dir()).ok();
+    }
+
+    /// A Sand final's take (Sand S2) has its own book, not a Water head: it counts for the budget for
+    /// finals made by themselves, is made room for, and is swept only when it is old.
+    #[test]
+    fn a_sand_take_counts_for_the_budget_and_is_not_swept() {
+        use crate::things::sand::finals::{SandBook, write_book};
+        let finals = folder("sand-book");
+        let day = 86_400;
+        let water = made(&finals, 1, inputs(1), 1, "card A");
+        let one = dir_size(&finals.take_dir(1));
+        let book = |print: u64, age: u64| {
+            let dir = finals.take_dir(print);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("take.bin"), vec![7u8; one as usize]).unwrap();
+            let b = SandBook { print, last_used: now() - age * day, ..SandBook::new(print, "card A") };
+            write_book(&dir, &b).unwrap();
+        };
+        book(0x5a, 3);
+        book(0x5b, 40);
+        let mut w = water.clone();
+        w.last_used = now() - 2 * day;
+        std::fs::write(finals.take_dir(1).join(HEAD), ron::to_string(&w).unwrap()).unwrap();
+        assert_eq!(Finals::book(&finals.take_dir(0x5a)).map(|b| b.0), Some(0x5a));
+        assert_eq!(Finals::book(&finals.take_dir(1)).map(|b| b.0), Some(1));
+        assert_eq!(finals.sweep(30), 1, "only the Sand take not used for 40 days");
+        assert!(finals.take_dir(0x5a).is_dir() && !finals.take_dir(0x5b).is_dir());
+        finals.mark_by_itself(0x5a);
+        finals.mark_by_itself(1);
+        assert!(finals.by_itself_bytes(&[]) >= 2 * one, "both count");
+        assert!(finals.room_by_itself(2 * one + 64, one, &[1]), "the older Sand take makes room");
+        assert!(!finals.take_dir(0x5a).is_dir() && finals.head(1).is_some());
+        // (Touching a Sand take notes its use.)
+        book(0x5c, 5);
+        finals.touch(0x5c);
+        let used = crate::things::sand::finals::read_book(&finals.take_dir(0x5c)).unwrap().last_used;
+        assert!(now() - used < 60, "used just now");
         std::fs::remove_dir_all(finals.dir()).ok();
     }
 

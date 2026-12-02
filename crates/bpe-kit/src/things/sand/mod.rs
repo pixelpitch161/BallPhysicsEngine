@@ -10,6 +10,7 @@ use crate::modules::sand::WORLD;
 use crate::things::water as course;
 
 pub mod field;
+pub mod finals;
 pub mod neck;
 pub mod setup;
 
