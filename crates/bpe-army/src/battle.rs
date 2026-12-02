@@ -232,6 +232,7 @@ impl Battle {
             }
             squads.push(q);
         }
+        let setup_field = setup.field;
         let mut b = Battle {
             setup,
             step: 0,
@@ -244,7 +245,7 @@ impl Battle {
             counts: [0; 2],
             living: Vec::new(),
             living_from: Vec::new(),
-            grids: Default::default(),
+            grids: [Grid::new(setup_field), Grid::new(setup_field)],
         };
         b.census();
         b.both_sides = b.counts.iter().all(|&n| n > 0);

@@ -1,10 +1,11 @@
 //! Placing, picking and moving squads on the Army stage, in Setup only (the sketch's rules, in field
 //! units): a click on the field drops one fighter, a drag lays out a squad as big as the drag, and a
 //! press on a squad picks it and a drag moves it. Escape during a drag lets it go with no change.
+//! Only the main mouse button places: the middle one (and Space) pans the view.
 
 use bpe_army::{Kind, Side};
 use bpe_core::ThingId;
-use bpe_kit::things::army::{self, field::FIELD, fit, to_field, to_world};
+use bpe_kit::things::army::{self, Field};
 use eframe::egui::{self, Align2, Pos2, Rect, Stroke, Ui, pos2, vec2};
 use glam::Vec2;
 
@@ -48,7 +49,7 @@ pub fn fighters_words(count: u32, kind: Kind) -> String {
 
 /// A screen point as a place on the field (held to the field).
 fn on_field(view: &FieldView, at: Pos2) -> Vec2 {
-    view.to_field(at).clamp(Vec2::ZERO, FIELD)
+    view.to_field(at).clamp(Vec2::ZERO, view.size)
 }
 
 /// The squad the press at `at` (screen) is on, in Setup.
@@ -65,7 +66,8 @@ pub fn handle(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &Fi
         return;
     }
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    if response.drag_started()
+    let main = egui::PointerButton::Primary;
+    if response.drag_started_by(main)
         && let Some(press) = ui.input(|i| i.pointer.press_origin())
     {
         start_drag(studio, view, press);
@@ -76,12 +78,12 @@ pub fn handle(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &Fi
         }
         studio.army_stage.drag = Some(Drag::Dropped);
     }
-    if response.dragged()
+    if response.dragged_by(main)
         && let Some(at) = response.interact_pointer_pos()
     {
         follow_drag(studio, view, at);
     }
-    if response.drag_stopped() {
+    if response.drag_stopped_by(main) {
         if let Some(Drag::Place { from, to, placing }) = studio.army_stage.drag {
             if placing {
                 let (wide, deep) = squad_size(studio.army_stage.piece, to - from);
@@ -110,7 +112,7 @@ fn start_drag(studio: &mut Studio, view: &FieldView, press: Pos2) {
         && let Some(thing) = studio.scene.things.get(&id)
     {
         let was = thing.transform.position;
-        let offset = to_field(was) - view.to_field(press);
+        let offset = Field::of_scene(&studio.scene).to_field(was) - view.to_field(press);
         studio.selection.set(id);
         // (A move is one undo step of its own, never part of the edit before it.)
         studio.history.end_merging();
@@ -141,9 +143,10 @@ fn follow_drag(studio: &mut Studio, view: &FieldView, at: Pos2) {
     match studio.army_stage.drag {
         Some(Drag::Move { id, offset, .. }) => {
             let card = army::squad_card(&studio.scene, id);
-            let place = fit(card.kind.to_engine(), card.wide, card.deep, view.to_field(at) + offset);
+            let field = Field::of_scene(&studio.scene);
+            let place = field.fit(card.kind.to_engine(), card.wide, card.deep, view.to_field(at) + offset);
             if let Some(thing) = studio.scene.things.get_mut(&id) {
-                let to = to_world(place);
+                let to = field.to_world(place);
                 if thing.transform.position != to {
                     thing.transform.position = to;
                 }
@@ -163,7 +166,8 @@ fn follow_drag(studio: &mut Studio, view: &FieldView, at: Pos2) {
 fn add(studio: &mut Studio, wide: u32, deep: u32, at: Vec2) {
     let (side, kind) = (studio.army_stage.side, studio.army_stage.piece);
     let kit = studio.kit.clone();
-    if let Ok(id) = army::add_squad(&mut studio.scene, &kit.registry, side, kind, wide, deep, to_world(at)) {
+    let at = Field::of_scene(&studio.scene).to_world(at);
+    if let Ok(id) = army::add_squad(&mut studio.scene, &kit.registry, side, kind, wide, deep, at) {
         studio.selection.set(id);
         studio.separate_edit = true;
     }
@@ -185,8 +189,8 @@ pub fn ghost_words(kind: Kind, wide: u32, deep: u32) -> String {
 }
 
 /// The squad being laid out, and the picked squad's outline (in Setup), over the picture.
-pub fn paint(ui: &Ui, studio: &Studio, view: &FieldView, room: Rect) {
-    let painter = ui.painter_at(room);
+pub fn paint(ui: &Ui, studio: &Studio, view: &FieldView) {
+    let painter = ui.painter_at(view.picture);
     if !studio.army_setup() {
         return;
     }
@@ -209,7 +213,7 @@ pub fn paint(ui: &Ui, studio: &Studio, view: &FieldView, room: Rect) {
 fn ghost(painter: &egui::Painter, view: &FieldView, side: Side, kind: Kind, from: Vec2, to: Vec2) {
     let (wide, deep) = squad_size(kind, to - from);
     let r = Rect::from_two_pos(view.to_screen(from), view.to_screen(to));
-    dashed_rect(painter, r, Stroke::new(1.5, style::army::lite(side)));
+    dashed_rect(painter, r, Stroke::new(1.5, style::army::main(side)));
     let middle = (from + to) / 2.0;
     let radius = (kind.values().body * view.unit()).max(1.0);
     let fill = style::army::main(side).gamma_multiply(0.6);

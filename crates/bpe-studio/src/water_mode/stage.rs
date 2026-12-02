@@ -81,8 +81,8 @@ pub struct WaterStage {
     /// The Camera path tool's key being dragged (its index on the Position track).
     pub(super) camera_drag: Option<usize>,
     /// Whether the pointer was over the whole course last frame, and, while Space is held after going
-    /// down there, whether it has panned: Space then plays or pauses on its release, and only if it
-    /// didn't pan (`app/shortcuts.rs`).
+    /// down there (or over an Army scene's field), whether it has panned: Space then plays or pauses on
+    /// its release, and only if it didn't pan (`app/shortcuts.rs`).
     pub(crate) over_course: bool,
     pub(crate) space_hold: Option<bool>,
     /// Grade mode's scopes and clipping picture of the shot.

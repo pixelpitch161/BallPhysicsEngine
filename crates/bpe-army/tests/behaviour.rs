@@ -26,6 +26,7 @@ fn bodies_never_end_up_inside_each_other() {
         squads: vec![s(135.0, 400.0, Side::Blue), s(135.0, 400.0, Side::Blue), s(135.0, 60.0, Side::Red)],
         luck: 1,
         can_run_away: false,
+        ..Default::default()
     });
     b.run_to(180);
     let f = b.fighters();
@@ -53,7 +54,7 @@ fn a_crowded_field_stays_finite_and_on_the_field() {
             deep: 10,
         });
     }
-    let mut b = Battle::new(&Setup { squads, luck: 1, can_run_away: false });
+    let mut b = Battle::new(&Setup { squads, luck: 1, can_run_away: false, ..Default::default() });
     assert_eq!(b.fighters().len(), 6_000);
     b.run_to(60);
     assert!(
@@ -94,7 +95,7 @@ fn nothing_to_fight_means_no_winner() {
     let lone = SquadSetup { side: Side::Red, kind: Kind::Riders, x: 100.0, y: 100.0, wide: 3, deep: 3 };
     for squads in [vec![], vec![lone]] {
         for luck in [0, u32::MAX] {
-            let mut b = Battle::new(&Setup { squads: squads.clone(), luck, can_run_away: true });
+            let mut b = Battle::new(&Setup { squads: squads.clone(), luck, can_run_away: true, ..Default::default() });
             let before = b.fighters().to_vec();
             b.run_to(120);
             assert!(b.outcome().is_none());
@@ -152,6 +153,7 @@ fn arrows_never_hit_their_own_side() {
         ],
         luck: 1,
         can_run_away: false,
+        ..Default::default()
     });
     let mut shots = 0;
     while b.squads()[1].state != SquadState::Fight && b.step_no() < 600 {
@@ -201,6 +203,7 @@ fn riders_wait_then_go_round_a_squad_that_is_busy() {
         ],
         luck: 1,
         can_run_away: false,
+        ..Default::default()
     });
     let (mut seen, mut red_before) = (vec![], SquadState::Ready);
     while b.outcome().is_none() && b.step_no() < 9_000 {
@@ -301,7 +304,7 @@ fn no_fighter_jumps_in_one_step() {
         ("piled on one spot", piled),
     ];
     for (name, squads) in cases {
-        let mut b = Battle::new(&Setup { squads, luck: 1, can_run_away: false });
+        let mut b = Battle::new(&Setup { squads, luck: 1, can_run_away: false, ..Default::default() });
         // Step 1 may bring fighters placed off the field onto it; from then on nothing jumps.
         b.step();
         for _ in 0..120 {
@@ -315,4 +318,43 @@ fn no_fighter_jumps_in_one_step() {
             }
         }
     }
+}
+
+/// A field `screens` screens across and down.
+fn screens(n: f32) -> (f32, f32) {
+    (bpe_army::FIELD.0 * n, bpe_army::FIELD.1 * n)
+}
+
+#[test]
+fn a_big_field_holds_a_battle_far_past_one_screen() {
+    // Four screens: two blocks of spearmen in the bottom-right and top-right corners, far outside the first screen,
+    // walk the whole way, meet and fight, and every fighter stays on the big field (and only on it).
+    let field = screens(4.0);
+    let block = |side, y| SquadSetup { side, kind: Kind::Spearmen, x: 900.0, y, wide: 20, deep: 3 };
+    let mut b = Battle::new(&Setup {
+        squads: vec![block(Side::Blue, 1700.0), block(Side::Red, 300.0)],
+        luck: 1,
+        field,
+        ..Default::default()
+    });
+    assert_eq!(b.setup().field, field);
+    assert_eq!(b.setup().squads[0].y, 1700.0, "a middle past one screen stays where it was put");
+    let mut fought = false;
+    while b.step_no() < 150 * 60 && !fought {
+        b.step();
+        fought = !b.fallen().is_empty();
+        for f in b.fighters().iter().filter(|f| f.alive) {
+            let body = f.kind.values().body;
+            assert!(
+                f.x >= body - 1e-3
+                    && f.x <= field.0 - body + 1e-3
+                    && f.y >= body - 1e-3
+                    && f.y <= field.1 - body + 1e-3
+            );
+        }
+    }
+    assert!(fought, "they met and fought within 150 s");
+    // They met near the middle of the big field, far below the first screen.
+    let met = b.fallen()[0];
+    assert!(met.y > 600.0 && met.y < 1400.0 && met.x > 700.0, "{met:?}");
 }
