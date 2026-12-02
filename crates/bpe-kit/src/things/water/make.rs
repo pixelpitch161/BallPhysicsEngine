@@ -35,6 +35,12 @@ pub struct MakeProgress {
     pub field_ms: AtomicU32,
     /// 0 building the course, 1 making, 2 done.
     pub phase: AtomicU32,
+    /// While on, the make waits before its next frame (Water fixes R1: a final made by itself
+    /// gives the card to the editor while it plays, a drag is held or the draft catches up).
+    pub hold: AtomicBool,
+    /// When on, the make waits for the card after each frame, so at most one of its frames is ever
+    /// queued ahead of the editor's own.
+    pub paced: AtomicBool,
 }
 
 impl MakeProgress {
@@ -77,6 +83,9 @@ pub struct MakeFinal {
     pub most: u32,
     /// The disk's free room, for tests (`None`: asked of the disk).
     pub free_room: Option<u64>,
+    /// Made by itself (Water fixes R1): a new take is marked so ([`Finals::mark_by_itself`]); any
+    /// other make keeps its take for good ([`Finals::keep`]).
+    pub by_itself: bool,
 }
 
 impl MakeFinal {
@@ -88,6 +97,7 @@ impl MakeFinal {
             frames: (length.max(0.0) * 60.0).ceil() as u32,
             most: FINAL_MOST,
             free_room: None,
+            by_itself: false,
         }
     }
 
@@ -134,6 +144,9 @@ impl MakeFinal {
             && let Some(take) = status.take
         {
             finals.touch(take.print);
+            if !self.by_itself {
+                finals.keep(take.print);
+            }
             progress.phase.store(2, Ordering::Release);
             return Ok(take);
         }
@@ -176,6 +189,12 @@ impl MakeFinal {
         }
         let head = TakeHead::new(self.print(), self.setup.cell, &layout, self.setup.inputs(), self.frames, &card);
         let take = finals.begin(head, status.take.as_ref().map(|t| (t, from)))?;
+        // (A take of its own made by itself stays so, a kept one stays kept; any other make keeps it.)
+        match self.by_itself {
+            true if !status.own || status.take.is_none() => finals.mark_by_itself(self.print()),
+            true => {}
+            false => finals.keep(self.print()),
+        }
         let mut water = if from > 0 {
             let state = chunk::read_point(&take.dir, from).context("the restart point doesn't read")?;
             self.setup.resume(gpu.clone(), &field, &state)?
@@ -238,6 +257,18 @@ impl MakeFinal {
         water.capture_now(&mut capture);
         wet.mark(&water.drop_buffers(), water.frames());
         for k in from..self.frames {
+            // (Held: the card is the editor's until it lets go. The take stays locked meanwhile, and
+            // the wait isn't counted as making time.)
+            if progress.hold.load(Ordering::Acquire) {
+                let held = Instant::now();
+                while progress.hold.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
+                    if let Ok(mut take) = take.lock() {
+                        take.keep_lock();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                mark += held.elapsed();
+            }
             if stop.load(Ordering::Acquire) {
                 break;
             }
@@ -249,6 +280,9 @@ impl MakeFinal {
             }
             self.setup.set_inputs(water, field, self.most);
             water.frame_keeping(self.speeds.keep_for(k), &mut capture);
+            if progress.paced.load(Ordering::Acquire) {
+                water.wait();
+            }
             let now = water.frames();
             wet.mark(&water.drop_buffers(), now);
             follow.extend(water.follow_maps());

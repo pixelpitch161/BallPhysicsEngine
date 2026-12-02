@@ -55,6 +55,18 @@ pub fn shown_at(found: &Found, tau: f64) -> FinalShown {
     }
 }
 
+/// Whether the stage shows the final's moment rather than the draft (Water fixes R1): in the Final
+/// view wherever it is made (out of date too, with its pill); in the Draft view only where it is
+/// made and right for the scene as it is.
+pub fn shows_final(view: super::final_job::WaterView, shown: FinalShown) -> bool {
+    use super::final_job::WaterView;
+    match (view, shown) {
+        (_, FinalShown::NotMade) => false,
+        (WaterView::Final, _) => true,
+        (WaterView::Draft, shown) => shown == FinalShown::Made,
+    }
+}
+
 /// A moment asked of the worker.
 #[derive(Clone)]
 struct Asked {
@@ -340,5 +352,22 @@ impl FinalPicture {
             render.renderer.write().free_texture(&id);
         }
         *self = FinalPicture::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::water_mode::final_job::WaterView;
+
+    #[test]
+    fn draft_view_shows_the_final_where_it_is_made() {
+        let old = FinalShown::OutOfDate { restart: 0 };
+        assert!(shows_final(WaterView::Draft, FinalShown::Made));
+        assert!(!shows_final(WaterView::Draft, old));
+        assert!(!shows_final(WaterView::Draft, FinalShown::NotMade));
+        assert!(shows_final(WaterView::Final, FinalShown::Made));
+        assert!(shows_final(WaterView::Final, old));
+        assert!(!shows_final(WaterView::Final, FinalShown::NotMade));
     }
 }
