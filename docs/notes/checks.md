@@ -32,8 +32,9 @@ check everything. A push to main skips the owner's graphics card: the nightly ch
   'package(..)'`, filtered before the four-way split); Goldens run only when bpe-kit, bpe-sound or bpe-army is picked, the
   Windows build only when bpe-studio or bpe-cli is. Anything else (`Cargo.lock`, `Cargo.toml`,
   `rust-toolchain.toml`, `.github/`, `.config/`, `assets/`, `crates/*/assets/`) runs everything. A push to main picks
-  the same way against the commit before the push (`github.event.before`, fetched on its own; a missing one checks
-  everything), so a notes-only merge runs only Format. Try it locally with
+  the same way against the last push to main whose run passed (falling back to `github.event.before`; fetched on
+  its own; no commit to compare with checks everything), so a notes-only merge runs only Format, and a merge whose
+  run was cancelled while waiting (main's group keeps one waiting run) or failed is checked again with the next. Try it locally with
   `python3 .github/scripts/affected.py main`. A new file outside these places runs everything until the script
   learns about it; a crate that reads another crate's files must be added to `SHARED_IN_CRATES` there.
 - **Doc-tests**: nextest doesn't run them, so shard 1 runs `cargo test --workspace --doc` (there are none yet).
@@ -110,12 +111,14 @@ Design `docs/superpowers/specs/2026-11-22-gpu-picture-checks-design.md`, plan
   "Refresh GPU pictures" starts CI without it.
 - **Build store** (`sccache` 0.10.0, step "Build store (sccache)"): every branch builds in the card's one build
   files folder, so a job after another branch's rebuilt every workspace library (about 4 minutes). sccache keeps
-  compiled libraries by their contents in `F:\bpe-gpu\sccache\cache` (10 GB, oldest dropped first); linked
-  programs (test programs, the editor, build scripts, proc-macros) still build each time. The step downloads the
-  pinned release once into `F:\bpe-gpu\sccache`, checks the zip's and the exe's SHA-256 (again each run), and sets
-  `RUSTC_WRAPPER`; any failure leaves it unset and the job builds as before. "Build store hits" puts sccache's
-  counts in the job summary and stops its server. Never add it to "Refresh GPU pictures" (its write token and own
-  build folder keep pull requests' builds away from it). To start the store fresh, delete `F:\bpe-gpu\sccache\cache`.
+  compiled libraries by their contents in `F:\bpe-gpu\target\sccache\cache` (10 GB, oldest dropped first; under
+  `target` because the runner account can't add folders to `F:\bpe-gpu` itself); linked programs (test programs,
+  the editor, build scripts, proc-macros) still build each time. The step downloads the pinned release once into
+  `F:\bpe-gpu\target\sccache` with curl's retries, checks the zip's and the exe's SHA-256 (the exe's again each run),
+  starts the server (below normal, two hours idle at most) and only then sets `RUSTC_WRAPPER`; any failure leaves it
+  unset and the job builds as before. "Build store hits" puts sccache's counts in the job summary and stops its
+  server. Never add it to "Refresh GPU pictures" (its write token and own build folder keep pull requests' builds
+  away from it). To start the store fresh, delete `F:\bpe-gpu\target\sccache\cache`.
 - **Pictures pinned to the card**: `crates/bpe-kit/tests/golden-unlit*.txt`, `golden-lit-flat*.txt`,
   `golden-liquid*.txt`, `crates/bpe-gfx/tests/golden-shapes.txt` (`paths_tests::shapes_draw_as_before`) and
   `crates/bpe-water/tests/golden-plain.txt` (`plain_pinned`, the plain water drawing of drops laid out by hand; one
@@ -166,7 +169,7 @@ Design `docs/superpowers/specs/2026-11-22-gpu-picture-checks-design.md`, plan
   `BLESS_GOLDEN=1 cargo test -p bpe-army --test golden`, then run it again without the variable in debug and with
   `--release`). It runs in debug on the test machines and on the card like every test, and in release in "Goldens
   (release)" whenever `bpe-army` is picked (`goldens_army` in `affected.py`). The card job's step "Army speed on the
-  owner's PC" (nightly, or when asked) (`tests/speed.rs`, ignored by default) adds its `army speed:` lines (fighters, milliseconds a step,
+  owner's PC" (`tests/speed.rs`, ignored by default; nightly, or when asked) adds its `army speed:` lines (fighters, milliseconds a step,
   times real time) to the job summary; it never fails the run.
 
 ## Running only the tests a change needs

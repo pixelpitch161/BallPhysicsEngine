@@ -52,9 +52,14 @@ Not touched: `.github/workflows/gpu-pictures.yml` (Refresh GPU pictures), `.gith
   keeps the workflow's `contents: read`.
 - The pick, by event:
   - `pull_request`: `affected.py HEAD^1`, as now.
-  - `push`: `before=github.event.before`. If it is not all zeros and `git fetch --no-tags --depth=1 origin
-    <before>` works, `affected.py <before>` (the diff needs only the two trees). Otherwise `--all`, so a branch
-    creation or a failed fetch can never skip a check.
+  - `push`: the base is the head SHA of the last *successful* push run of `ci.yml` on main
+    (`gh api …/runs?branch=main&event=push&status=success&per_page=1`), falling back to `github.event.before` when
+    the lookup fails or returns no SHA. If the base is not all zeros and `git fetch --no-tags --depth=1 origin <base>`
+    works, `affected.py <base>` (the diff needs only the two trees). Otherwise `--all`, so a branch creation or a
+    failed fetch can never skip a check. Why not just `before` (review): main's group keeps one running and one
+    waiting run, so a third merge cancels the waiting one, and a run that fails would be followed by a green run
+    that checked only the next merge. Against the last passing push, every merge since main was last green is
+    checked again.
   - `schedule`: the head SHA of the latest *successful* scheduled run of `ci.yml`
     (`gh api repos/<repo>/actions/workflows/ci.yml/runs?event=schedule&status=success&per_page=1`). Same as HEAD:
     nothing to check (empty input to `affected.py`, which prints `code=false`), the night's run is a handful of
@@ -76,11 +81,18 @@ Not touched: `.github/workflows/gpu-pictures.yml` (Refresh GPU pictures), `.gith
 - New step "Build store (sccache)" after "Which card", before "Tests on the card", `continue-on-error: true`:
   - sccache 0.10.0 (released 2025-02-24), the `x86_64-pc-windows-msvc` zip from the project's GitHub release; its
     CRT is linked in (imports only system DLLs, checked), so it runs without a Visual C++ runtime.
-  - Kept in `<BPE_GPU_TARGET's parent>\sccache` (`F:\bpe-gpu\sccache`, inside the runner account's own folder).
-    The exe's SHA-256 (`f3eff601…00d7`) is checked every run; a missing or different exe is downloaded again and
-    the zip's SHA-256 (`6d8823b5…0578`, the release's published one) checked before unpacking.
-  - Sets `RUSTC_WRAPPER` to it, `SCCACHE_DIR=…\sccache\cache`, `SCCACHE_CACHE_SIZE=10G` (sccache drops the
-    oldest pieces past that itself; the build files' own 100 GB limit is unchanged).
+  - Kept in `$env:BPE_GPU_TARGET\sccache` (`F:\bpe-gpu\target\sccache`). Not `F:\bpe-gpu\sccache`: the runner
+    account may only look inside `F:\bpe-gpu` itself and write the folders `setup-gpu-runner.ps1` lists (`target`
+    is one; review). The exe's SHA-256 (`f3eff601…00d7`) is checked every run; a missing or different exe is
+    downloaded again with `curl.exe --retry 10 --retry-all-errors` (as `common.ps1`'s `Get-Download`: this PC's
+    network damages downloads now and then) and the zip's SHA-256 (`6d8823b5…0578`, the release's published one)
+    checked before unpacking.
+  - Starts the server in this step (after `--stop-server` for any server an earlier job left), with
+    `SCCACHE_DIR=…\sccache\cache`, `SCCACHE_CACHE_SIZE=10G` (sccache drops the oldest pieces past that itself;
+    the build files' own 100 GB limit is unchanged) and `SCCACHE_IDLE_TIMEOUT=7200` (past the job's 90 minutes, so
+    one server lasts the job but can't stay forever). Then sets the server to below-normal priority, like the tests,
+    and only then writes those settings and `RUSTC_WRAPPER` to `GITHUB_ENV`. A wrapper whose server can't start
+    fails every compile instead of falling back, so the start is checked here, not left to the first compile.
   - Any failure: the step fails softly before setting `RUSTC_WRAPPER`, and the job builds exactly as before.
 - New last step "Build store hits", `if: always() && env.RUSTC_WRAPPER != ''`, `continue-on-error: true`: prints
   `sccache --show-stats` and puts the request, hit and miss lines in the job summary, so the saving can be measured.
@@ -106,11 +118,15 @@ Not touched: `.github/workflows/gpu-pictures.yml` (Refresh GPU pictures), `.gith
 
 ## Edge cases
 
-- Two merges land seconds apart: each push picks against its own `before`; together they cover both changes.
+- Merges land seconds apart: main's group runs one and keeps one waiting, so a third merge cancels the waiting run.
+  The next run compares with the last push that passed, so it covers the cancelled merge too. A failed push run
+  likewise leaves its merge in the next run's range until one passes.
 - A push that only changes notes: `code=false`, every heavy job skipped, gate passes (as for a notes-only PR).
 - A push that changes `.github/` or `Cargo.lock`: `full=true`, everything on the PC; the card waits for the night.
 - The PC is off at night: the nightly's PC jobs run on GitHub's machines, its card job waits in the queue like any
-  other (GitHub drops it after 24 hours; the next night starts a new one).
+  other (GitHub drops it after 24 hours; the next night starts a new one). It is then first in line when the PC comes
+  on, about 25 minutes ahead of that morning's pull requests. Accepted for now (review, minor): skipping the card
+  while the PC is off would let the nightly pass without a card check and then look "done" the next night.
 - No successful nightly yet (the first night): `--all`.
 - A manual run on main without the box ticked: everything except the timings, as a manual run did before minus them.
 - A fork pull request: unchanged (card skipped, gate fails with the fork message).
@@ -128,3 +144,11 @@ Not touched: `.github/workflows/gpu-pictures.yml` (Refresh GPU pictures), `.gith
    shows "Build store (sccache)" set up, the timings and Army speed steps skipped, and "Build store hits" printed.
 5. After merging: the push to main skips the card and the gate is green; the first nightly (10:17 UTC next day) runs
    the card and the timings; a later card run shows cache hits. Report the measured card times.
+
+## Review (2026-12-02, before the first push)
+
+One review of the whole change. Fixed: the build store's folder was outside what the runner account may write (it
+would have failed softly every run); the server is now started and checked in the setup step (a wrapper whose
+server can't start fails every compile); the download retries; the idle limit is two hours instead of never; main
+pushes compare with the last passing push instead of `before` (cancelled waiting runs and failed runs); the
+concurrency comment's reason. Left: the nightly being first in line when the PC was off (above).

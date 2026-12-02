@@ -24,7 +24,8 @@ on:
         type: boolean
         default: false
 
-# The nightly has a group of its own: in main's group a merge arriving while it waited for the card would cancel it.
+# The nightly has a group of its own, so it never holds up merges into main while it waits for the card, and a merge
+# never cancels it while it waits to start.
 concurrency:
   group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -72,9 +73,9 @@ jobs:
         with:
           # A pull request checks out its merge commit; its first parent is the branch it merges into.
           fetch-depth: 2
-      # A pull request: against the branch it merges into. A push to main: against the commit before the push (fetched
-      # on its own; anything unexpected checks everything). The nightly: nothing when main is where the last nightly
-      # that passed checked it, else everything. A manual run: everything.
+      # A pull request: against the branch it merges into. A push to main: against the last push whose run passed
+      # (fetched on its own; anything unexpected checks everything). The nightly: nothing when main is where the last
+      # nightly that passed checked it, else everything. A manual run: everything.
       - name: Pick the checks
         id: pick
         env:
@@ -88,11 +89,18 @@ jobs:
             pull_request)
               python3 .github/scripts/affected.py HEAD^1 > picked.txt ;;
             push)
-              if [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] &&
-                git fetch --no-tags --depth=1 origin "$BEFORE"; then
-                python3 .github/scripts/affected.py "$BEFORE" > picked.txt
+              # Against the last push to main whose run passed, so a merge whose run was cancelled while it waited
+              # (main's group keeps one waiting run) or failed is checked again with the next one. Without one: the
+              # commit before this push.
+              base=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" \
+                --jq '.workflow_runs[0].head_sha // ""' || true)
+              case "$base" in *[!0-9a-f]* | '') base=$BEFORE ;; esac
+              if [ -n "$base" ] && [ "$base" != 0000000000000000000000000000000000000000 ] &&
+                git fetch --no-tags --depth=1 origin "$base"; then
+                echo "Checking what changed since $base."
+                python3 .github/scripts/affected.py "$base" > picked.txt
               else
-                echo "No commit before this push to compare with: checking everything."
+                echo "No earlier commit to compare with: checking everything."
                 python3 .github/scripts/affected.py --all > picked.txt
               fi ;;
             schedule)
@@ -325,10 +333,11 @@ jobs:
       - name: Which card
         run: vulkaninfo --summary | Select-String -Pattern 'deviceName|driverName|driverInfo'
       # Every branch builds in the one build files folder, so switching branches rebuilt every workspace library.
-      # sccache keeps compiled libraries by their contents in F:\bpe-gpu\sccache (10 GB, oldest dropped first), so a
-      # branch coming back finds its pieces. Linked programs (the test programs, the editor, build scripts) always
-      # build. Pinned and checked by SHA-256; anything going wrong leaves RUSTC_WRAPPER unset and the job builds as
-      # before. Not used by "Refresh GPU pictures", which holds a write token and keeps its own build files.
+      # sccache keeps compiled libraries by their contents in F:\bpe-gpu\target\sccache\cache (10 GB, oldest dropped
+      # first; inside target, which the runner account may write), so a branch coming back finds its pieces. Linked
+      # programs (the test programs, the editor, build scripts) always build. Pinned and checked by SHA-256, and its
+      # server is started here: anything going wrong leaves RUSTC_WRAPPER unset and the job builds as before. Not used
+      # by "Refresh GPU pictures", which holds a write token and keeps its own build files.
       - name: Build store (sccache)
         continue-on-error: true
         run: |
@@ -336,28 +345,39 @@ jobs:
           $zipSha = '6d8823b5c13e0dba776d88c537229256ecb2f01a1d775b507fd141cb55d30578'
           $exeSha = 'f3eff6014d973578498dbabcf1510fec2a624043d4035e15f2dc660fb35200d7'
           $name = "sccache-v$ver-x86_64-pc-windows-msvc"
-          $root = Join-Path (Split-Path -Parent $env:BPE_GPU_TARGET) 'sccache'
+          $root = Join-Path $env:BPE_GPU_TARGET 'sccache'
           $exe = Join-Path $root "$name\sccache.exe"
           if (-not (Test-Path $exe) -or (Get-FileHash -Algorithm SHA256 $exe).Hash -ne $exeSha) {
-            New-Item -ItemType Directory -Force -Path $root | Out-Null
+            New-Item -ItemType Directory -Force -Path $root -ErrorAction Stop | Out-Null
             $zip = Join-Path $root "$name.zip"
-            $ProgressPreference = 'SilentlyContinue'
-            Invoke-WebRequest -UseBasicParsing -OutFile $zip `
-              -Uri "https://github.com/mozilla/sccache/releases/download/v$ver/$name.zip"
+            # curl with retries, as tools/pc-runner/windows-gpu/common.ps1 does: this PC's network damages downloads
+            # now and then.
+            & curl.exe --fail --location --silent --show-error --retry 10 --retry-all-errors --retry-delay 3 `
+              --output $zip "https://github.com/mozilla/sccache/releases/download/v$ver/$name.zip"
+            if ($LASTEXITCODE -ne 0) { throw "Couldn't download sccache (curl exit $LASTEXITCODE)." }
             if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $zipSha) {
               Remove-Item $zip
               throw "The sccache download doesn't match its checksum."
             }
-            Expand-Archive -Path $zip -DestinationPath $root -Force
+            Expand-Archive -Path $zip -DestinationPath $root -Force -ErrorAction Stop
             Remove-Item $zip
             if ((Get-FileHash -Algorithm SHA256 $exe).Hash -ne $exeSha) { throw "sccache.exe doesn't match its checksum." }
           }
-          & $exe --version
-          if ($LASTEXITCODE -ne 0) { throw "sccache doesn't start." }
-          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_DIR=$root\cache"
-          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_CACHE_SIZE=10G"
-          # One server for the whole job (the long test step would idle it out), stopped by "Build store hits".
-          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_IDLE_TIMEOUT=0"
+          # The server reads these as it starts. Two hours idle (past the job's 90-minute limit), so it lasts the whole
+          # job; "Build store hits" stops it at the end.
+          $env:SCCACHE_DIR = "$root\cache"
+          $env:SCCACHE_CACHE_SIZE = '10G'
+          $env:SCCACHE_IDLE_TIMEOUT = '7200'
+          # A server left from an earlier job would keep its own settings: stop it, then start this job's.
+          & $exe --stop-server 2>$null | Out-Null
+          & $exe --start-server
+          if ($LASTEXITCODE -ne 0) { throw "The sccache server didn't start." }
+          # Below normal like the tests, so its compiles don't crowd out the Linux checks beside this job.
+          Get-Process -Name sccache -ErrorAction SilentlyContinue |
+            ForEach-Object { try { $_.PriorityClass = 'BelowNormal' } catch { } }
+          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_DIR=$env:SCCACHE_DIR"
+          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_CACHE_SIZE=$env:SCCACHE_CACHE_SIZE"
+          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_IDLE_TIMEOUT=$env:SCCACHE_IDLE_TIMEOUT"
           Add-Content -Path $env:GITHUB_ENV -Value "RUSTC_WRAPPER=$exe"
       # Below normal (the tests inherit it), so the Linux checks running beside this job on the same processor, some
       # of which time themselves against real time, aren't crowded out. The runner itself stays at normal priority.
@@ -407,7 +427,7 @@ jobs:
           & $env:RUSTC_WRAPPER --stop-server | Out-Null
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Build store (sccache) on the owner's PC"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
-          $stats | Where-Object { "$_" -match '^(Compile requests|Compile requests executed|Cache hits|Cache misses|Non-cacheable calls|Cache size)\s' } |
+          $stats | Where-Object { "$_" -match '^(Compile requests|Cache hits|Cache misses|Non-cacheable calls|Cache size)\s' } |
             ForEach-Object { "$_" } | Add-Content -Path $env:GITHUB_STEP_SUMMARY
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
 
