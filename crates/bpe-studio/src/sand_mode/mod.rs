@@ -4,6 +4,8 @@
 
 pub mod auto;
 pub mod draft;
+pub mod final_job;
+pub mod final_ui;
 pub mod picture;
 pub mod stage;
 pub mod tools;

@@ -589,20 +589,21 @@ pub fn millions(n: u32) -> String {
 }
 
 /// "10", "7.5", "0.25" seconds.
-fn trim(seconds: f64) -> String {
+pub(crate) fn trim(seconds: f64) -> String {
     let text = format!("{seconds:.2}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// A make on its own thread and graphics device.
-pub struct FinalJob {
+/// A make on its own thread and graphics device: a Water scene's final (its take's head when made),
+/// or with [`FinalJob::start_with`] any other make on the card (Sand S2: a Sand scene's, its book).
+pub struct FinalJob<H = TakeHead> {
     /// The print of the take it makes.
     pub print: u64,
     /// Whether the final is making itself (Water fixes R1): held while you work, paced.
     pub by_itself: bool,
     progress: Arc<MakeProgress>,
     stop: Arc<AtomicBool>,
-    ended: Receiver<Result<TakeHead, String>>,
+    ended: Receiver<Result<H, String>>,
     thread: Option<JoinHandle<()>>,
     started: Instant,
 }
@@ -611,6 +612,25 @@ impl FinalJob {
     /// Starts making `make` into `finals`; `ctx` is asked to draw again as it goes.
     pub fn start(make: MakeFinal, finals: Finals, ctx: Option<eframe::egui::Context>) -> FinalJob {
         let (print, by_itself) = (make.print(), make.by_itself);
+        FinalJob::start_with(print, by_itself, "water final", ctx, move |device, queue, progress, halt| {
+            let gpu = bpe_water::WaterGpu::new(device, queue);
+            make.make(&gpu, &finals, progress, halt)
+        })
+    }
+}
+
+impl<H: Send + 'static> FinalJob<H> {
+    /// Starts `work` on a thread called `name` with a graphics device of its own, making the take
+    /// `print`; `ctx` is asked to draw again as it goes. A make by itself is paced.
+    pub fn start_with(
+        print: u64,
+        by_itself: bool,
+        name: &str,
+        ctx: Option<eframe::egui::Context>,
+        work: impl FnOnce(&bpe_gfx::wgpu::Device, &bpe_gfx::wgpu::Queue, &MakeProgress, &AtomicBool) -> anyhow::Result<H>
+        + Send
+        + 'static,
+    ) -> FinalJob<H> {
         let progress = Arc::new(MakeProgress::default());
         // (A make by itself waits for the card after each frame, so the editor's frames never queue
         // behind more than one of its.)
@@ -619,7 +639,7 @@ impl FinalJob {
         let (sender, ended) = channel();
         let (theirs, halt) = (progress.clone(), stop.clone());
         let thread = std::thread::Builder::new()
-            .name("water final".into())
+            .name(name.into())
             .spawn(move || {
                 crate::thread_priority::set_this_thread(crate::thread_priority::Priority::Low);
                 let gpu_error: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
@@ -628,7 +648,6 @@ impl FinalJob {
                     device.on_uncaptured_error(Arc::new(move |error| {
                         seen.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| error.to_string());
                     }));
-                    let gpu = bpe_water::WaterGpu::new(&device, &queue);
                     let repaint = ctx.clone();
                     // (Asks the window to draw again now and then while it makes.)
                     let ticker = std::thread::spawn({
@@ -642,7 +661,7 @@ impl FinalJob {
                             }
                         }
                     });
-                    let made = make.make(&gpu, &finals, &theirs, &halt);
+                    let made = work(&device, &queue, &theirs, &halt);
                     theirs.phase.store(2, Ordering::Release);
                     let _ = ticker.join();
                     made
@@ -659,7 +678,9 @@ impl FinalJob {
             .ok();
         FinalJob { print, by_itself, progress, stop, ended, thread, started: Instant::now() }
     }
+}
 
+impl<H> FinalJob<H> {
     /// A job that makes nothing and stands at `at` of frames `from` to `to` of the take `print`
     /// (tests).
     #[cfg(test)]
@@ -668,7 +689,7 @@ impl FinalJob {
         from: u32,
         at: u32,
         to: u32,
-    ) -> (FinalJob, std::sync::mpsc::Sender<Result<TakeHead, String>>) {
+    ) -> (FinalJob<H>, std::sync::mpsc::Sender<Result<H, String>>) {
         let progress = Arc::new(MakeProgress::default());
         progress.from.store(from, Ordering::Release);
         progress.at.store(at, Ordering::Release);
@@ -718,7 +739,7 @@ impl FinalJob {
     }
 
     /// How it ended, once it has.
-    fn ended(&mut self) -> Option<Result<TakeHead, String>> {
+    pub(crate) fn ended(&mut self) -> Option<Result<H, String>> {
         match self.ended.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
@@ -727,7 +748,7 @@ impl FinalJob {
     }
 }
 
-impl Drop for FinalJob {
+impl<H> Drop for FinalJob<H> {
     /// Stops the make and waits for it to finish the frame it is on (it keeps its whole chunks).
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);

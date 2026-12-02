@@ -260,6 +260,8 @@ pub struct Studio {
     pub sand_stage: crate::sand_mode::SandStage,
     /// A Sand scene's draft: its setup, the thread playing it on the window's card, its picture.
     pub sand_run: crate::sand_mode::draft::SandRun,
+    /// A Sand scene's final: found in the finals folder, made by hand or by itself (Sand S2).
+    pub sand_final: crate::sand_mode::final_job::SandFinal,
     pub panels: Panels,
     /// The editor's grid over the preview and whether drags snap to it.
     pub grid: Grid,
@@ -559,6 +561,7 @@ impl Studio {
             army_run,
             sand_stage: Default::default(),
             sand_run,
+            sand_final: Default::default(),
             panels: Panels::default(),
             grid: Grid::default(),
             preview_mode: Default::default(),
@@ -894,6 +897,7 @@ impl eframe::App for Studio {
             ctx.request_repaint();
         }
         self.follow_water_final(&ctx);
+        self.follow_sand_final(&ctx);
         let base_dir = self.base_dir();
         let settings = self.settings();
         if video_mode {

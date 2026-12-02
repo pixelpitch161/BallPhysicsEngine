@@ -177,6 +177,7 @@ impl Studio {
                     "This is a Sand scene: real grains, from extremely fine sand to rocks, poured through a \
                      course. New starts another kind of scene.",
                 );
+            crate::sand_mode::final_ui::toolbar(ui, self);
             style::bar_separator(ui);
         }
         if self.army() {
@@ -621,6 +622,13 @@ impl Studio {
             // A Water scene's final: made, being made, or what making it takes.
             if self.water()
                 && let Some((text, problem)) = self.water_final.words()
+            {
+                let colour = if problem { style::PROBLEM } else { style::MUTED };
+                ui.label(RichText::new(text).small().color(colour));
+            }
+            // A Sand scene's final, the same.
+            if self.sand()
+                && let Some((text, problem)) = self.sand_final.words(self.water_final.by_itself)
             {
                 let colour = if problem { style::PROBLEM } else { style::MUTED };
                 ui.label(RichText::new(text).small().color(colour));

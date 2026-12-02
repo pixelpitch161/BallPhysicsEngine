@@ -1,11 +1,13 @@
 //! The sand on the Sand stage (Sand S2, Task 8): the draft's grains drawn as small lit stones
 //! (`bpe_sand::SandDraw`) straight from the card, at the course's size on screen, into a texture egui
-//! shows (as Water's `StagePicture`).
+//! shows (as Water's `StagePicture`); where the final is made, its take's moment instead (Task 10),
+//! drawn by the same drawing.
 
 use std::time::{Duration, Instant};
 
 use bpe_gfx::wgpu;
 use bpe_sand::SandLook;
+use bpe_sand::take::TakeMoment;
 use eframe::egui::{self, Painter, Rect, pos2};
 
 use super::draft::SandDraftJob;
@@ -25,6 +27,8 @@ struct Drawn {
     place: [u32; 3],
     look: SandLook,
     rock: u64,
+    /// The final's take and moment drawn, when it was the final's.
+    moment: Option<(u64, u32)>,
 }
 
 /// The stage's picture of the sand.
@@ -41,8 +45,10 @@ pub struct SandPicture {
 }
 
 impl SandPicture {
-    /// Draws the draft's sand in `look` if anything it shows changed, and shows it over the course's
-    /// rect, with the `rock` asked for. Returns whether a picture is on the stage.
+    /// Draws the draft's sand in `look` (or `moment`, the final's take `print`'s moment, where the final
+    /// is made) if anything it shows changed, and shows it over the course's rect, with the `rock`
+    /// asked for. Returns whether a picture is on the stage.
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         painter: &Painter,
@@ -51,6 +57,7 @@ impl SandPicture {
         look: &SandLook,
         view: &CourseView,
         rock: Rock,
+        moment: Option<(u64, &TakeMoment)>,
     ) -> bool {
         let v = picture_view(view, painter.ctx().pixels_per_point());
         let waited_long = self.last.is_none_or(|t| t.elapsed() > LONGEST_WAIT);
@@ -65,9 +72,13 @@ impl SandPicture {
                 place: place_of(&v),
                 look: look.clone(),
                 rock: rock.version,
+                moment: moment.map(|(print, m)| (print, m.frame)),
             };
             if self.drawn.as_ref() != Some(&want) {
-                live.draw.draw(&live.sand.buffers(), &v, look);
+                match moment {
+                    Some((_, m)) => live.draw.draw_moment(m, &v, look),
+                    None => live.draw.draw(&live.sand.buffers(), &v, look),
+                }
                 self.drawn = Some(want);
             }
             self.last = Some(Instant::now());

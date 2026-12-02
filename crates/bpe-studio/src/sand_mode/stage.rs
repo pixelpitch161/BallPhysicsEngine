@@ -170,11 +170,14 @@ fn note(studio: &Studio) -> Option<&'static str> {
     })
 }
 
-/// Plays the draft to the playhead and draws its sand over the course. Whether a picture is shown.
+/// Plays the draft to the playhead and draws its sand over the course, or the final's moment where
+/// the final is made and right for the scene as it is (Task 10). Whether a picture is shown.
 fn sand(ui: &Ui, studio: &mut Studio, view: &CourseView, room: Rect) -> bool {
     let Some(render) = studio.panels.inspector.render.clone() else { return false };
     studio.sand_run.start_on(&render);
     let (Some(job), Some(setup)) = (&studio.sand_run.job, &studio.sand_run.setup) else { return false };
+    // (The draft always follows the playhead, also while the final shows, so leaving the made stretch
+    // never waits for it, as in a Water scene.)
     let target = frame_of(studio.time);
     job.follow(target);
     // (Until the new body comes, the old one keeps the look its kinds were numbered for.)
@@ -183,13 +186,21 @@ fn sand(ui: &Ui, studio: &mut Studio, view: &CourseView, room: Rect) -> bool {
         (true, Some(last)) => last.clone(),
         _ => setup.look.clone(),
     };
+    // (The final's moment is drawn by the draft's drawing, whose kinds are the scene's as it is.)
+    let print = studio.sand_final.shown_print();
+    let moment = match (restarting, print) {
+        (false, Some(print)) => studio.sand_final.moment(&studio.water_final.finals, target).map(|m| (print, m)),
+        _ => None,
+    };
+    let showing_final = moment.is_some();
     let painter = ui.painter_at(room);
     let rock = studio.water_stage.rock();
-    let shown = studio.sand_run.picture.show(&painter, &render, job, &look, view, rock);
+    let shown = studio.sand_run.picture.show(&painter, &render, job, &look, view, rock, moment);
     if job.busy() || studio.playing {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
     }
-    if let Some(reached) = job.reached()
+    if !showing_final
+        && let Some(reached) = job.reached()
         && (reached + BEHIND < target || restarting)
     {
         let behind = match restarting {
