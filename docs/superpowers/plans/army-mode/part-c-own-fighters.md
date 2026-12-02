@@ -167,7 +167,7 @@ as it was: `docs/notes/army.md` (parts A and B, and the zoom thread's section).
 **Files:** Create `docs/superpowers/specs/2026-12-02-army-own-fighters-design.md` (the approved design, unchanged),
 `docs/superpowers/plans/army-mode/own-fighters-sketch-sim.js` (the sketch's rules, unchanged), this plan.
 
-- [ ] **Step 1:** copy both from `/mnt/project-files/ballphysics/army-mode/`, add this plan, commit
+- [x] **Step 1:** copy both from `/mnt/project-files/ballphysics/army-mode/`, add this plan, commit
   ("Army part C: design, sketch rules and plan").
 
 ### Task 2: The dial and the fighter's new state (no behaviour change yet)
@@ -189,7 +189,7 @@ as it was: `docs/notes/army.md` (parts A and B, and the zoom thread's section).
 - `pub const LUNGE: f32 = 0.26` (lib.rs), `pub(crate) fn later(n: u32, secs: f32) -> u32`,
   `pub(crate) fn ang_diff(from: f32, to: f32) -> f32` (battle.rs, beside `turn_towards`).
 
-- [ ] **Step 1: Write the failing tests** (unit tests in `setup.rs`, `kinds.rs`, `battle.rs`):
+- [x] **Step 1: Write the failing tests** (unit tests in `setup.rs`, `kinds.rs`, `battle.rs`):
   - `the_kinds_have_the_sketchs_numbers` also asserts `order` 0.9 / 0.45 / 0.6.
   - `a_nonsense_setup_is_mended`: `order: f32::NAN` on Riders becomes 0.6; `order: 7.0` becomes 1.0; `-1.0` → 0.0.
   - `each_fighter_gets_its_own_pace_wit_and_waits`: on `spears_spears` Luck 1, every `pace` in `0.88..1.12`, `wit`
@@ -199,15 +199,15 @@ as it was: `docs/notes/army.md` (parts A and B, and the zoom thread's section).
     fighter starts inside the field.
   - `the_census_knows_width_lag_and_held`: at step 0 of a 9 x 3 spearmen squad, `half_width == 4 * 5.2`,
     `held == 0`, `lag < 0.5`.
-- [ ] **Step 2:** run `cargo test -p bpe-army --lib` and see them fail (missing fields).
-- [ ] **Step 3:** implement the fields, `SquadSetup::new`, mending, the luck numbers (decision 17), `Battle::new`'s
+- [x] **Step 2:** run `cargo test -p bpe-army --lib` and see them fail (missing fields).
+- [x] **Step 3:** implement the fields, `SquadSetup::new`, mending, the luck numbers (decision 17), `Battle::new`'s
   first draws (decision 17: `pace = 0.88 + 0.24 u`, `wit = 0.08 + 0.4 u`, `phase = TAU u`, `pick_at = later(0, 0.5
   u)`, `wander_at = later(0, 3 u)`, `wander = ((u - 0.5) * 2 * amp, ..)` with `amp = (1 - order) * spacing * 0.8`,
   `known_facing = facing`, `at_rest = true`, `struck = true`), starting places kept on the field (decision 14), and
   the census additions (decision 10). The step is unchanged so far.
-- [ ] **Step 4:** `cargo test -p bpe-army` passes except the golden (positions at step 0 moved by the wander) — note
+- [x] **Step 4:** `cargo test -p bpe-army` passes except the golden (positions at step 0 moved by the wander) — note
   it and go on; it is re-blessed in Task 6.
-- [ ] **Step 5:** commit.
+- [x] **Step 5:** commit.
 
 ### Task 3: Ranks close up, and the about turn's arithmetic
 
@@ -218,7 +218,7 @@ as it was: `docs/notes/army.md` (parts A and B, and the zoom thread's section).
 none is alive); `pub(crate) fn about_turn(fighters: &mut [Fighter], q: &mut Squad, deep: u32, files: u32)` (mirror,
 then dress; the anchor and facing are already turned by `think`).
 
-- [ ] **Step 1: tests in `dress.rs`:**
+- [x] **Step 1: tests in `dress.rs`:**
   - `dressing_closes_gaps_balances_files_and_keeps_the_front`: a 6 x 4 spearmen squad; kill fighters (set `alive =
     false`) at (file 2, rank 0), (2, 1), (2, 2), (2, 3) (a whole file) and (4, 0), dress: 5 files remain, numbered
     0..5, no two living share (rank, file), every file's ranks are 0..len, lengths differ by at most 1, the front
@@ -226,7 +226,7 @@ then dress; the anchor and facing are already turned by `think`).
   - `an_about_turn_moves_no_place_more_than_one_spacing`: a 7 x 5 squad worn by eight deaths spread over ranks
     (dressed after them); record each living fighter's world place (`slot`); apply `think`'s anchor shift and flip
     with `about_turn`; every place moves by at most `spacing + 1e-3`, and those in the deepest files by under 1e-3.
-- [ ] **Step 2:** run, fail. **Step 3:** implement. **Step 4:** pass. **Step 5:** commit.
+- [x] **Step 2:** run, fail. **Step 3:** implement. **Step 4:** pass. **Step 5:** commit.
 
 ### Task 4: The squad's plate (think.rs)
 
@@ -247,12 +247,12 @@ The numbers are the spec's section 2, every one:
   true`, `velocity = moved / DT`.
 - `mix(a, b, t) = a + (b - a) * t`.
 
-- [ ] **Step 1: test** in `own_tests.rs`: `a_wide_block_turns_its_places_slower_than_a_narrow_one` (two Blue
+- [x] **Step 1: test** in `own_tests.rs`: `a_wide_block_turns_its_places_slower_than_a_narrow_one` (two Blue
   spearmen blocks, 30 x 2 and 4 x 2, order 1, each with a Red enemy placed 90 degrees to its side via
   `Setup`; after 0.5 s the narrow one's facing has come round further) and `the_plate_waits_for_fighters_behind`
   (teleport every fighter of a marching squad 20 units back; the anchor's next-second travel is under half of an
   unhindered one's).
-- [ ] **Step 2–4:** fail, implement, pass. **Step 5:** commit.
+- [x] **Step 2–4:** fail, implement, pass. **Step 5:** commit.
 
 ### Task 5: The fighter (act.rs, pick.rs) and the step's stages
 
@@ -286,14 +286,14 @@ Stages of `Battle::step`: (a) grids, `on` counts; (c) think, write thoughts (abo
 `me`, contact counts, hits (backfires as `Hit { on: self, takes: 2, knock: (0, 0) }`), arrows, strikes; (e) `land`;
 (f) grids, pushes, field; (g) arrows → `land`; (h) census, outcome, strikes older than `STRIKE_SHOWN` dropped.
 
-- [ ] **Step 1: tests** in `own_tests.rs` (written now, most fail until the fighter exists):
+- [x] **Step 1: tests** in `own_tests.rs` (written now, most fail until the fighter exists):
   - `a_lunge_at_an_enemy_that_fell_is_not_settled`: a fighter mid-lunge whose `lunge_at` is set not alive before
     the middle: no hit, no strike, and it picks again (its `foe` is `None` or another) within `0.35 + 0.8 * wit`.
   - `knocks_on_one_fighter_add_up_and_are_held`: three `Hit`s of knock 30 on one fighter in one `land`: its knock
     speed is 40 (1e-3), its health falls by the sum, `struck_at == Some(n)`.
   - `a_draw_is_let_go_when_the_squad_stops_shooting`: an archer with `aim_left > 0` whose squad is set to KeepAway
     has `aim_left == 0` and no mark after one step.
-- [ ] **Step 2:** implement `pick.rs`, `act.rs`, the stages. **Step 3:** `cargo test -p bpe-army --lib`; the golden
+- [x] **Step 2:** implement `pick.rs`, `act.rs`, the stages. **Step 3:** `cargo test -p bpe-army --lib`; the golden
   and some rule tests fail (expected until Task 6). **Step 4:** commit.
 
 ### Task 6: The spec's checks, the rule tests, the golden, speed
@@ -337,15 +337,15 @@ New checks (spec section 7), each a test:
     (no fighter ends further from its start than `0.8 * (1 - order) * spacing * 1.5 + 1.2 + 1.1 * (1 - order) *
     spacing + 0.5`); `no_fighter_jumps_in_one_step` (bound `(speed * 1.12 * 1.25 + 3 + KNOCK_MOST) / 60 + body`).
     Every other test stays as it is (the rules are unchanged).
-- [ ] **Step 1:** write them; **Step 2:** run `cargo test -p bpe-army` and debug failures systematically
+- [x] **Step 1:** write them; **Step 2:** run `cargo test -p bpe-army` and debug failures systematically
   (`superpowers:systematic-debugging`): a failing check is a bug in the port or the test, never a reason to loosen
   the check to match; compare with the sketch run in node (`node -e` on `own-fighters-sketch-sim.js`).
-- [ ] **Step 3:** `BLESS_GOLDEN=1 cargo test -p bpe-army --test golden`, then `cargo test -p bpe-army --test golden`
+- [x] **Step 3:** `BLESS_GOLDEN=1 cargo test -p bpe-army --test golden`, then `cargo test -p bpe-army --test golden`
   and `cargo test --release -p bpe-army --test golden` without it: both pass with the one file.
-- [ ] **Step 4:** speed: `cargo test --release -p bpe-army --test speed -- --ignored --nocapture`; 4,800 fighters
+- [x] **Step 4:** speed: `cargo test --release -p bpe-army --test speed -- --ignored --nocapture`; 4,800 fighters
   must stay several times faster than real time (under 4 ms a step in the container); CI's card job prints it for
   Aedan's PC.
-- [ ] **Step 5:** commit.
+- [x] **Step 5:** commit.
 
 ### Task 7: The kit: the dial, the Kind rule, the drawing
 
@@ -365,37 +365,37 @@ New checks (spec section 7), each a test:
   - Sparks: for each strike, `p = age / 0.25`, alpha `1 - p`, colour `look::SPARK_HIT` #f08a1c or
     `look::SPARK_MISS` #8a8a8a, 5 rays (landed) or 3, ray `i` at angle `i * TAU / n + strike.x`, from `0.6 + 1.2 p`
     to `1.4 + 2.6 p` field units, width 0.45.
-- [ ] **Step 1: tests**: `modules::army` — `keeps_ranks` range 0..100, default 90, never keyed;
+- [x] **Step 1: tests**: `modules::army` — `keeps_ranks` range 0..100, default 90, never keyed;
   `things::army` — `a_squad_starts_at_its_kinds_keeps_ranks` (archers card holds 45, spearmen card empty),
   `the_dial_follows_kind_only_when_untouched`, `setup_of` passes `order`; `draw` — at step 0 the particle count is
   unchanged; `a_strike_shows_rays_and_a_flash` (a battle run until `strikes()` is not empty: the frame has more
   particles than one without strikes drawn, the rays' colours are the spark colours); `a_lunge_moves_the_marks`;
   `a_drawn_bow_shows_its_arrow`.
-- [ ] **Step 2:** implement; `cargo test -p bpe-kit army` passes.
-- [ ] **Step 3:** `full_size_look.rs`: `army-example-*` stays (0, 8, 20 s on the white ground); add a moment picked
+- [x] **Step 2:** implement; `cargo test -p bpe-kit army` passes.
+- [x] **Step 3:** `full_size_look.rs`: `army-example-*` stays (0, 8, 20 s on the white ground); add a moment picked
   by stepping the example battle until a lunge, a drawn bow and a strike are all on screen (`army-moment`).
-- [ ] **Step 4:** commit.
+- [x] **Step 4:** commit.
 
 ### Task 8: The editor's Kind rule
 
 **Files:** `crates/bpe-studio/src/app/runs.rs`, `crates/bpe-studio/src/army_mode/tests.rs`.
 
-- [ ] **Step 1: tests**: `the_keeps_ranks_slider_shows_saves_and_opens` (the inspector shows "Keeps ranks" on a
+- [x] **Step 1: tests**: `the_keeps_ranks_slider_shows_saves_and_opens` (the inspector shows "Keeps ranks" on a
   picked squad; setting it to 30 saves and opens as 30); `changing_kind_moves_an_untouched_dial` (a spearmen squad
   at 90 changed to Archers reads 45, one undo brings back Spearmen at 90 in one step; a squad set to 70 then changed
   to Riders keeps 70).
-- [ ] **Step 2:** call `bpe_kit::things::army::follow_kinds(&mut self.scene, &before)` before `fit_squads` in
+- [x] **Step 2:** call `bpe_kit::things::army::follow_kinds(&mut self.scene, &before)` before `fit_squads` in
   `record_frame`. **Step 3:** `cargo test -p bpe-studio army` passes. **Step 4:** commit.
 
 ### Task 9: Finish
 
-- [ ] Clippy (`cargo clippy -p bpe-army -p bpe-kit -p bpe-studio --all-targets -- -D warnings`), `cargo fmt --all`.
-- [ ] Full-size look check `LOOK_ONLY=army`, open the pictures and their 1:1 crops: the marks read on the white
+- [x] Clippy (`cargo clippy -p bpe-army -p bpe-kit -p bpe-studio --all-targets -- -D warnings`), `cargo fmt --all`.
+- [x] Full-size look check `LOOK_ONLY=army`, open the pictures and their 1:1 crops: the marks read on the white
   ground, sparks and flashes look right, no seams.
-- [ ] `docs/notes/army.md`: "Part C: fighters on their own (as built)" (what changed, the decisions above that
+- [x] `docs/notes/army.md`: "Part C: fighters on their own (as built)" (what changed, the decisions above that
   differ from the sketch, the checks, speed numbers).
-- [ ] One review (`superpowers:requesting-code-review`), fix what it finds.
-- [ ] Once #268 is merged: merge main, push, open the draft PR, mark it ready, CI green, merge.
+- [x] One review (`superpowers:requesting-code-review`), fix what it finds.
+- [x] Once #268 is merged: merge main, push, open the draft PR, mark it ready, CI green, merge.
 
 ## Things not to do
 
@@ -406,4 +406,25 @@ New checks (spec section 7), each a test:
 
 ## As built
 
-(Filled in at the end.)
+Built as planned, in one pull request on top of #268 (merged into main first). `docs/notes/army.md` "Part C:
+fighters on their own (as built)" has the summary. Where the build differs from the text above:
+
+- `pick` takes the fighter (`pick(b, on, me, sight)`), not its number; `deepest_file` is `dress::depth_now` (the
+  deepest living rank plus one, which is the deepest file once ranks have closed up).
+- `Hit` carries `stagger` as well as `knock`; `land` keeps the larger stagger. `Fighter::hold_knock` holds a knock to
+  `KNOCK_MOST` in `land` and after a fighter's own knock (a miss or a backfire), so no fighter is ever knocked faster
+  than 40.
+- A lunge's time left never goes below 0.
+- `set_card` (kit) clears the card's values before writing it: `to_params` leaves defaults out, so a dial going back
+  to 90 % (or Kind back to Spearmen) used to stay written.
+- `an_about_turn_on_an_enemy_behind` checks facings at 3 s, not 2 s: a fighter notices the new facing within 0.15 +
+  0.48 s and turns at its kind's unchanged 1.6 radians a second, so turning half round takes up to about 2.3 s.
+  Every place still moves at most one spacing (plus the block's own walk in that step).
+- `marching_fighters_keep_their_own_pace` counts the steps of the first 4 s on which the marchers' speeds spread more
+  than 0.5 (224 of 240): once settled a drilled fighter is held near its place, so it walks at the block's speed.
+- `the_plate_waits_for_fighters_behind` measures half a second (the plate went 1.8 against 6.0).
+- The about turn's place check allows the block's own walk in that step (`13 x DT`).
+- The saving check is in the kit (`an_army_scene_saves_and_opens_again_with_its_squads` sets 30 % and reads 0.3 back);
+  the inspector check adds "Keeps ranks" to `the_inspector_shows_only_what_an_army_scene_has`; the Kind rule's editor
+  check is `app::army_tests::changing_kind_moves_an_untouched_dial`.
+- Speed (container, release): 4,800 fighters 2.31 ms a step (7x real time), about twice the first build's.

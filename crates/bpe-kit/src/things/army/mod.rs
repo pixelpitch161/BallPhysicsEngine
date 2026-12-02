@@ -244,8 +244,9 @@ mod tests {
         let reg = crate::registry();
         let mut scene = new_army_scene(&reg, "Hill fight");
         let blue = to_world(Vec2::new(135.0, 360.0));
-        add_squad(&mut scene, &reg, Side::Blue, Kind::Spearmen, 9, 3, blue).unwrap();
+        let spears = add_squad(&mut scene, &reg, Side::Blue, Kind::Spearmen, 9, 3, blue).unwrap();
         add_squad(&mut scene, &reg, Side::Red, Kind::Archers, 12, 2, to_world(Vec2::new(135.0, 90.0))).unwrap();
+        scene.card_mut(spears, SlotId::Squad).unwrap().params.set("keeps_ranks", Value::Number(30.0));
         let battle = &mut scene.card_mut(ThingId::ROOT, SlotId::Battle).unwrap().params;
         battle.set("luck", bpe_core::Value::Int(77));
         battle.set("can_run_away", bpe_core::Value::Bool(true));
@@ -255,6 +256,8 @@ mod tests {
         let found = setup(&opened);
         assert_eq!(found, setup(&scene));
         assert_eq!((found.squads.len(), found.luck, found.can_run_away), (2, 77, true));
+        // Each squad's Keeps ranks comes back: the one set to 30 %, and archers' own 45 %.
+        assert_eq!(found.squads.iter().map(|q| q.order).collect::<Vec<_>>(), [0.3, 0.45]);
     }
 
     #[test]

@@ -26,7 +26,8 @@
 //!   and parts the water drives (`LOOK_ONLY=water-driven`), and a bucket that tips (`LOOK_ONLY=water-buckets`),
 //!   and a course three screens tall with the camera following the water's front (`LOOK_ONLY=water-tall`).
 //! - Army mode's battle has its own group, `army` (`LOOK_ONLY=army`): the engine's example setup at the start, at
-//!   8 s and at 20 s, and a big battle on a field of 4 screens at the start and at 20 s (`LOOK_ONLY=army-big`).
+//!   8 s and at 20 s, the first moment with a lunge, a drawn bow and a fresh strike (`army-moment`), and a big
+//!   battle on a field of 4 screens at the start and at 20 s (`LOOK_ONLY=army-big`).
 //! - `LOOK_TAKES`: a folder the extras' and the looks' finals are kept in, so a change to the look draws again
 //!   without making it again (about 20 minutes on the cloud's software card).
 
@@ -2469,40 +2470,60 @@ fn water_ferrofluid_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, V
 }
 
 /// Army mode's battle at full size (`LOOK_ONLY=army`): the engine's example setup placed into a new Army scene as
-/// the editor places squads, drawn at the start, at 8 s and at 20 s; then a big battle on a field of 4 screens
-/// (drawn whole, a quarter as big) at the start and at 20 s.
+/// the editor places squads, drawn at the start, at 8 s and at 20 s, and at the first moment with a fighter
+/// lunging, an archer drawing its bow and a strike just landed (`army-moment`); then a big battle on a field of 4
+/// screens (drawn whole, a quarter as big) at the start and at 20 s.
 fn army_pictures(gpu: &mut Gpu, only: &Option<String>) -> Vec<(String, Vec<u8>)> {
-    use bpe_army::{Kind, Side};
+    use bpe_army::{Battle, Kind, Side};
     use bpe_kit::things::army::{Field, add_squad, draw::army_frame, new_army_scene, setup_of};
     let example = ["army-example-0s", "army-example-8s", "army-example-20s"];
+    let moment = "army-moment";
     let big = ["army-big-0s", "army-big-20s"];
-    if !example.iter().chain(&big).any(|n| wanted(n, only)) {
+    if !example.iter().chain(&big).chain(&[moment]).any(|n| wanted(n, only)) {
         return Vec::new();
     }
     let reg = kit().registry;
     let mut out = Vec::new();
+    let mut render = |resolved: &bpe_core::Resolved, battle: &Battle, name: &str| {
+        let mut frame = Frame::default();
+        army_frame(resolved, battle, &mut frame);
+        let start = std::time::Instant::now();
+        gpu.renderer.render(&gpu.device, &gpu.queue, &frame);
+        while gpu.renderer.programs_waiting() {
+            gpu.renderer.render(&gpu.device, &gpu.queue, &frame);
+        }
+        let pixels = gpu.renderer.read_output(&gpu.device, &gpu.queue).expect("the picture");
+        eprintln!("{name}: {:.2} s, {} sprites", start.elapsed().as_secs_f32(), frame.particles.len());
+        out.push((name.to_string(), pixels));
+    };
     let mut draw = |scene: &bpe_core::Scene, names: &[&str], seconds: &[u32]| {
         let resolved = bpe_kit::resolve_scene(scene, &reg);
         let (setup, _) = setup_of(scene, &resolved).expect("an Army scene");
-        let mut battle = bpe_army::Battle::new(&setup);
+        let mut battle = Battle::new(&setup);
         for (name, seconds) in names.iter().zip(seconds) {
             battle.run_to(seconds * bpe_army::STEPS_PER_SECOND);
-            if !wanted(name, only) {
-                continue;
+            if wanted(name, only) {
+                render(&resolved, &battle, name);
             }
-            let mut frame = Frame::default();
-            army_frame(&resolved, &battle, &mut frame);
-            let start = std::time::Instant::now();
-            gpu.renderer.render(&gpu.device, &gpu.queue, &frame);
-            while gpu.renderer.programs_waiting() {
-                gpu.renderer.render(&gpu.device, &gpu.queue, &frame);
+        }
+        if names == example && wanted(moment, only) {
+            // From the start again, to the first step with all three on screen.
+            battle.run_to(0);
+            let now = |b: &Battle| {
+                let fighters = || b.fighters().iter().filter(|f| f.alive);
+                fighters().any(|f| f.lunge() > 0.3)
+                    && fighters().any(|f| f.drawing_bow())
+                    && b.strikes().iter().any(|s| s.landed && s.step + 2 >= b.step_no())
+            };
+            while !now(&battle) {
+                assert!(battle.step_no() < 60 * bpe_army::STEPS_PER_SECOND, "within a minute");
+                battle.step();
             }
-            let pixels = gpu.renderer.read_output(&gpu.device, &gpu.queue).expect("the picture");
-            eprintln!("{name}: {:.2} s, {} sprites", start.elapsed().as_secs_f32(), frame.particles.len());
-            out.push((name.to_string(), pixels));
+            eprintln!("{moment}: at {:.2} s", battle.time());
+            render(&resolved, &battle, moment);
         }
     };
-    if example.iter().any(|n| wanted(n, only)) {
+    if example.iter().chain(&[moment]).any(|n| wanted(n, only)) {
         let mut scene = new_army_scene(&reg, "");
         for s in bpe_army::setups::get("example").squads {
             let at = Field::ONE.to_world(Vec2::new(s.x, s.y));
