@@ -1,5 +1,6 @@
-//! Quality levels: how many samples and slices a frame gets (set from part 1's measurements on the RX 9070 XT,
-//! `docs/notes/light.md`).
+//! Quality levels: how many samples a frame gets. Each level is four times the one before; part 1's measurements on
+//! the RX 9070 XT (`docs/notes/light.md`, "Measured on the card") give each one's grain and time. The slices come
+//! from the picture's size (`pack::slices_for`).
 
 /// The four quality levels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

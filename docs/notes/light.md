@@ -103,3 +103,73 @@ software card, and the card no longer resets.
   pieces move.
 - `tests/card_look.rs` (ignored): the harness below. `tests/look_dump.rs` (ignored): strips, lines and the exact
   tracer side by side at 270 x 480 (`LIGHT_OUT`, `LIGHT_ONLY`).
+
+### Measured on the card (AMD Radeon RX 9070 XT, driver 26.11.2, 2026-12-02)
+
+From `tests/card_look.rs` on the owner's card (workflow run 46878559832). Grain is measured at exposure 1 from two
+seeds of the same frame (sRGB levels of 255; *clean* is rms 0.6 or less and 99.9th percentile 4 or less). Times are
+the card's, for one 1080 x 1920 frame unless marked.
+
+**Strips against lines at the same time** (full size):
+
+| Scene | Strips | Lines | Better |
+| --- | --- | --- | --- |
+| Lamp in a tank (clear) | clean at 32 samples, 1.9 s | rms 0.65 at 4,096, 22.5 s, not clean | strips, by far |
+| Lighthouse (clear, haze) | rms 1.38 at 64, 11.7 s; 0.68 at 256, 48 s | rms 1.50 at 1,024, 9.3 s; 0.79 at 4,096, 35 s | even |
+| Laser focus (clear) | rms 2.9 at 256, 0.26 s | rms 4.7 at 4,096, 0.40 s | strips |
+| Red, green, blue lasers and a prism | rms 5.2 at 512, 0.47 s | rms 6.7 at 2,048, 0.40 s | strips |
+| Mirror room, 20 mirrors | clean at 2, 51 ms | clean at 8, 19 ms | even |
+| Ball in water (a ball lens) | rms 6.7 at 256, 3.5 s | rms 8.6 at 4,096, 0.35 s | lines |
+| Frosted glass, smoke, white wall (scattered) | rms 6.6 at 512, 0.58 s | rms 5.1 at 512, 0.40 s | lines, a little |
+| Dim glow | clean at 16, 35 ms | clean at 16, 83 ms | strips |
+
+**Verdict.** *Clear light: strips.* They are what makes a lamp's light or a focused beam smooth at all; lines need
+ten to a hundred times the paths there. The ball lens is the exception (its curved faces keep cutting strips in
+two). *Scattered light: lone lines.* Past a white surface, frosted glass or smoke the light goes every way and a
+strip has nothing to hold together; strips already hand scattered light on to lone lines (`scatter_samples`), which
+is the right split. Strips stay the engine's way of drawing; `Draw::Lines` stays as a switch for measuring.
+
+**Whole-number sums: kept.** The same frame twice is the same to the last bit on the card and the software card, in
+both ways of drawing, moving or still; a laser focused to a point does not wrap round.
+
+**Moments: blended (`Lerp`).** A path's moment poses the table by blending the pose keys, so a turning piece blurs
+smoothly; nearest keys would show stepped copies. Both cost the same (the same work per path); the test checks that
+they differ only when pieces move.
+
+**Quality levels** (strips, `Quality::samples`; Draft at 540 x 960, the rest at full size):
+
+| Scene | Draft (4) | Good (16) | Best (64) | Final (256) |
+| --- | --- | --- | --- | --- |
+| Lighthouse, still | 152 ms, rms 5.9 | 2.9 s, rms 2.4 | 11.7 s, rms 1.4 | 47.8 s, rms 0.68 |
+| Lighthouse, turning (shutter 1/60 s at a quarter turn a second) | 142 ms, rms 6.3 | 3.0 s, rms 2.9 | 12.2 s, rms 1.7 | 48.9 s, rms 0.74 |
+| Lamp in a tank | 47 ms | 0.9 s, rms 0.81 | 3.8 s, clean | 15.2 s, clean |
+| Mirror room | 52 ms | 55 ms, clean | 168 ms, clean | 671 ms, clean |
+| Laser focus | 15 ms | 19 ms | 71 ms | 265 ms, rms 2.9 |
+
+A turning frame needs as many samples as a still one at this shutter: the blur is a few pixels, too small to hide
+grain.
+
+**Against the targets** (spec section 2):
+
+- *Draft plays at 30 frames a second at the stage's size*: the Lighthouse Draft frame takes 152 ms, about 6.5 frames
+  a second. **Missed** by about five times.
+- *Final draws a clean full-size Lighthouse frame in under 5 seconds*: 48 s, and still just short of clean (rms
+  0.68, 99.9% 6.4). **Missed** by about ten times.
+- *A 30-second video with moving pieces at Best exports in under 30 minutes*: the harness film (240 frames of the
+  turning Lighthouse at Best) took 11.9 s a frame (12.7 s at most), so 1,800 frames take about **6 hours**.
+  **Missed** by about twelve times.
+
+Where the time goes: the Lighthouse's lamp sits inside a ring of flint prisms in haze, and at every glass face a strip
+keeps both the reflected and the passed light (each over 2% of the root's), so one sample fills the haze many times
+over with fans. One strips sample of the Lighthouse at full size takes about 180 ms; 16 lines from each of the same
+roots take 9 ms. The levers, none built yet: fill each strip as a shape (one write per pixel instead of about three
+for the sub-lines), keep fewer weak branches as whole fans, and trace the Lighthouse at a lower picture size for
+Draft. The spec's "Risks" says Aedan is told before part 2 when the export target can't be met.
+
+### What part 2 takes, and what is left
+
+Part 2 makes Light things and the Light scene in the editor and draws them with `LightEngine` (`FrameDesc`,
+`add_pass` until clean when still, `picture_texture` into the shared finish). Left for later parts: the Material and
+Look cards (part 3; `edge_catch` and `glow_inside` exist as engine numbers at 0), the Shutter setting and rigs (part
+4), Spotlight, Strip, Sun and Panel lights, more materials, graded media drawn as strips (part 9; today a graded step
+is a line).
