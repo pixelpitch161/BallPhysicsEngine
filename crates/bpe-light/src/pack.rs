@@ -7,6 +7,7 @@ use crate::optics::spectrum::{SpectrumTable, TABLE};
 use crate::optics::{self, IndexCurve, cie};
 use crate::scene::{Finish, Glass, LightKind, LightScene, Material, Metal, Piece, Seg, View, Wall};
 use bytemuck::{Pod, Zeroable};
+use glam::Vec2;
 
 /// Where the colour tables start in [`Packed::tables`]: the CIE curves (times the luminance scale) every nanometre
 /// from 380 to 780 as x, y, z.
@@ -152,7 +153,8 @@ pub struct GLight {
     pub discrete: u32,
     pub root_first: u32,
     pub roots: u32,
-    pub _pad: u32,
+    /// Slices each sample of this light is cut into.
+    pub slices: u32,
 }
 
 /// Everything the card needs for one frame.
@@ -167,11 +169,36 @@ pub struct Packed {
     pub tables: Vec<f32>,
 }
 
-/// How a frame is split into roots: `samples` samples of every light, each cut into `slices` slices.
+/// How a frame is split into roots: `samples` samples of every light, each cut into `slices` slices (0: each light
+/// its own number from the picture's size, [`slices_for`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Roots {
     pub samples: u32,
     pub slices: u32,
+}
+
+/// How wide a slice of a light's spread is, in pixels, when the picture's size picks the slices.
+pub const SLICE_PX: f64 = 4.0;
+/// The fewest and most slices a light's sample is cut into when the picture's size picks them.
+pub const SLICES_FEWEST: u32 = 32;
+pub const SLICES_MOST: u32 = 4096;
+
+/// The slices a light's sample is cut into for a picture with `pixel` metres a pixel: about [`SLICE_PX`] pixels of
+/// its spread each (a beam's or laser's width; a lamp's circle at half the table's diagonal), so one root's work stays
+/// about the same at every picture size and a big picture keeps the whole card busy.
+pub fn slices_for(light: &crate::scene::Light, table: Vec2, pixel: f64) -> u32 {
+    let spread = match light.kind {
+        LightKind::Beam { width, softness } => f64::from(width + 2.0 * softness),
+        LightKind::Laser { width } => f64::from(width),
+        LightKind::Lamp { .. } => std::f64::consts::TAU * 0.5 * f64::from(table.length()),
+    };
+    let n = (spread / pixel.max(1e-12) / SLICE_PX).ceil();
+    (n.clamp(f64::from(SLICES_FEWEST), f64::from(SLICES_MOST))) as u32
+}
+
+/// The slices of one light in this frame.
+fn light_slices(light: &crate::scene::Light, scene: &LightScene, roots: Roots, pixel: f64) -> u32 {
+    if roots.slices > 0 { roots.slices } else { slices_for(light, scene.table.size, pixel) }
 }
 
 /// The colour tables (CIE, silver) and each light's spectrum table appended.
@@ -376,7 +403,8 @@ pub fn k_scale(scene: &LightScene, roots: Roots, view: View, height: u32) -> f32
     let per_pixel = (vis * 1.5 * pixel).max(glow);
     let mut most = 0.0f64;
     for light in &scene.lights {
-        let root = f64::from(light.power.max(0.0)) / f64::from(roots.samples.max(1)) / f64::from(roots.slices.max(1));
+        let slices = light_slices(light, scene, roots, pixel);
+        let root = f64::from(light.power.max(0.0)) / f64::from(roots.samples.max(1)) / f64::from(slices);
         most = most.max(root * most_weight(light.kind));
     }
     if most <= 0.0 {
@@ -434,7 +462,8 @@ pub fn pack(scene: &LightScene, view: View, width: u32, height: u32, roots: Root
             LightKind::Laser { width } => (1, width, 0.0, 0.0),
             LightKind::Lamp { radius } => (2, 0.0, 0.0, radius),
         };
-        let n = if light.power > 0.0 { roots.samples * roots.slices } else { 0 };
+        let slices = light_slices(light, scene, roots, f64::from(view.height) / f64::from(height.max(1)));
+        let n = if light.power > 0.0 { roots.samples * slices } else { 0 };
         lights.push(GLight {
             kind,
             width,
@@ -447,7 +476,7 @@ pub fn pack(scene: &LightScene, view: View, width: u32, height: u32, roots: Root
             discrete: u32::from(discrete),
             root_first,
             roots: n,
-            _pad: 0,
+            slices,
         });
         root_first += n;
     }

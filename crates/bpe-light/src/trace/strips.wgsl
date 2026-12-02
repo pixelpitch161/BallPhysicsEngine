@@ -531,8 +531,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let l = lights[li];
     let local = root - l.root_first;
-    let s = local / P.slices;
-    let j = local % P.slices;
+    let s = local / l.slices;
+    let j = local % l.slices;
     let smp = sample_of(li, s);
     let lanes = vec4<f32>(
         spectrum_at(l, (0.0 + smp.offset) * 0.25),
@@ -542,8 +542,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     );
     let root_seed = pcg(P.pass_seed ^ pcg(root * 2654435769u + 17u));
     g_dither = pcg(root_seed ^ 1540483477u);
-    let a0 = f32(j) / f32(P.slices);
-    let b0 = f32(j + 1u) / f32(P.slices);
+    let a0 = f32(j) / f32(l.slices);
+    let b0 = f32(j + 1u) / f32(l.slices);
     var stack: array<Task, 32>;
     var top = 0u;
     g_lane_tasks = vec4<u32>(0u);

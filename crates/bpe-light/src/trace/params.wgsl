@@ -34,7 +34,7 @@ struct Material {
 struct Light {
     kind: u32, width: f32, softness: f32, radius: f32,
     power: f32, pose_first: u32, pose_count: u32, spectrum: u32,
-    discrete: u32, root_first: u32, roots: u32, pad0: u32,
+    discrete: u32, root_first: u32, roots: u32, slices: u32,
 }
 
 const MODE_STRIPS: u32 = 0u;

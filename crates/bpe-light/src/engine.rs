@@ -36,7 +36,8 @@ pub struct FrameDesc {
     pub draw: Draw,
     /// Samples of every light (each its own wavelengths, moment and lamp point).
     pub samples: u32,
-    /// Slices each sample's spread is cut into (one thread each).
+    /// Slices each sample's spread is cut into (one thread each); 0 lets the picture's size pick them for each light
+    /// (`pack::slices_for`, about four pixels a slice), the default.
     pub slices: u32,
     /// Lines only: paths a slice sends.
     pub paths_per_root: u32,
@@ -57,7 +58,7 @@ impl FrameDesc {
             view: scene.whole_table(),
             draw: Draw::Strips,
             samples,
-            slices: 32,
+            slices: 0,
             paths_per_root: 16,
             scatter_samples: 8,
             frame: 0,
@@ -75,8 +76,21 @@ pub struct DrawStats {
     pub gpu_ms: f64,
 }
 
-/// Roots sent to the card in one go.
+/// Roots sent to the card in one go, for a picture of [`BATCH_PIXELS`] or fewer.
 pub const BATCH_ROOTS: u32 = 4096;
+/// The picture size [`BATCH_ROOTS`] is for; a bigger picture sends fewer roots at a time (a root's lines are longer
+/// in pixels), so that no batch runs long enough for Windows to reset the card (two seconds).
+pub const BATCH_PIXELS: u32 = 540 * 960;
+/// The fewest roots in one batch.
+pub const BATCH_FEWEST: u32 = 256;
+
+/// The roots one batch sends for a picture of `width × height`: by the picture's size only, never the clock, so the
+/// work is the same every run.
+pub fn batch_roots(width: u32, height: u32) -> u32 {
+    let pixels = u64::from(width.max(1)) * u64::from(height.max(1));
+    let n = u64::from(BATCH_ROOTS) * u64::from(BATCH_PIXELS) / pixels.max(u64::from(BATCH_PIXELS));
+    (n as u32).max(BATCH_FEWEST)
+}
 /// Events a test ray writes at most.
 pub const PROBE_EVENTS: usize = 32;
 const PROBE_WORDS: usize = 8;
@@ -317,7 +331,7 @@ impl LightEngine {
     /// Adds one more pass to the sums (a new set of samples; the frame number and pass count choose them).
     pub fn add_pass(&mut self, scene: &LightScene, frame: &FrameDesc) -> DrawStats {
         self.ensure_size(frame.width, frame.height);
-        let roots = Roots { samples: frame.samples.max(1), slices: frame.slices.max(1) };
+        let roots = Roots { samples: frame.samples.max(1), slices: frame.slices };
         let packed = pack::pack(scene, frame.view, frame.width, frame.height, roots);
         let mut params = packed.params;
         if self.passes == 0 {
@@ -342,8 +356,9 @@ impl LightEngine {
         let mut offset = 0;
         let uniform = self.uniform(&params);
         let group = self.bind(&uniform, &packed, &packed.tables, self.sums.as_ref().expect("sized"));
+        let batch = batch_roots(frame.width, frame.height);
         while offset < total {
-            let n = (total - offset).min(BATCH_ROOTS);
+            let n = (total - offset).min(batch);
             params.root_offset = offset;
             self.queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
             let mut encoder =
