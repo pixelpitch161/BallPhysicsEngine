@@ -190,10 +190,9 @@ fn pairs_push_equal_and_opposite() {
     assert!((after - before).length() < 1e-4 * size, "momentum {before} became {after} (size {size})");
 }
 
-/// Nothing passes through a pen wall 1.5 px thick, under 1 px sand and big rocks.
-#[test]
-fn nothing_passes_through_a_thin_wall() {
-    let Some(gpu) = card() else { return };
+/// A pen wall 1.5 px thick under 1 px sand and big rocks: `drop` is how far above the wall the sand starts (the rocks
+/// 400 px above it), `frames` how long it plays. Every grain stays above the wall; most of the sand reaches it.
+fn thin_wall(gpu: Arc<SandGpu>, drop: f32, frames: u32) {
     let kinds = [round(1.0, 0.5, 0.35, 0.1), SandKind::preset(Preset::Rocky)];
     let (lo, hi) = (Vec2::new(-160.0, -980.0), Vec2::new(160.0, 700.0));
     let pen = Solid::Polyline {
@@ -204,18 +203,19 @@ fn nothing_passes_through_a_thin_wall() {
     let sides = Solid::rect(Vec2::new(-156.0, -990.0), Vec2::new(156.0, 690.0), false, 4.0);
     let f = field(&kinds, lo, hi, &[pen, sides]);
     let mut sand = Sand::new(gpu, &f, GRAVITY, &kinds);
+    let (sand_top, rock_top) = (600.0 - drop, 600.0 - drop - 400.0);
     let mut born = Vec::new();
     for i in 0..20u32 {
         born.push(Grain {
             shape: (i * 7 % 32) as u8,
-            ..grain(Vec2::new((i % 4) as f32 * 72.0 - 108.0, -940.0 + (i / 4) as f32 * 72.0), 45.0, 1)
+            ..grain(Vec2::new((i % 4) as f32 * 72.0 - 108.0, rock_top + (i / 4) as f32 * 72.0), 45.0, 1)
         });
     }
     for i in 0..2000u32 {
-        born.push(grain(Vec2::new((i % 140) as f32 * 2.0 - 139.0, -540.0 + (i / 140) as f32 * 2.0), 1.0, 0));
+        born.push(grain(Vec2::new((i % 140) as f32 * 2.0 - 139.0, sand_top + (i / 140) as f32 * 2.0), 1.0, 0));
     }
     sand.add(&born);
-    for _ in 0..180 {
+    for _ in 0..frames {
         sand.frame();
     }
     sand.wait();
@@ -225,11 +225,27 @@ fn nothing_passes_through_a_thin_wall() {
     assert!(grains.iter().filter(|g| g.at.y > 560.0).count() > 1000, "the sand reached the wall");
 }
 
-/// Bounce, Grip and Rolling at their ends, with the finest sand and the biggest jagged rocks:
-/// everything stays finite, under the speed cap and in its box.
+/// Nothing passes through a pen wall 1.5 px thick, under 1 px sand and big rocks, quick: the sand dropped from 600 px
+/// above it (it lands at about 2,200 px/s after half a second, and the rocks onto it at about 2,900) and 1 s played.
 #[test]
-fn knobs_at_their_ends_stay_finite() {
+fn nothing_passes_through_a_thin_wall() {
     let Some(gpu) = card() else { return };
+    thin_wall(gpu, 600.0, 60);
+}
+
+/// The same with the sand dropped from 1,140 px (the rocks at about 3,600 px/s) and 3 s played (a measuring run: 13
+/// minutes in the card job's debug build).
+#[test]
+#[ignore = "measuring run, full size: sand-card.yml (what: checks) runs it on the owner's card"]
+fn nothing_passes_through_a_thin_wall_full_size() {
+    let Some(gpu) = card() else { return };
+    thin_wall(gpu, 1140.0, 180);
+}
+
+/// Bounce, Grip and Rolling at their ends, with the finest sand and the biggest jagged rocks, `frames` played with
+/// the spouts pouring `more` times as much and as fast: everything stays finite, under the speed cap and in its box,
+/// and more than `least` grains were poured.
+fn wild_ends(gpu: Arc<SandGpu>, frames: u32, more: f32, least: usize) {
     let wild = |size: f32, mix: f32, corners: f32| SandKind {
         size,
         mix,
@@ -245,22 +261,53 @@ fn knobs_at_their_ends_stay_finite() {
     let f = field(&kinds, lo - Vec2::splat(20.0), hi + Vec2::splat(20.0), &[walls]);
     let mut sand = Sand::new(gpu, &f, GRAVITY, &kinds);
     sand.set_spouts(&[
-        Spout { kind: 0, at: Vec2::new(-120.0, -440.0), width: 40.0, rate: 3_000.0, speed: 300.0, ..Spout::default() },
-        Spout { kind: 1, at: Vec2::new(120.0, -250.0), width: 100.0, rate: 8_000.0, speed: 100.0, ..Spout::default() },
+        Spout {
+            kind: 0,
+            at: Vec2::new(-120.0, -440.0),
+            width: 40.0,
+            rate: 3_000.0 * more,
+            speed: 300.0 * more,
+            ..Spout::default()
+        },
+        Spout {
+            kind: 1,
+            at: Vec2::new(120.0, -250.0),
+            width: 100.0,
+            rate: 8_000.0 * more,
+            speed: 100.0 * more,
+            ..Spout::default()
+        },
     ]);
-    for _ in 0..180 {
+    for _ in 0..frames {
         sand.frame();
     }
     sand.wait();
     let grains = sand.read();
     assert!(grains.iter().filter(|g| g.kind == 1).count() >= 2, "rocks were poured");
-    assert!(grains.len() > 1500, "sand was poured: {}", grains.len());
+    assert!(grains.len() > least, "sand was poured: {}", grains.len());
     for g in &grains {
         assert!(g.at.is_finite() && g.vel.is_finite() && g.angle.is_finite() && g.spin.is_finite(), "{g:?}");
         assert!(g.vel.length() <= SPEED_CAP * 1.001, "{g:?}");
         assert!(g.alive && g.at.x.abs() < 300.0 && g.at.y.abs() < 500.0, "a grain left the box: {g:?}");
     }
     assert_eq!(sand.report().left, 0);
+}
+
+/// Bounce, Grip and Rolling at their ends, with the finest sand and the biggest jagged rocks: everything stays
+/// finite, under the speed cap and in its box. Quick: 1 s, the spouts pouring three times as much as fast (three
+/// rocks land and bounce, the sand piles on the floor).
+#[test]
+fn knobs_at_their_ends_stay_finite() {
+    let Some(gpu) = card() else { return };
+    wild_ends(gpu, 60, 3.0, 1500);
+}
+
+/// The same for 3 s at the spouts' own rates (a measuring run: 11 minutes in the card job's debug build).
+#[test]
+#[ignore = "measuring run, full size: sand-card.yml (what: checks) runs it on the owner's card"]
+fn knobs_at_their_ends_stay_finite_full_size() {
+    let Some(gpu) = card() else { return };
+    wild_ends(gpu, 180, 1.0, 1500);
 }
 
 /// A grain that touches more than its springs can hold is counted, and stays finite.

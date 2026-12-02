@@ -8,7 +8,7 @@ TikTok, Reels and Shorts. The owner is a music producer on Windows 11 who is not
 | --- | --- |
 | Editor crate / binary | `bpe-studio` / `ball-studio-next` |
 | Command-line renderer | `bpe-cli` / `bpe-render-next` |
-| Scenes | the editor opens on the Balls, Water or Army chooser; Balls gives a blank project (Scene settings + Camera), Water a Water scene (`docs/notes/water.md`), Army an empty Army scene (`docs/notes/army.md`); built-in scenes open from the Scenes window (`bpe-kit/src/library/`) |
+| Scenes | the editor opens on the Balls, Water, Army or Sand chooser; Balls gives a blank project (Scene settings + Camera), Water a Water scene (`docs/notes/water.md`), Army an empty Army scene (`docs/notes/army.md`), Sand beach sand pouring into an open box (`docs/notes/sand.md`); built-in scenes open from the Scenes window (`bpe-kit/src/library/`) |
 | Area notes | `docs/notes/` (one file per area, the detail this guide leaves out) |
 
 The shipped `bin\ball-studio.exe` on the owner's PC is built from **`bpe-studio`** (`-p bpe-studio`), even though
@@ -69,7 +69,7 @@ Each area's detailed notes are in `docs/notes/`; its design is in `docs/superpow
 | Video arrangement (several scenes in one video, transitions, the mix) | `video.md` | `specs/2026-11-24-video-arrangement-design.md`, `plans/video/` |
 | Water mode (a scene is Balls or Water, the chooser, Water things and cards, the Water stage) | `water.md` | `specs/2026-11-24-water-mode-design.md`, `plans/water-mode/`; the December review's fixes: `specs/2026-12-01-water-review-fixes-design.md`, `plans/water-fixes/` |
 | Army mode (a scene of squads that fight on their own; the `bpe-army` engine; Army scenes in the editor) | `army.md` | `specs/2026-12-01-army-first-build-design.md`, `plans/army-mode/` |
-| Sand mode (real grains from extremely fine sand to rocks; the `bpe-sand` engine on the card, takes, drawing) | `sand.md` | `specs/2026-12-02-sand-mode-design.md`, `plans/sand-mode/` |
+| Sand mode (real grains from extremely fine sand to rocks; the `bpe-sand` engine on the card, takes, drawing; Sand scenes in the editor) | `sand.md` | `specs/2026-12-02-sand-mode-design.md`, `plans/sand-mode/` (S2: `s2-editor.md`) |
 | Checks, picture tests, this guide | this file, `checks.md` (CI layout, focused test runs) | `plans/2026-11-08-safety-nets-lean-guide.md`, `plans/2026-11-21-faster-checks.md` |
 
 ## Crate map
@@ -95,7 +95,8 @@ Dependencies go bottom to top. `docs/notes/engine.md`, `sound.md` and `editor.md
   computer (`docs/notes/army.md`). The editor's Army scenes play it on a thread of their own (part B).
 - `bpe-sand`: Sand mode's own engine on the graphics card: every grain a hard stone (pushes, grip, rolling and
   bounce; grains with corners as clumps of circles; buried grains sleep), spouts and fills, takes on disk, and the
-  grains drawn as small lit stones (`docs/notes/sand.md`). Not in the editor yet (S2).
+  grains drawn as small lit stones (`docs/notes/sand.md`). In the editor since S2: Sand scenes play a draft on it
+  and make their finals by themselves, as Water's (`bpe-kit/src/things/sand/`, `bpe-studio/src/sand_mode/`).
 - `bpe-kit`: every plugin: one folder per thing kind in `src/things/`, per card kind in `src/modules/`, rule blocks
   in `src/rules/`, the text engine in `src/text/`, paint and gradients in `src/paint/`, starting cards in
   `starters.rs`, test scenes in `scenes.rs`.
