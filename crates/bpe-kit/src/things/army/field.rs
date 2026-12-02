@@ -149,7 +149,7 @@ mod tests {
         for at in places {
             for (kind, wide, deep) in sizes {
                 let p = fit(kind, wide, deep, at);
-                squads.push(SquadSetup { side: Side::Blue, kind, x: p.x, y: p.y, wide, deep });
+                squads.push(SquadSetup::new(Side::Blue, kind, p.x, p.y, wide, deep));
             }
         }
         let setup = Setup { squads: squads.clone(), luck: 1, ..Default::default() };
@@ -197,7 +197,7 @@ mod tests {
             .iter()
             .map(|&at| {
                 let p = big.fit(Kind::Archers, 20, 4, at);
-                SquadSetup { side: Side::Red, kind: Kind::Archers, x: p.x, y: p.y, wide: 20, deep: 4 }
+                SquadSetup::new(Side::Red, Kind::Archers, p.x, p.y, 20, 4)
             })
             .collect();
         let field = (big.size().x, big.size().y);

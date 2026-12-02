@@ -55,6 +55,9 @@ pub struct KindValues {
     pub turn: f32,
     /// How far it shoots (archers only).
     pub range: Option<f32>,
+    /// How tightly a new squad of this kind keeps its ranks, 0 (every fighter for themselves) to 1 (drilled): the
+    /// squad's Keeps ranks dial starts here (Aedan's "Each kind its own way").
+    pub order: f32,
 }
 
 impl Kind {
@@ -82,6 +85,7 @@ impl Kind {
                 hit: 0.55,
                 turn: 1.6,
                 range: None,
+                order: 0.9,
             },
             Kind::Archers => KindValues {
                 body: 1.9,
@@ -92,6 +96,7 @@ impl Kind {
                 hit: 0.3,
                 turn: 5.0,
                 range: Some(135.0),
+                order: 0.45,
             },
             Kind::Riders => KindValues {
                 body: 3.1,
@@ -102,6 +107,7 @@ impl Kind {
                 hit: 0.6,
                 turn: 3.0,
                 range: None,
+                order: 0.6,
             },
         }
     }
@@ -128,6 +134,7 @@ mod tests {
             (v.body, v.spacing, v.speed, v.health, v.reach, v.hit, v.turn, v.range),
             (3.1, 8.5, 36.0, 4, 4.5, 0.6, 3.0, None)
         );
+        assert_eq!(Kind::ALL.map(|k| k.values().order), [0.9, 0.45, 0.6], "each kind its own way");
         assert_eq!(Kind::ALL.map(Kind::name), ["Spearmen", "Archers", "Riders"]);
         assert_eq!(Side::ALL.map(Side::name), ["Blue", "Red"]);
         assert_eq!(Side::Blue.other(), Side::Red);

@@ -2,7 +2,8 @@
 //!
 //! A [`Setup`] (squads placed on the field, a Luck, and whether squads can run away) becomes a [`Battle`] that
 //! steps itself at a fixed 60 steps a second, on one core, the same on every computer and every run. It is a port
-//! of the playable sketch's rules (`docs/superpowers/plans/army-mode/sketch-sim.js`) with the project's own maths
+//! of the playable sketches' rules (the squads: `docs/superpowers/plans/army-mode/sketch-sim.js`; each fighter on
+//! its own under its squad's intent: `own-fighters-sketch-sim.js` beside it) with the project's own maths
 //! (`bpe_core::maths`), so no platform maths ever touches a battle.
 //!
 //! Everything is in field units, y down the screen, from the field's top-left corner. One screen of field is
@@ -16,9 +17,13 @@
 mod act;
 mod arrows;
 mod battle;
+mod dress;
 mod grid;
 mod kinds;
 mod luck;
+#[cfg(test)]
+mod own_tests;
+mod pick;
 mod push;
 mod setup;
 #[cfg(feature = "test-setups")]
@@ -26,7 +31,7 @@ pub mod setups;
 mod strikes;
 mod think;
 
-pub use battle::{Arrow, Battle, Fallen, Fighter, Outcome, Squad, SquadState};
+pub use battle::{Arrow, Battle, Fallen, Fighter, Outcome, Squad, SquadState, Strike};
 pub use kinds::{Kind, KindValues, Side};
 pub use setup::{Setup, SquadSetup};
 
@@ -39,6 +44,10 @@ pub const MIN_FIELD: (f32, f32) = (40.0, 40.0);
 pub const MAX_FIELD: (f32, f32) = (FIELD.0 * 10.0, FIELD.1 * 10.0);
 /// Steps in a second of battle.
 pub const STEPS_PER_SECOND: u32 = 60;
+/// How long a fighter's lunge takes, in seconds: it strikes halfway through.
+pub const LUNGE: f32 = 0.26;
+/// How long a settled strike is kept for drawing ([`Battle::strikes`]), in steps: a quarter of a second.
+pub const STRIKE_SHOWN: u32 = 15;
 /// Facing up the screen (y runs down).
 pub const UP: f32 = -std::f32::consts::FRAC_PI_2;
 /// Facing down the screen.

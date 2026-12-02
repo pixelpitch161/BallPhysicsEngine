@@ -230,3 +230,64 @@ one-screen field every battle is the same as before (`golden-army.txt` didn't mo
   `army_mode::tests` (a bigger field in the same picture, wheel zoom and middle pan, double middle-click and Fit, a
   click on a zoomed field, Field size on the strip is one undo step, Space + drag pans without placing or playing).
   Full-size pictures: `LOOK_ONLY=army-big` (a field of 4 screens, 1,768 fighters, at 0 and 20 s).
+
+## Part C: fighters on their own (as built)
+
+Spec: `docs/superpowers/specs/2026-12-02-army-own-fighters-design.md`; plan:
+`docs/superpowers/plans/army-mode/part-c-own-fighters.md`; behaviour reference: the playable sketch's `actOwn`,
+`docs/superpowers/plans/army-mode/own-fighters-sketch-sim.js`. Aedan (2026-12-02) found the first build bland and
+picked "each kind its own way" plus a dial per squad. The squads' habits (who attacks whom, when riders wait, go round
+or charge, when archers shoot or keep away) are unchanged; what changed is how each fighter carries them out.
+
+- **The dial** (`SquadSetup.order` 0 to 1, `Squad.order`; mended to 0..1, a NaN is its kind's): Keeps ranks on the
+  Squad card, 0 to 100 %, `keeps_ranks`, default 90 (spearmen's, so part-B squads open at 90 %). Each kind starts at
+  its own (`KindValues.order`: spearmen 0.9, archers 0.45, riders 0.6; `ArmyKind::keeps_ranks()` in percent);
+  `add_squad` writes it. `follow_kinds(scene, before)` (kit) moves a dial to the new kind's when Kind changes and
+  the dial still stands at the old kind's (within 1e-3), else leaves it; the editor runs it in `record_frame` before
+  `fit_squads`, so it is the same undo step. The dial scales how far fighters stray (start and wander `(1 - order) x
+  spacing x 0.8`, the rest band `1.1 x (1 - order) x spacing`), how far they go for an enemy (sight `mix(75, 14,
+  order)`), how much they circle in reach and whether they go round a friend (below 0.75), how they choose an enemy,
+  and whether the squad closes up and turns about (above 0.35).
+- **Each fighter** (`act.rs`, `pick.rs`; the `Fighter` fields are listed there): its own pace (0.88 to 1.12), reaction
+  time (`wit` 0.08 to 0.48 s: when it learns its squad's facing, when it sets off, how often it looks for an enemy),
+  its own enemy (scored by distance, others already on it, how far to its file's side, and a back turned to it), a
+  lunge of 0.26 s (`LUNGE`) settled halfway against the enemy it started at (not settled if that one fell or moved
+  out of reach + 2), a knock along each landed blow (9, 30 for a charge's first, x 0.4 on riders) and a stagger
+  (0.25 s), an archer's own mark (the nearest of three it glances at) and 0.35 s draw, and legs (foot soldiers change
+  velocity at most 70 a second each second; riders turn as they go, can't step sideways, shuffle under 3). Archers
+  with a non-archer within 24 (and over 9) step back alone while the squad still shoots.
+- **The squad's plate** (`think.rs`): its places turn slower the wider and more drilled it is, slow while turning
+  and wait for fighters behind (`lag`); in a fight they hold where the fighters are (`held`) instead of pressing into
+  the enemy, and back up when pushed. A drilled squad (above 0.35) wanting to face more than 2.2 radians away turns
+  about (`dress::about_turn`: its rear rank becomes its front, no place moves more than one spacing).
+- **Ranks close up** (`dress.rs`): after falls (stage e, once per squad that lost someone, not running, above
+  0.35): the living step up in their files, empty files close to the middle, and files are evened out; the front
+  rank's distance from the anchor never changes.
+- **How it fits the engine**: every stage still gathers and then writes. A fighter's deed is its whole new self plus
+  a hit (on someone else), a backfire, an arrow and a strike; hits land after all fighters acted (stage e), summed
+  per fighter and the knock held to 40 (`KNOCK_MOST`; own knocks too). Times are step numbers (`later(n, secs)`).
+  Ties go to the lower fighter number. All chance is the luck hash, with fixed numbers per use (`luck.rs`: 1 to 20).
+- **Drawing** (`draw.rs`, `look.rs`): a lunge carries the marks forward (0.9 field units at its height, riders 1.3,
+  the spear 2.2 more) and riders show a lance (`LANCE #4D4A44`); the struck flash white for 0.16 s (`FLASH`); a
+  drawing archer shows the arrow on its bow; a fighter at rest sways up to 0.1 radians (0.03 drilled) to its own beat;
+  each strike throws 5 orange rays (`SPARK_HIT #F08A1C`) or 3 grey ones (`SPARK_MISS #8A8A8A`) for a quarter of a
+  second (`Battle::strikes()`, kept `STRIKE_SHOWN` = 15 steps).
+- **Where it differs from the sketch**: the sketch changes fighters as it goes; here everything a fighter does lands
+  after the stage. A fighter clears its draw when its squad stops shooting, has an enemy or is crowded (the sketch
+  kept it). The blocked check looks 7.5 around (the sketch's cells). The knock fade is the constant 0.8607 (exp(-9 /
+  60)). Own knocks are held to 40 like hits.
+- **Checks**: `own_tests.rs` (nobody turns in unison, marching fighters keep their own pace, the about turn whole and
+  worn, fighters spread over enemies, ranks close up, nobody is crushed through, riders are horses, the dial changes
+  how far fighters stray, the plate waits and wide blocks turn slower, a lunge at a fallen enemy is not settled, knocks
+  are held, a draw is let go); `dress.rs` tests; `behaviour.rs` adds the longer line folds in and archers step back
+  alone; the first build's rule tests hold unchanged except the march (the gap closes 30 to 50 in 2 s), the lone
+  squad's stray bound and the jump bound (`(speed x 1.12 x 1.25 + 3 + 40) / 60 + body`). Kit: the dial, the Kind
+  rule, `setup_of` passes the order, a strike's rays and flash, a lunge, a drawn bow, the sway. Editor: the inspector
+  shows Keeps ranks; changing Kind moves an untouched dial in one undo step and keeps a touched one.
+  `golden-army.txt` made again (one file for debug and release). The about turn's check allows 3 s for every
+  fighter to face the enemy: a fighter notices within 0.63 s and turns at its kind's 1.6 radians a second.
+- **Speed** (container, release): 600 fighters 0.31 ms a step (53x real time), 1,200 0.63 ms (27x), 2,400 1.25 ms
+  (13x), 4,800 2.31 ms (7x); 20,000 on a ten-screen field 11.6 ms (1.4x). About twice the first build's cost, still
+  within `SLOW_FIGHTERS` (15,000).
+- **Full-size pictures**: `LOOK_ONLY=army` adds `army-moment` (the example's first step with a lunge, a drawn bow and
+  a fresh strike).

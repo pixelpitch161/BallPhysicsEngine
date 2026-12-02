@@ -13,15 +13,16 @@ fn spearmen_walk_at_the_nearest_enemy() {
     b.run_to(120);
     let gap = b.squads()[0].middle.1 - b.squads()[1].middle.1;
     assert!(b.squads().iter().all(|q| q.state == SquadState::Advance));
-    assert!((gap0 - gap - 2.0 * 2.0 * 13.0).abs() < 6.0, "two squads at 13 a second for 2 s: {gap0} -> {gap}");
+    // Two squads whose places walk at 0.92 of 13 a second for 2 s, less the moment each fighter takes to set off.
+    assert!((30.0..50.0).contains(&(gap0 - gap)), "{gap0} -> {gap}");
     // Straight at each other: nobody drifts sideways.
-    assert!(b.squads().iter().all(|q| (q.middle.0 - 135.0).abs() < 0.5));
+    assert!(b.squads().iter().all(|q| (q.middle.0 - 135.0).abs() < 1.0));
 }
 
 #[test]
 fn bodies_never_end_up_inside_each_other() {
     // Two squads of the same side dropped on the same spot, and one enemy far away so they have somewhere to go.
-    let s = |x, y, side| SquadSetup { side, kind: Kind::Spearmen, x, y, wide: 6, deep: 3 };
+    let s = |x, y, side| SquadSetup::new(side, Kind::Spearmen, x, y, 6, 3);
     let mut b = Battle::new(&Setup {
         squads: vec![s(135.0, 400.0, Side::Blue), s(135.0, 400.0, Side::Blue), s(135.0, 60.0, Side::Red)],
         luck: 1,
@@ -45,14 +46,14 @@ fn a_crowded_field_stays_finite_and_on_the_field() {
     let mut squads = vec![];
     for i in 0..12 {
         let side = if i % 2 == 0 { Side::Blue } else { Side::Red };
-        squads.push(SquadSetup {
+        squads.push(SquadSetup::new(
             side,
-            kind: Kind::Spearmen,
-            x: 70.0 + 130.0 * (i % 2) as f32,
-            y: 120.0 + 240.0 * ((i / 2) % 2) as f32,
-            wide: 50,
-            deep: 10,
-        });
+            Kind::Spearmen,
+            70.0 + 130.0 * (i % 2) as f32,
+            120.0 + 240.0 * ((i / 2) % 2) as f32,
+            50,
+            10,
+        ));
     }
     let mut b = Battle::new(&Setup { squads, luck: 1, can_run_away: false, ..Default::default() });
     assert_eq!(b.fighters().len(), 6_000);
@@ -92,7 +93,7 @@ fn the_battle_is_over_when_one_side_is_gone() {
 
 #[test]
 fn nothing_to_fight_means_no_winner() {
-    let lone = SquadSetup { side: Side::Red, kind: Kind::Riders, x: 100.0, y: 100.0, wide: 3, deep: 3 };
+    let lone = SquadSetup::new(Side::Red, Kind::Riders, 100.0, 100.0, 3, 3);
     for squads in [vec![], vec![lone]] {
         for luck in [0, u32::MAX] {
             let mut b = Battle::new(&Setup { squads: squads.clone(), luck, can_run_away: true, ..Default::default() });
@@ -100,7 +101,13 @@ fn nothing_to_fight_means_no_winner() {
             b.run_to(120);
             assert!(b.outcome().is_none());
             assert!(b.squads().iter().all(|q| q.state == SquadState::Hold));
-            assert!(b.fighters().iter().zip(&before).all(|(a, z)| (a.x - z.x).abs() < 0.5 && (a.y - z.y).abs() < 0.5));
+            // Each fighter only wanders about its place: two wanders apart at most, plus how far from its place it
+            // may stand before it sets off.
+            for (a, z) in b.fighters().iter().zip(&before) {
+                let (loose, spacing) = (1.0 - b.squads()[0].order, a.kind.values().spacing);
+                let most = 2.0 * 2f32.sqrt() * 0.8 * loose * spacing + 1.2 + 1.1 * loose * spacing + 1.0;
+                assert!(dist((a.x, a.y), (z.x, z.y)) <= most, "{:?} strayed from {:?}", (a.x, a.y), (z.x, z.y));
+            }
         }
     }
 }
@@ -144,7 +151,7 @@ fn archers_keep_away_then_stand_when_cornered() {
 #[test]
 fn arrows_never_hit_their_own_side() {
     // Blue archers shoot over Blue spearmen at Red spearmen. Until the two spear squads meet, Blue loses nobody.
-    let s = |side, kind, y, wide, deep| SquadSetup { side, kind, x: 135.0, y, wide, deep };
+    let s = |side, kind, y, wide, deep| SquadSetup::new(side, kind, 135.0, y, wide, deep);
     let mut b = Battle::new(&Setup {
         squads: vec![
             s(Side::Blue, Kind::Archers, 300.0, 12, 2),
@@ -194,7 +201,7 @@ fn riders_ride_down_archers() {
 fn riders_wait_then_go_round_a_squad_that_is_busy() {
     // Blue riders stand behind Blue spearmen, straight in front of Red spearmen. While Red is ready they wait.
     // Once the spearmen are fighting they go round Red's side, and then they are in the fight.
-    let s = |side, kind, y, wide| SquadSetup { side, kind, x: 135.0, y, wide, deep: 3 };
+    let s = |side, kind, y, wide| SquadSetup::new(side, kind, 135.0, y, wide, 3);
     let mut b = Battle::new(&Setup {
         squads: vec![
             s(Side::Blue, Kind::Spearmen, 300.0, 10),
@@ -278,9 +285,9 @@ fn winners_never_run_after_the_battle_is_won() {
 
 #[test]
 fn no_fighter_jumps_in_one_step() {
-    // However crowded, a fighter moves at most its own walk plus its body's radius in one step: piled-up fighters
-    // spread out over a few steps instead of being flung.
-    let one = |side, kind, x, y, wide, deep| SquadSetup { side, kind, x, y, wide, deep };
+    // However crowded, a fighter moves at most its own fastest walk, a shuffle and the most it can be knocked, plus
+    // its body's radius, in one step: piled-up fighters spread out over a few steps instead of being flung.
+    let one = |side, kind, x, y, wide, deep| SquadSetup::new(side, kind, x, y, wide, deep);
     let mut crowded = vec![];
     for i in 0..12 {
         let side = if i % 2 == 0 { Side::Blue } else { Side::Red };
@@ -312,7 +319,7 @@ fn no_fighter_jumps_in_one_step() {
             b.step();
             for (i, (f, was)) in b.fighters().iter().zip(&before).enumerate() {
                 let v = f.kind.values();
-                let most = v.speed * 1.3 / 60.0 + v.body + 1e-3;
+                let most = (v.speed * 1.12 * 1.25 + 3.0 + 40.0) / 60.0 + v.body + 1e-3;
                 let moved = dist((f.x, f.y), (was.x, was.y));
                 assert!(!was.alive || moved <= most, "{name}: fighter {i} moved {moved} at step {}", b.step_no());
             }
@@ -330,7 +337,7 @@ fn a_big_field_holds_a_battle_far_past_one_screen() {
     // Four screens: two blocks of spearmen in the bottom-right and top-right corners, far outside the first screen,
     // walk the whole way, meet and fight, and every fighter stays on the big field (and only on it).
     let field = screens(4.0);
-    let block = |side, y| SquadSetup { side, kind: Kind::Spearmen, x: 900.0, y, wide: 20, deep: 3 };
+    let block = |side, y| SquadSetup::new(side, Kind::Spearmen, 900.0, y, 20, 3);
     let mut b = Battle::new(&Setup {
         squads: vec![block(Side::Blue, 1700.0), block(Side::Red, 300.0)],
         luck: 1,
@@ -357,4 +364,70 @@ fn a_big_field_holds_a_battle_far_past_one_screen() {
     // They met near the middle of the big field, far below the first screen.
     let met = b.fallen()[0];
     assert!(met.y > 600.0 && met.y < 1400.0 && met.x > 700.0, "{met:?}");
+}
+
+#[test]
+fn the_longer_line_folds_in() {
+    // A long line against a short deep one: after 10 s of fighting, fighters from the long line's free ends are
+    // fighting at the short one's sides.
+    let mut b = Battle::new(&Setup {
+        squads: vec![
+            SquadSetup::new(Side::Blue, Kind::Spearmen, 135.0, 350.0, 22, 4),
+            SquadSetup::new(Side::Red, Kind::Spearmen, 135.0, 130.0, 14, 6),
+        ],
+        luck: 1,
+        ..Default::default()
+    });
+    while b.squads().iter().any(|q| q.state != SquadState::Fight) {
+        b.step();
+        assert!(b.step_no() < 30 * 60, "they met");
+    }
+    b.run_to(b.step_no() + 10 * 60);
+    let reds: Vec<_> = b.fighters().iter().filter(|f| f.alive && f.side == Side::Red).collect();
+    let front = reds.iter().map(|f| f.y).fold(f32::MIN, f32::max);
+    // Blue's fighters by the file they started in: the four outer files on either side.
+    let folded = b.fighters()[..88]
+        .iter()
+        .enumerate()
+        .filter(|(i, f)| f.alive && !(4..18).contains(&(i % 22)) && f.y < front)
+        .filter(|(_, f)| reds.iter().any(|r| dist((f.x, f.y), (r.x, r.y)) < 9.0))
+        .count();
+    assert!(folded >= 3, "{folded} fighters from the long line's ends fight at the short one's sides");
+}
+
+#[test]
+fn archers_step_back_alone() {
+    // A lone spearman walks up to the left end of a shooting archer line: the archers it comes near step away from
+    // it on their own while the squad still shoots, and the far end keeps shooting.
+    let mut b = Battle::new(&Setup {
+        squads: vec![
+            SquadSetup::new(Side::Blue, Kind::Archers, 135.0, 300.0, 20, 1),
+            SquadSetup::new(Side::Red, Kind::Spearmen, 135.0, 190.0, 10, 3),
+            SquadSetup::new(Side::Red, Kind::Spearmen, 20.0, 330.0, 1, 1),
+        ],
+        luck: 1,
+        ..Default::default()
+    });
+    let lone = 50;
+    let (mut crowded, mut far_shots) = (0, 0);
+    while b.step_no() < 20 * 60 && b.squads()[0].state != SquadState::KeepAway {
+        let was: Vec<(f32, f32)> = b.fighters()[..20].iter().map(|f| (f.x, f.y)).collect();
+        let at = (b.fighters()[lone].x, b.fighters()[lone].y);
+        let near: Vec<usize> =
+            (0..20).filter(|&i| b.fighters()[i].alive && (9.0..24.0).contains(&dist(was[i], at))).collect();
+        let mut later = b.clone();
+        later.run_to(b.step_no() + 10);
+        if b.squads()[0].state == SquadState::Shoot && later.squads()[0].state == SquadState::Shoot {
+            for i in near {
+                let f = &later.fighters()[i];
+                let (ax, ay) = (was[i].0 - at.0, was[i].1 - at.1);
+                assert!((f.x - was[i].0) * ax + (f.y - was[i].1) * ay > 0.0, "archer {i} didn't step away");
+                crowded += 1;
+            }
+        }
+        b.step();
+        far_shots += b.arrows().iter().filter(|w| w.shot_at == b.step_no() && w.from.0 > 170.0).count();
+    }
+    assert!(crowded > 0, "the lone spearman came near the line while it shot");
+    assert!(far_shots > 0, "the far end kept shooting");
 }

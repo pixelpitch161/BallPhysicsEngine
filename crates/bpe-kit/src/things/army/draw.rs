@@ -1,10 +1,12 @@
 //! A battle drawn into a [`Frame`], as sprites: the plain ground, the fallen, the living fighters'
-//! shadows and marks, and the arrows in flight (`look` has every colour). The marks are the
-//! sketch's clean ones: a round body in the side's colour with a short line for the spear or the bow
-//! on the side it faces, a rider as a horse with its rider on it. Nothing else goes in the frame:
-//! the squads' words and the winner are the editor's, never the video's.
+//! shadows and marks, the arrows in flight and the strikes' rays (`look` has every colour). The
+//! marks are the sketch's clean ones: a round body in the side's colour with a short line for the
+//! spear or the bow on the side it faces, a rider as a horse with its rider on it. A fighter
+//! thrusts forward as it lunges (a rider shows its lance), flashes pale when struck, shows the
+//! arrow on its bow while it draws, and sways a little at rest. Nothing else goes in the frame: the
+//! squads' words and the winner are the editor's, never the video's.
 
-use bpe_army::{Arrow, Battle, Fallen, Fighter, Kind, STEPS_PER_SECOND};
+use bpe_army::{Arrow, Battle, Fallen, Fighter, Kind, STEPS_PER_SECOND, Strike};
 use bpe_core::maths::Maths;
 use bpe_core::{Color, Gradient, Resolved, Settings, ThingId};
 use bpe_gfx::{Frame, Particle};
@@ -48,12 +50,34 @@ pub fn army_frame(resolved: &Resolved, battle: &Battle, frame: &mut Frame) {
     out.extend(battle.fallen().iter().filter_map(|f| fallen_mark(field, f, step)));
     let living = || battle.fighters().iter().filter(|f| f.alive);
     out.extend(living().map(|f| shadow(field, f)));
+    let time = battle.time();
     for f in living() {
-        marks(field, f, out);
+        let order = battle.squads()[f.squad as usize].order;
+        marks(field, f, Moment { step, sway: sway(f, order, time) }, out);
     }
     for a in battle.arrows() {
         out.extend(arrow_marks(field, a, step));
     }
+    for s in battle.strikes() {
+        spark_marks(field, s, step, out);
+    }
+}
+
+/// When a fighter is drawn: the step, and how far its marks turn from its facing as it sways.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Moment {
+    pub step: u32,
+    pub sway: f32,
+}
+
+/// How far a fighter at rest sways from its facing at `time`, in radians: each to its own beat
+/// (its pace and phase), up to 0.1 for a squad that doesn't keep its ranks and 0.03 for a drilled
+/// one. Drawing only; the battle never reads it.
+pub(crate) fn sway(f: &Fighter, order: f32, time: f32) -> f32 {
+    if !f.at_rest {
+        return 0.0;
+    }
+    (time * (1.2 + f.pace) + f.phase).det_sin() * 0.1 * (1.0 - 0.7 * order)
 }
 
 /// The camera that shows the whole `field` in a picture of `video` (width, height) pixels.
@@ -93,34 +117,80 @@ fn shadow(field: Field, f: &Fighter) -> Particle {
     dot(field.to_world(Vec2::new(f.x + 1.4, f.y + 1.8)), f.kind.values().body * SCALE, look::SHADOW)
 }
 
-/// A living fighter's marks, turned to its facing: spearmen a spear then the body, archers the body
-/// then the bow across their front, riders the horse, its head and the rider; then the light on top.
-fn marks(field: Field, f: &Fighter, out: &mut Vec<Particle>) {
+/// A living fighter's marks at moment `m`, turned to its facing (plus its sway): spearmen a spear
+/// then the body, archers the body, the arrow while drawing, then the bow across their front, riders
+/// the lance while lunging, the horse, its head and the rider; then its flash while struck, and the
+/// light on top. A lunge carries the marks forward (0.9 field units at its height, riders 1.3) and
+/// the spear a further 2.2.
+pub(crate) fn marks(field: Field, f: &Fighter, m: Moment, out: &mut Vec<Particle>) {
     let r = f.kind.values().body * SCALE;
-    let at = field.to_world(Vec2::new(f.x, f.y));
-    let (sin, cos) = f.facing.det_sin_cos();
+    let facing = f.facing + m.sway;
+    let (sin, cos) = facing.det_sin_cos();
     let ahead = Vec2::new(cos, sin);
     let left = Vec2::new(-sin, cos);
+    let thrust = (std::f32::consts::PI * f.lunge()).det_sin();
+    let carried = if f.kind == Kind::Riders { 1.3 } else { 0.9 };
+    let at = field.to_world(Vec2::new(f.x, f.y)) + ahead * (carried * thrust * SCALE);
     // A point `along` ahead and `across` to its left side (y down: the fighter's right hand).
     let local = |along: f32, across: f32| at + ahead * along + left * across;
     let line = 0.3 * SCALE;
     let main = look::side_look(f.side).main;
     match f.kind {
         Kind::Spearmen => {
-            out.push(streak(local(1.35 * r, 0.55 * r), f.facing, 1.35 * r, line, look::SPEAR));
+            let spear = 1.35 * r + 2.2 * thrust * SCALE;
+            out.push(streak(local(spear, 0.55 * r), facing, 1.35 * r, line, look::SPEAR));
             out.push(dot(at, r, main));
         }
         Kind::Archers => {
             out.push(dot(at, r, main));
-            out.push(streak(local(1.25 * r, 0.0), f.facing + std::f32::consts::FRAC_PI_2, 1.05 * r, line, look::BOW));
+            if f.drawing_bow() {
+                // The arrow on the string, from just behind the body to past the bow.
+                out.push(streak(local(0.85 * r, 0.0), facing, 1.35 * r, 0.28 * SCALE, look::ARROW));
+            }
+            out.push(streak(local(1.25 * r, 0.0), facing + std::f32::consts::FRAC_PI_2, 1.05 * r, line, look::BOW));
         }
         Kind::Riders => {
-            out.push(streak(at, f.facing, 1.05 * r, 0.58 * r, look::HORSE));
+            if thrust > 0.0 {
+                // The lance, couched on its right, out ahead as it strikes.
+                let (from, to) = (0.2 * r, (0.2 + 1.5 * thrust) * r);
+                out.push(streak(local((from + to) / 2.0, 0.5 * r), facing, (to - from) / 2.0, line, look::LANCE));
+            }
+            out.push(streak(at, facing, 1.05 * r, 0.58 * r, look::HORSE));
             out.push(dot(local(r, 0.0), 0.36 * r, look::HORSE));
             out.push(dot(local(-0.1 * r, 0.0), 0.46 * r, main));
         }
     }
+    if let Some(struck) = f.struck_at {
+        let age = m.step.saturating_sub(struck) as f32 / STEPS_PER_SECOND as f32;
+        if age < look::FLASH_FOR {
+            let size = if f.kind == Kind::Riders { 0.9 } else { 1.0 };
+            let mut p = dot(at, size * r, look::FLASH);
+            p.color[3] = look::FLASH_ALPHA.min((look::FLASH_FOR - age) / look::FLASH_FOR);
+            out.push(p);
+        }
+    }
     out.push(dot(at + Vec2::new(-0.3 * r, -0.35 * r), 0.4 * r, look::HIGHLIGHT));
+}
+
+/// A strike's rays at `step`, for a quarter of a second: five orange ones where it landed, three
+/// grey ones where it missed, flying out and fading. Each strike turns its rays its own way (by
+/// where it is), so no two look alike.
+pub(crate) fn spark_marks(field: Field, s: &Strike, step: u32, out: &mut Vec<Particle>) {
+    let age = step.saturating_sub(s.step) as f32 / STEPS_PER_SECOND as f32;
+    let p = age / look::SPARK_FOR;
+    if p >= 1.0 {
+        return;
+    }
+    let (n, colour) = if s.landed { (5, look::SPARK_HIT) } else { (3, look::SPARK_MISS) };
+    let (near, far) = (0.6 + 1.2 * p, 1.4 + 2.6 * p);
+    for i in 0..n {
+        let angle = i as f32 * std::f32::consts::TAU / n as f32 + s.x;
+        let (sin, cos) = angle.det_sin_cos();
+        let mid = Vec2::new(s.x, s.y) + Vec2::new(cos, sin) * ((near + far) / 2.0);
+        let mut ray = streak(field.to_world(mid), angle, (far - near) / 2.0 * SCALE, 0.225 * SCALE, colour);
+        ray.color[3] = 1.0 - p;
+        out.push(ray);
+    }
 }
 
 /// An arrow in flight at `step`: its shadow on the ground and the arrow above it, highest halfway.
@@ -253,6 +323,101 @@ mod tests {
         assert!((alpha(600 + 600).unwrap() - 0.4).abs() < 1e-6);
         assert_eq!(alpha(600 + 1200), None);
         assert_eq!(fallen_mark(Field::ONE, &f, 600).unwrap().color[..3], linear(look::RED.dark)[..3]);
+    }
+
+    /// Whether `p` is drawn in `colour` (whatever its alpha).
+    fn coloured(p: &Particle, colour: look::Rgba) -> bool {
+        p.color[..3] == linear(colour)[..3]
+    }
+
+    /// The example battle run until `found` picks a fighter out of it.
+    fn until(found: impl Fn(&Battle) -> Option<usize>) -> (Battle, usize) {
+        let mut battle = Battle::new(&bpe_army::setups::get("example"));
+        loop {
+            assert!(battle.step_no() < 60 * 60, "it happens within a minute");
+            battle.step();
+            if let Some(i) = found(&battle) {
+                return (battle, i);
+            }
+        }
+    }
+
+    #[test]
+    fn a_strike_shows_rays_and_a_flash() {
+        let (battle, _) = until(|b| b.strikes().iter().any(|s| s.landed && s.step == b.step_no()).then_some(0));
+        let step = battle.step_no();
+        let mut rays = Vec::new();
+        for s in battle.strikes() {
+            spark_marks(Field::ONE, s, step, &mut rays);
+        }
+        assert!(rays.iter().all(|p| coloured(p, look::SPARK_HIT) || coloured(p, look::SPARK_MISS)));
+        let fresh = battle.strikes().iter().filter(|s| s.step == step);
+        assert!(rays.len() >= fresh.map(|s| if s.landed { 5 } else { 3 }).sum::<usize>());
+        // A quarter of a second on, a strike's rays are gone.
+        let mut later = Vec::new();
+        spark_marks(Field::ONE, &battle.strikes()[0], battle.strikes()[0].step + 15, &mut later);
+        assert!(later.is_empty());
+        // The fighter it landed on (struck this step) flashes, full strength: one more mark than it has unstruck.
+        let struck = battle.fighters().iter().find(|f| f.alive && f.struck_at == Some(step)).expect("someone was hit");
+        let drawn = |f: &Fighter, step| {
+            let mut out = Vec::new();
+            marks(Field::ONE, f, Moment { step, ..Moment::default() }, &mut out);
+            out
+        };
+        let now = drawn(struck, step);
+        let flash = now.iter().find(|p| coloured(p, look::FLASH)).expect("a flash");
+        assert!((flash.color[3] - look::FLASH_ALPHA).abs() < 1e-6);
+        assert_eq!(drawn(struck, step + 10).len(), now.len() - 1, "gone after 0.16 s");
+        // The whole frame carries them.
+        let mut frame = Frame::default();
+        army_frame(
+            &crate::resolve_scene(&new_army_scene(&crate::registry(), ""), &crate::registry()),
+            &battle,
+            &mut frame,
+        );
+        assert!(frame.particles.iter().any(|p| coloured(p, look::SPARK_HIT)));
+        assert!(frame.particles.iter().any(|p| coloured(p, look::FLASH)));
+    }
+
+    #[test]
+    fn a_lunge_moves_the_marks() {
+        let lunging =
+            |b: &Battle| b.fighters().iter().position(|f| f.alive && f.kind == Kind::Spearmen && f.lunge() > 0.4);
+        let (battle, i) = until(lunging);
+        let f = &battle.fighters()[i];
+        let mut out = Vec::new();
+        marks(Field::ONE, f, Moment::default(), &mut out);
+        let thrust = (std::f32::consts::PI * f.lunge()).det_sin();
+        let (sin, cos) = f.facing.det_sin_cos();
+        let ahead = Vec2::new(cos, sin);
+        let body = out.iter().find(|p| coloured(p, look::side_look(f.side).main)).unwrap();
+        let rest = Field::ONE.to_world(Vec2::new(f.x, f.y));
+        assert!((body.at() - (rest + ahead * 0.9 * thrust * SCALE)).length() < 1e-3, "the body thrusts forward");
+        let spear = out.iter().find(|p| coloured(p, look::SPEAR)).unwrap();
+        let along = (spear.at() - rest).dot(ahead);
+        let r = f.kind.values().body * SCALE;
+        assert!((along - (1.35 * r + (0.9 + 2.2) * thrust * SCALE)).abs() < 1e-3, "the spear goes further");
+    }
+
+    #[test]
+    fn a_drawn_bow_shows_its_arrow() {
+        let (battle, i) = until(|b| b.fighters().iter().position(|f| f.alive && f.drawing_bow()));
+        let f = &battle.fighters()[i];
+        let mut out = Vec::new();
+        marks(Field::ONE, f, Moment::default(), &mut out);
+        assert_eq!(out.iter().filter(|p| coloured(p, look::ARROW)).count(), 1, "the arrow on the bow");
+        assert_eq!(out.len(), 4, "the body, the arrow, the bow and the light");
+    }
+
+    #[test]
+    fn a_fighter_at_rest_sways_a_little() {
+        let battle = Battle::new(&bpe_army::setups::get("example"));
+        let f = &battle.fighters()[0];
+        assert!(f.at_rest);
+        let most = |order| (0..600).map(|n| sway(f, order, n as f32 / 60.0).abs()).fold(0.0f32, f32::max);
+        assert!((most(0.0) - 0.1).abs() < 0.01 && (most(1.0) - 0.03).abs() < 0.003, "{} {}", most(0.0), most(1.0));
+        let other = &battle.fighters()[1];
+        assert_ne!(sway(f, 0.9, 1.0), sway(other, 0.9, 1.0), "each to its own beat");
     }
 
     #[test]

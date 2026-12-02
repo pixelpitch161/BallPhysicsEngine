@@ -1980,7 +1980,7 @@ fn army_harness(root: bool) -> Harness<'static, State> {
 fn the_inspector_shows_only_what_an_army_scene_has() {
     // A squad: its place, and its Squad card, which stays.
     let h = army_harness(false);
-    for row in ["Position", "Squad", "Side", "Kind", "Wide", "Deep"] {
+    for row in ["Position", "Squad", "Side", "Kind", "Wide", "Deep", "Keeps ranks"] {
         assert!(shown(&h, row), "{row} shows");
     }
     for row in ["Rotation", "Attach", "Stick to screen", "Z-order", "Remove Squad", "Look", "Motion"] {

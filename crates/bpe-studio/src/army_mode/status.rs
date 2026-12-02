@@ -84,7 +84,7 @@ mod tests {
     use bpe_army::{Kind, SquadSetup};
 
     fn blocks(count: usize, wide: u32, deep: u32) -> Setup {
-        let squad = SquadSetup { side: Side::Blue, kind: Kind::Spearmen, x: 135.0, y: 240.0, wide, deep };
+        let squad = SquadSetup::new(Side::Blue, Kind::Spearmen, 135.0, 240.0, wide, deep);
         Setup { squads: vec![squad; count], luck: 1, can_run_away: false, ..Default::default() }
     }
 
