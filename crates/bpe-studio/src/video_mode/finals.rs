@@ -105,6 +105,13 @@ impl VideoFinals {
         self.found.get(&kept)
     }
 
+    /// The prints of the kept Water scenes' finals that are whole and their own (an export keeps
+    /// them for good, Water fixes R1).
+    pub fn complete_takes(&self) -> Vec<u64> {
+        let whole = |f: &&KeptFinal| f.status.own && f.status.complete();
+        self.found.values().filter(whole).filter_map(|f| f.status.take.as_ref().map(|t| t.print)).collect()
+    }
+
     /// The kept Water scenes that clips play, in the video's order.
     pub fn rows(&self, video: &Video) -> Vec<FinalRow> {
         let mut rows: Vec<FinalRow> = Vec::new();

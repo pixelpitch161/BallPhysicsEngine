@@ -259,7 +259,7 @@ pub struct Studio {
     /// the pointer and handles map through it; `None` at rest and in the World view.
     pub stage_view: Option<bpe_gfx::StageView>,
     /// Remember grid and panel changes in the settings folder (off without a window, in tests).
-    persist_settings: bool,
+    pub(crate) persist_settings: bool,
     /// The inspector's width as last saved.
     inspector_width: f32,
     /// The inspector's width on a shape's Sound tab as last saved.
@@ -422,6 +422,9 @@ impl Studio {
         });
         studio.listen = settings::load_listen();
         studio.bottom = settings::load_bottom_view();
+        // (The window's card, as `Studio::water_card` names it once the window is drawn.)
+        let card = cc.wgpu_render_state.as_ref().map(|rs| rs.adapter.get_info().name).unwrap_or_default();
+        studio.use_water_prefs(settings::WaterPrefs::load(), &card);
         studio.video.still.enabled = true;
         studio.video.hits.enabled = true;
         if let Some(path) = scene_path {
@@ -486,7 +489,7 @@ impl Studio {
         let follow = follow_of(ball, ball_resolved);
         let light_probe = light_probe_of(ball, ball_resolved, &follow);
         let runs_things = scene.things.keys().copied().collect();
-        let water_setup = crate::water_mode::draft::WaterRun::setup_of(&scene, &resolved).map(Arc::new);
+        let water_setup = crate::water_mode::draft::WaterRun::default().setup_of(&scene, &resolved).map(Arc::new);
         Self {
             saved: scene.clone(),
             scene,
@@ -1092,13 +1095,33 @@ pub(crate) fn finals_folder() -> bpe_kit::things::water::finals::Finals {
     }
 }
 
-/// The status line's water readout in a Water scene: "· Water: 52,300 drops (draft 8 px)", and
-/// once the draft holds its most drops, that its pours have stopped.
-pub fn water_readout(count: u32, cell: f32, full: bool) -> String {
+/// The status line's water readout in a Water scene: "· Water: 52,300 drops (draft 8 px)", with
+/// Auto draft detail "(draft 3 px, Auto)" and at the Final detail's cell "(draft 2 px, Auto: the
+/// same as the final)" (`auto`: `Some(at the final)`), and once the draft holds its most drops,
+/// that its pours have stopped.
+pub fn water_readout(count: u32, cell: f32, full: bool, auto: Option<bool>) -> String {
     let drops = grouped(count as usize);
+    let how = match auto {
+        None => String::new(),
+        Some(false) => ", Auto".into(),
+        Some(true) => ", Auto: the same as the final".into(),
+    };
     match full {
-        false => format!("· Water: {drops} drops (draft {cell} px)"),
-        true => format!("· Water: {drops} drops (draft {cell} px): the most a draft holds, so the pours have stopped"),
+        false => format!("· Water: {drops} drops (draft {cell} px{how})"),
+        true => {
+            format!("· Water: {drops} drops (draft {cell} px{how}): the most a draft holds, so the pours have stopped")
+        }
+    }
+}
+
+/// Whether the draft `setup` is at a cell Auto draft detail picked (`Some(at the final's own)`): a
+/// fixed detail's draft holds the draft's most drops, Auto's the final's.
+pub fn auto_words(setup: &bpe_kit::things::water::draft::WaterSetup) -> Option<bool> {
+    use bpe_kit::things::water::draft::{Detail, FINAL_MOST};
+    match (setup.detail, setup.most) {
+        (Detail::Final, _) => Some(true),
+        (_, FINAL_MOST) => Some(false),
+        _ => None,
     }
 }
 

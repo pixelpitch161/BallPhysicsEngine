@@ -11,21 +11,36 @@ const MOST_SCREENS: u32 = 16;
 /// How finely the water is worked out while editing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Choice)]
 pub enum DraftDetail {
-    Coarse,
+    /// The finest the graphics card plays live for the scene, up to the Final detail itself (the
+    /// editor picks it; anywhere else, as Normal).
     #[default]
+    Auto,
+    Coarse,
     Normal,
     Fine,
+    VeryFine,
 }
 
 impl DraftDetail {
-    /// The size of one cell of water, in pixels.
+    /// The size of one cell of water, in pixels (Auto: Normal's, where no editor picks it).
     pub fn cell_px(self) -> f32 {
         match self {
             DraftDetail::Coarse => 12.0,
-            DraftDetail::Normal => 8.0,
+            DraftDetail::Auto | DraftDetail::Normal => 8.0,
             DraftDetail::Fine => 6.0,
+            DraftDetail::VeryFine => 4.0,
         }
     }
+}
+
+/// The cells Auto draft detail picks from, coarsest first (Water fixes R1): 12, 8, 6, 4 and 3 px
+/// where coarser than the Final detail's, then the Final detail's own, where the draft's water is
+/// the final's.
+pub fn auto_ladder(final_detail: FinalDetail) -> Vec<f32> {
+    let last = final_detail.cell_px();
+    let mut ladder: Vec<f32> = [12.0, 8.0, 6.0, 4.0, 3.0].into_iter().filter(|c| *c > last).collect();
+    ladder.push(last);
+    ladder
 }
 
 /// How finely the water is worked out for the finished video.
@@ -60,7 +75,8 @@ pub struct WaterWorld {
     /// How many screens tall the course is. A course covers at most 16 screens in all.
     #[setting(label = "Screens tall", range(1, 8), simple, group = "Course")]
     pub screens_tall: u32,
-    /// How finely the water is worked out while you edit: coarser plays faster.
+    /// How finely the water is worked out while you edit: coarser plays faster. Auto picks the
+    /// finest your graphics card plays live for this scene, up to the Final detail itself.
     #[setting(label = "Draft detail", simple, group = "Detail")]
     pub draft_detail: DraftDetail,
     /// How finely the water is worked out for the finished video: finer takes longer to make.
@@ -104,7 +120,7 @@ impl Default for WaterWorld {
             gravity: Vec2::new(0.0, 4000.0),
             screens_wide: 1,
             screens_tall: 1,
-            draft_detail: DraftDetail::Normal,
+            draft_detail: DraftDetail::Auto,
             final_detail: FinalDetail::Normal,
             trapped_air: true,
             bubble_rise: 1.0,

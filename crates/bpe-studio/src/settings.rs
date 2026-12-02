@@ -210,9 +210,94 @@ pub fn save_bottom_view_in(dir: &Path, view: BottomView) {
     let _ = std::fs::write(dir.join(BOTTOM_VIEW), word);
 }
 
+const WATER_FINALS: &str = "water-finals-next.txt";
+
+/// The room finals made by themselves may take, in GB: the default and the range.
+pub const BUDGET_GB: u32 = 20;
+pub const BUDGET_GB_RANGE: std::ops::RangeInclusive<u32> = 2..=1000;
+
+/// The editor's own choices for Water scenes (Water fixes R1), never kept in a scene: whether the
+/// final makes itself, the room finals made by themselves may take, and what the water draft's
+/// frames cost on the graphics card (Auto draft detail's first pick).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaterPrefs {
+    pub by_itself: bool,
+    pub budget_gb: u32,
+    pub cost: Option<crate::water_mode::auto::CardCost>,
+}
+
+impl Default for WaterPrefs {
+    fn default() -> Self {
+        WaterPrefs { by_itself: true, budget_gb: BUDGET_GB, cost: None }
+    }
+}
+
+impl WaterPrefs {
+    pub fn load() -> WaterPrefs {
+        settings_dir().map_or_else(WaterPrefs::default, |d| WaterPrefs::load_in(&d))
+    }
+
+    /// The choices saved in `dir` (lines `by_itself=true`, `budget_gb=20`, `card=<name>`,
+    /// `cost=<ms a million drop-steps>`), each missing or odd one at its default.
+    pub fn load_in(dir: &Path) -> WaterPrefs {
+        let text = std::fs::read_to_string(dir.join(WATER_FINALS)).unwrap_or_default();
+        let mut prefs = WaterPrefs::default();
+        let (mut card, mut cost) = (None, None);
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else { continue };
+            match key.trim() {
+                "by_itself" => prefs.by_itself = value.trim() != "false",
+                "budget_gb" => {
+                    if let Ok(gb) = value.trim().parse::<u32>() {
+                        prefs.budget_gb = gb.clamp(*BUDGET_GB_RANGE.start(), *BUDGET_GB_RANGE.end());
+                    }
+                }
+                "card" => card = Some(value.trim().to_owned()),
+                "cost" => cost = value.trim().parse::<f32>().ok().filter(|c| c.is_finite() && *c > 0.0),
+                _ => {}
+            }
+        }
+        if let (Some(card), Some(ms_per_mega)) = (card, cost) {
+            prefs.cost = Some(crate::water_mode::auto::CardCost { card, ms_per_mega });
+        }
+        prefs
+    }
+
+    pub fn save(&self) {
+        if let Some(dir) = settings_dir() {
+            self.save_in(&dir);
+        }
+    }
+
+    pub fn save_in(&self, dir: &Path) {
+        let _ = std::fs::create_dir_all(dir);
+        let mut text = format!("by_itself={}\nbudget_gb={}\n", self.by_itself, self.budget_gb);
+        if let Some(cost) = &self.cost {
+            text += &format!("card={}\ncost={}\n", cost.card.replace('\n', " "), cost.ms_per_mega);
+        }
+        let _ = std::fs::write(dir.join(WATER_FINALS), text);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn water_prefs_round_trip_and_default_to_making_finals_by_themselves() {
+        let dir = std::env::temp_dir().join(format!("ball-studio-water-prefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let prefs = WaterPrefs::load_in(&dir);
+        assert_eq!((prefs.by_itself, prefs.budget_gb, prefs.cost), (true, 20, None), "a missing file");
+        let cost = crate::water_mode::auto::CardCost { card: "AMD Radeon RX 9070 XT".into(), ms_per_mega: 2.5 };
+        let set = WaterPrefs { by_itself: false, budget_gb: 64, cost: Some(cost) };
+        set.save_in(&dir);
+        assert_eq!(WaterPrefs::load_in(&dir), set);
+        std::fs::write(dir.join(WATER_FINALS), "budget_gb=5000\ncost=nan\ncard=x\nodd").unwrap();
+        let odd = WaterPrefs::load_in(&dir);
+        assert_eq!((odd.by_itself, odd.budget_gb, odd.cost), (true, 1000, None), "kept in range, no cost");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_bottom_view_round_trips_and_defaults_to_the_timeline() {
