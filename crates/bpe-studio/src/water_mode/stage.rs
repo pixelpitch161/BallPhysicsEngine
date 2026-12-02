@@ -506,7 +506,7 @@ pub(super) fn look_now(studio: &Studio, view: &CourseView) -> Look {
 }
 
 /// A line of words in a pill centred at `at`.
-pub(super) fn pill(ui: &Ui, painter: &egui::Painter, at: Pos2, words: String) {
+pub(crate) fn pill(ui: &Ui, painter: &egui::Painter, at: Pos2, words: String) {
     let small = egui::TextStyle::Small.resolve(ui.style());
     let text = painter.layout_no_wrap(words, small, style::TEXT);
     let pill = Rect::from_center_size(at, text.size() + vec2(16.0, 6.0));

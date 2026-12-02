@@ -21,6 +21,7 @@ impl Studio {
         // what the card costs; the finals an edit stopped were the last scene's.)
         if self.playing {
             self.water_frames_played();
+            self.sand_frames_played();
         }
         self.water_draft.auto.forget_scene();
         self.water_final.superseded.clear();
@@ -66,6 +67,9 @@ impl Studio {
         self.army_stage.for_new_scene(self.panels.inspector.render.as_ref());
         self.army_run.set(bpe_kit::things::army::setup_of(&self.scene, &self.resolved));
         self.sand_stage.for_new_scene();
+        // The sand starts over for the new scene (and stops for any other kind).
+        let sand = self.sand_run.setup_of(&self.scene, &self.resolved, true);
+        self.sand_run.set(sand, self.panels.inspector.render.as_ref());
         self.follow = follow_of(ball, ball_resolved);
         self.light_probe = light_probe_of(ball, ball_resolved, &self.follow);
         self.revision += 1;

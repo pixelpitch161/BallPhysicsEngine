@@ -2,7 +2,13 @@
 //! of the ball preview, where the course is carved and spouts and fills are placed, and the sand plays
 //! at draft size on the window's card; and the sentences for what a Sand scene hasn't got yet.
 
+pub mod auto;
+pub mod draft;
+pub mod picture;
 pub mod stage;
+
+#[cfg(test)]
+mod tests;
 
 pub use stage::stage;
 
@@ -38,4 +44,67 @@ impl Studio {
     pub fn sand(&self) -> bool {
         self.scene.sim == bpe_core::SimKind::Sand
     }
+}
+
+impl Studio {
+    /// Auto draft grains' move after the frames the draft played (when a play stops, and before a
+    /// physics edit starts the draft over while paused). Whether the factor in use changed (the
+    /// draft isn't started over here).
+    pub(crate) fn sand_frames_played(&mut self) -> bool {
+        if !self.sand() || !self.sand_run.factor.is_some_and(|f| f.auto) {
+            return false;
+        }
+        let (pace, cap) = (self.sand_run.pace(), self.sand_run.cap());
+        self.sand_run.auto.after_play(pace, cap)
+    }
+
+    /// Starts the draft over at the factor Auto picks now, when that plays other sand (while a drag
+    /// holds the runs, once it rests).
+    pub(crate) fn retune_sand_draft(&mut self) {
+        let sand = self.sand_run.setup_of(&self.scene, &self.resolved, !self.hold_runs);
+        if !self.sand_run.changes(sand.as_ref().map(|(s, _)| s)) {
+            self.sand_run.renew(sand);
+        } else if self.hold_runs {
+            self.runs_due = Some(std::time::Instant::now());
+        } else {
+            self.sand_run.set(sand, self.panels.inspector.render.as_ref());
+        }
+    }
+
+    /// Where the playhead goes next while a Sand scene plays ([`draft::next_time`]): it waits for the
+    /// draft, and asks it for the sand there.
+    pub(crate) fn sand_next(&mut self, time: f64, dt: f64) -> f64 {
+        let Some(job) = &self.sand_run.job else { return time + dt };
+        let next = draft::next_time(time, dt, job.reached().unwrap_or(0), self.duration());
+        job.follow(draft::frame_of(next));
+        next
+    }
+
+    /// What the draft's grains are, in words ("draft, grains 3 times bigger, Auto"; `None` unless a
+    /// Sand scene).
+    pub fn sand_draft_words(&self) -> Option<String> {
+        self.sand_run.setup.as_ref().and(self.sand_run.factor).map(|f| f.words())
+    }
+
+    /// The status line's sand readout: the grains in the course and awake, the draft's grains, and
+    /// how fast the draft plays when it can't keep up.
+    pub(crate) fn sand_readout(&self) -> Option<String> {
+        let job = self.sand_run.job.as_ref()?;
+        if job.failed() {
+            return Some("· Sand draft stopped".to_owned());
+        }
+        Some(readout(job.report(), &self.sand_draft_words()?, self.sand_run.pace()))
+    }
+}
+
+/// "· Sand: 41,200 grains, 9,800 awake (draft, grains 3 times bigger, Auto)", and when its slowest
+/// second took longer than real time, " · the draft plays at 0.6 times real time".
+pub fn readout(report: bpe_sand::Report, words: &str, pace: Option<crate::water_mode::pace::DraftPace>) -> String {
+    let (grains, awake) = (crate::app::grouped(report.alive as usize), crate::app::grouped(report.awake as usize));
+    let mut text = format!("· Sand: {grains} grains, {awake} awake ({words})");
+    if let Some(p) = pace.filter(|p| p.worst_ms > crate::water_mode::pace::FRAME_MS) {
+        let speed = crate::water_mode::pace::FRAME_MS / p.worst_ms;
+        text += &format!(" · the draft plays at {speed:.1} times real time");
+    }
+    text
 }

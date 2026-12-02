@@ -161,6 +161,13 @@ impl Studio {
             water = self.water_draft.setup_of(&self.scene, &self.resolved);
         }
         let water_changed = self.water_draft.changes(water.as_ref());
+        // A Sand scene's sand likewise (its narrowest opening found again once a drag rests).
+        let fresh = !self.hold_runs;
+        let mut sand = self.sand_run.setup_of(&self.scene, &self.resolved, fresh);
+        if !self.playing && self.sand_run.changes(sand.as_ref().map(|(s, _)| s)) && self.sand_frames_played() {
+            sand = self.sand_run.setup_of(&self.scene, &self.resolved, fresh);
+        }
+        let sand_changed = self.sand_run.changes(sand.as_ref().map(|(s, _)| s));
         // A Water scene's ball engine runs an empty stand-in, so nothing below ever changes there.
         let none = self.no_balls.clone();
         let (ball, ball_resolved) = ball_side(&self.scene, &self.resolved, &none);
@@ -171,7 +178,7 @@ impl Studio {
         let particles = particle_print != self.particle_print;
         let sound_rebuilt = heard != self.sound_fingerprint;
         let same_things = self.scene.things.keys().eq(self.runs_things.iter());
-        if self.hold_runs && same_things && (rebuilt || particles || sound_rebuilt || water_changed) {
+        if self.hold_runs && same_things && (rebuilt || particles || sound_rebuilt || water_changed || sand_changed) {
             self.runs_due = Some(Instant::now());
             return;
         }
@@ -181,7 +188,12 @@ impl Studio {
         } else {
             self.water_draft.renote(water.as_ref());
         }
-        if rebuilt || particles || sound_rebuilt || water_changed {
+        if sand_changed {
+            self.sand_run.set(sand, self.panels.inspector.render.as_ref());
+        } else {
+            self.sand_run.renew(sand);
+        }
+        if rebuilt || particles || sound_rebuilt || water_changed || sand_changed {
             self.runs_things = self.scene.things.keys().copied().collect();
         }
         if rebuilt {

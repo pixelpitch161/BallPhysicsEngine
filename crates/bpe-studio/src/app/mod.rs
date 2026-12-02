@@ -258,6 +258,8 @@ pub struct Studio {
     pub army_run: crate::army_mode::run::ArmyRun,
     /// A Sand scene's stage (Sand S2).
     pub sand_stage: crate::sand_mode::SandStage,
+    /// A Sand scene's draft: its setup, the thread playing it on the window's card, its picture.
+    pub sand_run: crate::sand_mode::draft::SandRun,
     pub panels: Panels,
     /// The editor's grid over the preview and whether drags snap to it.
     pub grid: Grid,
@@ -520,6 +522,9 @@ impl Studio {
         let water_setup = crate::water_mode::draft::WaterRun::default().setup_of(&scene, &resolved).map(Arc::new);
         let mut army_run = crate::army_mode::run::ArmyRun::default();
         army_run.set(bpe_kit::things::army::setup_of(&scene, &resolved));
+        let mut sand_run = crate::sand_mode::draft::SandRun::default();
+        let sand = sand_run.setup_of(&scene, &resolved, true);
+        sand_run.set(sand, None);
         Self {
             saved: scene.clone(),
             scene,
@@ -553,6 +558,7 @@ impl Studio {
             army_stage: Default::default(),
             army_run,
             sand_stage: Default::default(),
+            sand_run,
             panels: Panels::default(),
             grid: Grid::default(),
             preview_mode: Default::default(),
@@ -1122,7 +1128,7 @@ pub fn lighting_readout(lights: usize, ms: Option<f32>) -> String {
 }
 
 /// `count` with a comma every three digits.
-fn grouped(count: usize) -> String {
+pub(crate) fn grouped(count: usize) -> String {
     let digits = count.to_string();
     let mut grouped = String::new();
     for (i, c) in digits.chars().enumerate() {

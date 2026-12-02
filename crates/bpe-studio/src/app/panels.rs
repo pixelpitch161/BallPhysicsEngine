@@ -637,6 +637,11 @@ impl Studio {
                 };
                 ui.label(RichText::new(text).small().color(colour));
             }
+            // A Sand scene's sand, playing in the draft.
+            if let Some(text) = self.sand_readout() {
+                let colour = if text.ends_with("stopped") { style::PROBLEM } else { style::MUTED };
+                ui.label(RichText::new(text).small().color(colour));
+            }
             // A liquid beside the physics comes from the particles thread; one that pushes balls
             // from the main playback.
             let beside_liquid = self.particle_job.as_ref().and_then(|job| job.latest()).and_then(|p| p.liquid);

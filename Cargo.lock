@@ -365,6 +365,7 @@ dependencies = [
  "bpe-gfx",
  "bpe-kit",
  "bpe-runtime",
+ "bpe-sand",
  "bpe-sound",
  "bpe-water",
  "cpal",
