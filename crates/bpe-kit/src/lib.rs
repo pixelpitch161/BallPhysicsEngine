@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn every_addable_thing_has_a_family() {
-        let families = ["Bouncers", "Shapes", "Text", "Lights", "Particles", "Liquids", "Course", "Forces"];
+        let families = ["Bouncers", "Shapes", "Text", "Lights", "Particles", "Liquids", "Course", "Forces", "Army"];
         let alone = ["scene", "folder", "camera", things::water::COURSE];
         let reg = registry();
         for kind in reg.things().filter(|k| !alone.contains(&k.id())) {

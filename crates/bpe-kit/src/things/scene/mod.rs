@@ -274,7 +274,8 @@ mod tests {
         let k = SceneKind;
         assert_eq!(k.name(), "Scene settings");
         assert_eq!(k.slots()[..5], [SlotId::Shader, SlotId::Lighting, SlotId::Air, SlotId::Mixer, SlotId::Grade]);
-        assert_eq!(k.slots()[5..], [SlotId::Water, SlotId::WaterLight, SlotId::Back], "a Water scene's cards");
+        assert_eq!(k.slots()[5..8], [SlotId::Water, SlotId::WaterLight, SlotId::Back], "a Water scene's cards");
+        assert_eq!(k.slots()[8..], [SlotId::Battle], "an Army scene's card");
         assert!(k.default_slots().is_empty());
         assert_eq!(k.slot_label(SlotId::Shader), "Effects");
     }
