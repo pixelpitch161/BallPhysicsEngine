@@ -112,6 +112,10 @@ fn card_look() {
     let mut engine = LightEngine::new(device, queue);
     let mut log = String::new();
 
+    if part("profile") {
+        profile(&mut engine, &out);
+    }
+
     if part("steps") {
         steps(&mut engine, &out);
     }
@@ -279,4 +283,34 @@ fn film(engine: &mut LightEngine, out: &Path) {
     );
     eprintln!("{line}");
     std::fs::write(out.join("film.txt"), line).expect("film.txt");
+}
+
+/// TEMPORARY (speed part): where the Lighthouse's time goes, batch by batch, at several record rooms.
+fn profile(engine: &mut LightEngine, out: &Path) {
+    // SAFETY of the test: only this test runs in the process (--test-threads=1).
+    unsafe { std::env::set_var("BPE_LIGHT_PROFILE", "1") };
+    let scene = scenes::lighthouse(0.03, 0.0);
+    let mut log = String::new();
+    timed(engine, &scene, &frame(&scene, FULL, Draw::Strips, 1, 0));
+    for room in [1u32 << 18, 1 << 20, 1 << 22] {
+        engine.set_record_room(room);
+        for (size, samples, draw) in [
+            (FULL, 1, Draw::Strips),
+            (FULL, 8, Draw::Strips),
+            (STAGE, 4, Draw::Strips),
+            (FULL, 1, Draw::Lines),
+        ] {
+            let mut f = frame(&scene, size, draw, samples, 0);
+            f.scatter_samples = 8;
+            eprintln!("-- room {room} {}x{} {samples} samples {draw:?}", size.0, size.1);
+            timed(engine, &scene, &f);
+            let (ms, _) = timed(engine, &scene, &f);
+            let line = format!("room {room}\t{}x{}\t{samples} samples\t{draw:?}\t{ms:.1} ms", size.0, size.1);
+            eprintln!("{line}");
+            let _ = writeln!(log, "{line}");
+        }
+    }
+    engine.set_record_room(1 << 18);
+    unsafe { std::env::remove_var("BPE_LIGHT_PROFILE") };
+    std::fs::write(out.join("profile.txt"), &log).expect("profile.txt");
 }

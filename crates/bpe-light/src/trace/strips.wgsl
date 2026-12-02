@@ -412,7 +412,9 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
             e[i] = pe;
             sf[i] = surf_prepare(e[i], hit[i]);
         }
+        g_dbg = mask | (countOneBits(ch.x) << 4u) | (t.depth << 8u) | (min(e[2].events, 255u) << 16u) | (countOneBits(sp.x) << 24u);
         if (drawing) { fill(trip[0], trip[1], wu); }
+        g_dbg = 0xffffffffu;
         let next_from = select(t.draw_from, 2u * k + 2u, drawing_surf);
         let what = sf[0].what;
         if (what != sf[1].what || what != sf[2].what) {
@@ -552,6 +554,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     g_lane_tasks = vec4<u32>(0u);
     g_job_count = 0u;
     g_work = 0u;
+    g_dbg = 0xffffffffu;
     // Lines: the root's one task only queues its paths (they are followed below, like a strip's lone paths). Queued
     // here instead, before the loop, the software card's compiler made a program that crashed.
     push(&stack, &top, Task(a0, b0, vec2<u32>(0u), vec2<u32>(0u), 0u, 0u, 15u, 0u));
@@ -573,4 +576,6 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         run_task(t, l, smp, lanes, root_seed, &stack, &top);
     }
+    atomicMax(&out_words[1], g_work);
+    atomicAdd(&out_words[2], g_work);
 }
