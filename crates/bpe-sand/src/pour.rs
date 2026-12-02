@@ -1,0 +1,262 @@
+//! Where sand comes from: spouts that pour a stream across their width ([`Spout`]), and fills
+//! packed in an outline at the start ([`Fill`]). Each frame the processor makes the spouts' birth
+//! candidates ([`candidates`]): the band behind each mouth, filled by dart throwing with a hash
+//! (chance is a hash of the kind's seed, the spout, the frame and the try, never a stream), never
+//! two overlapping, nor overlapping where the last frames' candidates have flown since. The card
+//! then drops any that would overlap a grain or a solid (`born.wgsl`).
+
+use bpe_water::{Solid, SolidField};
+use glam::Vec2;
+
+use crate::grain::Grain;
+use crate::kind::SandKind;
+use crate::numbers::{hash4, unit};
+use crate::shape::Shapes;
+
+/// A spout pouring one kind of sand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spout {
+    pub kind: u8,
+    /// Its mouth's middle (world pixels).
+    pub at: Vec2,
+    /// The way it pours (made unit; down when nothing).
+    pub aim: Vec2,
+    /// Its mouth's width (pixels).
+    pub width: f32,
+    /// Square pixels of sand a second.
+    pub rate: f32,
+    /// The stream's speed (pixels a second).
+    pub speed: f32,
+    /// When it starts and stops (scene seconds; `f32::INFINITY` never stops).
+    pub start: f32,
+    pub stop: f32,
+    /// The colour level of its first grains, and how fast it drifts (levels a second).
+    pub level: f32,
+    pub drift: f32,
+}
+
+impl Default for Spout {
+    fn default() -> Self {
+        Spout {
+            kind: 0,
+            at: Vec2::new(0.0, -600.0),
+            aim: Vec2::Y,
+            width: 30.0,
+            rate: 20_000.0,
+            speed: 600.0,
+            start: 0.0,
+            stop: f32::INFINITY,
+            level: 0.0,
+            drift: 0.0,
+        }
+    }
+}
+
+/// Sand already there at the start, packed in an outline and settled before the first frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fill {
+    pub kind: u8,
+    /// A closed outline (world pixels).
+    pub outline: Vec<Vec2>,
+    /// How full, 0 to 1 of the outline's height, from its bottom up.
+    pub fullness: f32,
+    /// The colour level at its bottom, and the levels added each 100 px up.
+    pub level: f32,
+    pub bands: f32,
+}
+
+/// What a spout carries from frame to frame: the area it owes, and its last frames' candidates
+/// (to keep new ones off where they have flown).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pouring {
+    pub owed: f32,
+    pub recent: Vec<(Grain, u32)>,
+}
+
+/// A colour level from a start, a drift and a time, wrapping at 65,536.
+pub fn level_at(start: f32, drift: f32, t: f32) -> u16 {
+    let l = start + drift * t;
+    if !l.is_finite() {
+        return 0;
+    }
+    (l.floor().rem_euclid(65_536.0)) as u16
+}
+
+/// A small hash grid of discs, to keep candidates apart.
+struct Discs {
+    cell: f32,
+    map: std::collections::HashMap<(i32, i32), Vec<(Vec2, f32)>>,
+}
+
+impl Discs {
+    fn new(cell: f32) -> Discs {
+        Discs { cell: cell.max(0.5), map: std::collections::HashMap::new() }
+    }
+
+    fn key(&self, p: Vec2) -> (i32, i32) {
+        ((p.x / self.cell).floor() as i32, (p.y / self.cell).floor() as i32)
+    }
+
+    fn free(&self, p: Vec2, r: f32) -> bool {
+        let (x, y) = self.key(p);
+        let reach = (r / self.cell).ceil() as i32 + 1;
+        for cy in y - reach..=y + reach {
+            for cx in x - reach..=x + reach {
+                if let Some(list) = self.map.get(&(cx, cy)) {
+                    for (q, rq) in list {
+                        if (*q - p).length_squared() < (r + rq) * (r + rq) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn add(&mut self, p: Vec2, r: f32) {
+        let k = self.key(p);
+        self.map.entry(k).or_default().push((p, r));
+    }
+}
+
+/// The frame's birth candidates of every spout, in spout order. `t` is the scene time at the frame's
+/// start and `span` its length (seconds), `frame` the frame's number (for chance), `gravity` the
+/// course's. `pouring[k]` carries spout `k` (resized to the spouts).
+pub fn candidates(
+    spouts: &[Spout],
+    kinds: &[SandKind],
+    shapes: &[Shapes],
+    frame: u32,
+    t: f32,
+    span: f32,
+    gravity: Vec2,
+    pouring: &mut Vec<Pouring>,
+) -> Vec<Grain> {
+    pouring.resize(spouts.len(), Pouring::default());
+    let mut out = Vec::new();
+    let largest = kinds.iter().map(|k| k.largest()).fold(1.0f32, f32::max);
+    let mut discs = Discs::new(largest);
+    // Where the last frames' candidates have flown by now (free flight).
+    for p in pouring.iter() {
+        for (g, born) in &p.recent {
+            let age = frame.saturating_sub(*born) as f32 * span.max(1.0 / 600.0);
+            let at = g.at + g.vel * age + 0.5 * gravity * age * age;
+            discs.add(at, 0.5 * g.size * reach_scale(shapes, g));
+        }
+    }
+    for (k, spout) in spouts.iter().enumerate() {
+        let state = &mut pouring[k];
+        state.recent.retain(|(_, born)| frame.saturating_sub(*born) <= 3);
+        let Some(kind) = kinds.get(spout.kind as usize) else { continue };
+        let shapes_k = &shapes[spout.kind as usize];
+        let on = t + span > spout.start && t < spout.stop;
+        if !on || !(spout.rate > 0.0) || !(span > 0.0) {
+            continue;
+        }
+        state.owed += spout.rate * span;
+        let aim = if spout.aim.length_squared() > 1e-8 { spout.aim.normalize() } else { Vec2::Y };
+        let side = Vec2::new(-aim.y, aim.x);
+        let width = spout.width.max(kind.largest());
+        let level = level_at(spout.level, spout.drift, t);
+        let expected = (state.owed / (shapes_k.mean_area(kind.size) * kind.size * kind.size)).max(1.0);
+        let tries = (expected * 4.0).clamp(40.0, 200_000.0) as u32;
+        for tr in 0..tries {
+            let h = |salt: u32| unit(hash4(kind.seed ^ salt, k as u32, frame, tr));
+            let size = kind.pick_size(h(0x11));
+            let shape = shapes_k.pick(size, h(0x22));
+            let s = shapes_k.get(shape, size);
+            let area = s.area * size * size;
+            if state.owed < area {
+                break;
+            }
+            let length = spout.speed.max(0.0) * span + size;
+            let along = h(0x33) * length;
+            let across = (h(0x44) - 0.5) * (width - size).max(0.0);
+            let at = spout.at - aim * along + side * across;
+            let r = s.reach * size;
+            if !discs.free(at, r) {
+                continue;
+            }
+            let g = Grain {
+                at,
+                vel: aim * spout.speed + side * (h(0x55) - 0.5) * 8.0 * 3.0,
+                angle: h(0x66) * std::f32::consts::TAU,
+                spin: 0.0,
+                size,
+                kind: spout.kind,
+                shape,
+                level,
+            };
+            discs.add(at, r);
+            state.owed -= area;
+            state.recent.push((g, frame));
+            out.push(g);
+        }
+        state.owed = state.owed.min(4.0 * spout.rate / 60.0);
+    }
+    out
+}
+
+fn reach_scale(shapes: &[Shapes], g: &Grain) -> f32 {
+    shapes.get(g.kind as usize).map_or(1.0, |s| 2.0 * s.get(g.shape, g.size).reach)
+}
+
+/// A fill's grains: rows a largest grain apart (its reach across), jittered, sizes picked, inside
+/// the outline less half a grain and `margin`, out of `field`'s solids, up to `fullness` of the
+/// outline's height from its bottom.
+pub fn pack(fill: &Fill, kind: &SandKind, shapes: &Shapes, field: &SolidField, margin: f32, k: u32) -> Vec<Grain> {
+    let mut out = Vec::new();
+    if fill.outline.len() < 3 || !fill.outline.iter().all(|p| p.is_finite()) {
+        return out;
+    }
+    let shape = Solid::Polygon { points: fill.outline.clone(), filled: true, thickness: 0.0 };
+    let (lo, hi) = fill.outline.iter().fold((Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)), |(a, b), p| {
+        (a.min(*p), b.max(*p))
+    });
+    let height = hi.y - lo.y;
+    let full = if fill.fullness.is_finite() { fill.fullness.clamp(0.0, 1.0) } else { 1.0 };
+    let top = hi.y - full * height;
+    let big = 2.0 * shapes.most_reach(kind.largest()) * kind.largest();
+    let (dx, dy) = (big * 1.02, big * 0.98);
+    let mut row = 0u32;
+    let mut y = hi.y - 0.55 * big;
+    while y > top {
+        let mut x = lo.x + 0.55 * big + unit(hash4(kind.seed, k, row, 0x77)) * 0.1 * big;
+        let mut col = 0u32;
+        while x < hi.x - 0.5 * big {
+            let h = |salt: u32| unit(hash4(kind.seed ^ salt, k, row, col));
+            let size = (kind.pick_size(h(0x11)) * 0.92).min(kind.largest() * 0.92);
+            let index = shapes.pick(size, h(0x22));
+            let reach = shapes.get(index, size).reach * size;
+            let slack = 0.2 * (big - 2.0 * reach).max(0.0);
+            let at = Vec2::new(x + (h(0x33) - 0.5) * slack, y + (h(0x44) - 0.5) * slack);
+            let inside = shape.distance(at, 0.0) < -(reach + margin);
+            let clear = field.at(at) > reach + 0.02 * size;
+            if inside && clear {
+                let level = level_at(fill.level, fill.bands / 100.0, hi.y - at.y);
+                out.push(Grain {
+                    at,
+                    vel: Vec2::ZERO,
+                    angle: h(0x55) * std::f32::consts::TAU,
+                    spin: 0.0,
+                    size,
+                    kind: fill.kind,
+                    shape: index,
+                    level,
+                });
+            }
+            x += dx;
+            col += 1;
+        }
+        y -= dy;
+        row += 1;
+    }
+    out
+}
+
+/// A level's distance in levels from another, the short way round (for tests of drift).
+pub fn level_gap(a: u16, b: u16) -> u16 {
+    let d = a.wrapping_sub(b);
+    d.min(b.wrapping_sub(a))
+}

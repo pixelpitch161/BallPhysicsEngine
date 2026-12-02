@@ -12,11 +12,15 @@
 //! [`kind`] and [`shape`] are the kinds of sand and their grains' shapes, [`numbers`] the engine's
 //! numbers, [`grain`] a grain as born and read back.
 
+pub mod body;
 pub mod grain;
 pub mod kind;
 pub mod numbers;
+pub mod pour;
 pub mod shape;
 
+pub use body::{GrainBuffers, Report, Sand, SandGpu};
 pub use grain::{Grain, GrainOut};
 pub use kind::{Preset, SandKind, SketchFeel};
+pub use pour::{Fill, Spout};
 pub use shape::{Circle, Shape, Shapes};
