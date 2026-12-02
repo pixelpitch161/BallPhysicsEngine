@@ -26,7 +26,7 @@ fn budget_room(mask: u32, extra: u32) -> bool {
     for (var l = 0u; l < 4u; l = l + 1u) {
         if (((mask >> l) & 1u) == 1u) { most = max(most, g_lane_tasks[l]); }
     }
-    return most + extra <= LANE_BUDGET;
+    return most + extra <= LANE_BUDGET && g_work < ROOT_WORK_SPLIT;
 }
 
 struct Sample { offset: f32, moment: f32, disc: vec2<f32>, rot: f32 }
@@ -357,7 +357,8 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
     var k = 0u;
     let guard = 4u * P.max_events + 64u;
     loop {
-        if (k > guard || e[0].events >= P.max_events) { break; }
+        if (k > guard || e[0].events >= P.max_events || !work_left()) { break; }
+        g_work = g_work + 3u;
         if (total(e[0]) <= 0.0 && total(e[1]) <= 0.0 && total(e[2]) <= 0.0) { break; }
         let drawing = 2u * k >= t.draw_from;
         let drawing_surf = 2u * k + 1u >= t.draw_from;
@@ -550,6 +551,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var top = 0u;
     g_lane_tasks = vec4<u32>(0u);
     g_job_count = 0u;
+    g_work = 0u;
     // Lines: the root's one task only queues its paths (they are followed below, like a strip's lone paths). Queued
     // here instead, before the loop, the software card's compiler made a program that crashed.
     push(&stack, &top, Task(a0, b0, vec2<u32>(0u), vec2<u32>(0u), 0u, 0u, 15u, 0u));
@@ -563,7 +565,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
         g_job_count = 0u;
-        if (top == 0u) { break; }
+        if (top == 0u || !work_left()) { break; }
         top = top - 1u;
         let t = stack[top];
         for (var k = 0u; k < 4u; k = k + 1u) {
@@ -571,4 +573,5 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         run_task(t, l, smp, lanes, root_seed, &stack, &top);
     }
+    atomicMax(&out_words[1], g_work);
 }

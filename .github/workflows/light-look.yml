@@ -65,8 +65,7 @@ jobs:
       - name: Harness
         env:
           LIGHT_PARTS: ${{ inputs.parts || 'film' }}
-          TMP_FILM_FRAMES: "6"
-          TMP_BATCH_LOG: "150"
+          TMP_BATCH_LOG: "400"
         run: |
           $out = cmd /c "cargo test --release -p bpe-light --test card_look -- --ignored --nocapture --test-threads=1 2>&1"
           $out

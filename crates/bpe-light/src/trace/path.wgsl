@@ -314,7 +314,8 @@ fn follow(p: ptr<function, Path>) {
     var guard = 0u;
     loop {
         guard = guard + 1u;
-        if (guard > MOST_STEPS || total(*p) <= 0.0) { break; }
+        if (guard > MOST_STEPS || total(*p) <= 0.0 || !work_left()) { break; }
+        g_work = g_work + 1u;
         if ((*p).events >= P.max_events) {
             (*p).mask = 0u;
             record(*p, EV_ABSORB, NONE);

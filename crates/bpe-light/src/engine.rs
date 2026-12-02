@@ -508,8 +508,10 @@ impl LightEngine {
                     let most: f64 = v.to_str().and_then(|v| v.parse().ok()).unwrap_or(0.0);
                     let ms = t.elapsed().as_secs_f64() * 1000.0;
                     if ms >= most {
+                        let w = self.read(&records, 8);
+                        let work = u32::from_le_bytes(w[4..8].try_into().unwrap());
                         eprintln!(
-                            "batch {offset}+{n} skip {skip}: trace {tmp_trace_ms:.0} ms, all {ms:.0} ms, {written} records"
+                            "batch {offset}+{n} skip {skip}: trace {tmp_trace_ms:.0} ms, all {ms:.0} ms, {written} records work {work}"
                         );
                     }
                 }

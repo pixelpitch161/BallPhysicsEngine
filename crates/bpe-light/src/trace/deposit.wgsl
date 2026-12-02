@@ -26,9 +26,21 @@ fn rec_v3(i: u32, v: vec3<f32>) { rec_f(i, v.x); rec_f(i + 1u, v.y); rec_f(i + 2
 
 // Sub-lines `j0..j1` of `k` between edge A (`a0` to `b0`, light per metre `ca0` to `cb0`) and edge B, each carrying
 // `share` of the light.
+// One root's work: a step of a path (each of a strip's three paths counts) or a record written. A root that has
+// done `ROOT_WORK_SPLIT` stops splitting and branching (its strips end as lone lines), and one that has done
+// `ROOT_WORK_MOST` stops, so no root keeps the card busy for long: the card runs a root on one thread, and Windows
+// resets a card whose work runs about two seconds. A ring of prisms can trap a root's light in hundreds of thin
+// strips bouncing inside the glass (one Lighthouse root wrote over 200,000 records, 2.4 s on the RX 9070 XT).
+const ROOT_WORK_SPLIT: u32 = 24576u;
+const ROOT_WORK_MOST: u32 = 49152u;
+var<private> g_work: u32;
+
+fn work_left() -> bool { return g_work < ROOT_WORK_MOST; }
+
 fn put_record(kind: u32, j0: u32, j1: u32, k: u32, share: f32, a0: vec2<f32>, b0: vec2<f32>, a1: vec2<f32>,
           b1: vec2<f32>, ca0: vec3<f32>, cb0: vec3<f32>, ca1: vec3<f32>, cb1: vec3<f32>) {
     g_dither = pcg(g_dither);
+    g_work = g_work + 1u;
     // A root with more records than the room alone is sent in rounds, each keeping the next `record_cap` of them
     // (one thread writes its records in the same order every time).
     // The count stops short of wrapping round; the processor sees a full count as overflow.
