@@ -284,6 +284,7 @@ dependencies = [
  "bpe-gfx",
  "bpe-kit",
  "bpe-runtime",
+ "bpe-sand",
  "bpe-water",
  "glam",
  "i_overlay",

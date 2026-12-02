@@ -174,6 +174,8 @@ pub fn registry() -> Registry {
     modules::water::register(&mut r);
     things::army::register(&mut r);
     modules::army::register(&mut r);
+    things::sand::register(&mut r);
+    modules::sand::register(&mut r);
     r
 }
 
