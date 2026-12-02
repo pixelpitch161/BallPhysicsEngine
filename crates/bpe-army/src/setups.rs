@@ -4,14 +4,14 @@
 use crate::{Kind, Setup, Side, SquadSetup};
 
 fn squad(side: Side, kind: Kind, x: f32, y: f32, wide: u32, deep: u32) -> SquadSetup {
-    SquadSetup { side, kind, x, y, wide, deep }
+    SquadSetup::new(side, kind, x, y, wide, deep)
 }
 
 /// Every test setup, by name, in a fixed order.
 pub fn all() -> Vec<(&'static str, Setup)> {
     use Kind::{Archers, Riders, Spearmen};
     use Side::{Blue, Red};
-    let setup = |squads: Vec<SquadSetup>| Setup { squads, luck: 1, can_run_away: false };
+    let setup = |squads: Vec<SquadSetup>| Setup { squads, luck: 1, can_run_away: false, ..Default::default() };
     vec![
         (
             "example",

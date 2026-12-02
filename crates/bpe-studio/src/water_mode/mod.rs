@@ -21,6 +21,7 @@ pub mod pace;
 pub mod pen_tool;
 pub mod picture;
 pub mod piece_tool;
+pub mod place_handles;
 pub mod rail;
 pub mod solid_edit;
 pub mod stage;
@@ -34,6 +35,8 @@ mod camera_tests;
 mod carve_tests;
 #[cfg(test)]
 mod lamp_tests;
+#[cfg(test)]
+mod place_tests;
 #[cfg(test)]
 mod solid_tests;
 #[cfg(test)]

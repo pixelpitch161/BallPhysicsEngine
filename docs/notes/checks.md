@@ -6,7 +6,9 @@ How the online checks are laid out, and how to run only the tests a change needs
 ## The online checks (`.github/workflows/ci.yml`)
 
 Every job starts as soon as "What changed" has picked it, each on its own machine (the gate waits for the four test
-machines). A pull request runs only what its changes can affect; a push to main checks everything.
+machines). A pull request and a push to main run only what their changes can affect; the nightly and a manual run
+check everything. A push to main skips the owner's graphics card: the nightly checks main there instead
+(plan `docs/superpowers/plans/2026-12-02-trim-checks.md`).
 
 | Job | What it does | Usual time |
 | --- | --- | --- |
@@ -14,7 +16,7 @@ machines). A pull request runs only what its changes can affect; a push to main 
 | Format | `cargo fmt --all --check` | under 1 min |
 | Clippy | `cargo clippy --workspace --all-targets -- -D warnings` | 1-2 min |
 | Tests 1/4 ... 4/4 (debug, no drawing) | every test in the workspace, split four ways by cargo-nextest, two at a time per machine; the tests that draw end at once as passed (`BPE_SKIP_GPU_TESTS=1`) | see the PR |
-| Pictures (owner's graphics card) | the tests that draw (and every other test but the Ubuntu-pinned goldens) on the owner's AMD card, native Windows; then the card-pinned pictures in release and timings | see the PR |
+| Pictures (owner's graphics card) | the tests that draw (and every other test but the Ubuntu-pinned goldens) on the owner's AMD card, native Windows; then the card-pinned pictures in release; timings only in the nightly or when asked. Pull requests, the nightly and manual runs, not pushes to main | about 14 min expected (23 before the December trims) |
 | Tests | green only when all the test machines and the card passed: the one name to look for | seconds |
 | Goldens (release) | physics goldens, sound goldens and the Army golden in `--release` | 10-15 min |
 | Windows cross-build | the editor and the renderer for Windows | 3-10 min |
@@ -29,7 +31,10 @@ machines). A pull request runs only what its changes can affect; a push to main 
   alone run only Format. A change in `crates/<x>/` tests `x` and every crate that depends on it (nextest `-E
   'package(..)'`, filtered before the four-way split); Goldens run only when bpe-kit, bpe-sound or bpe-army is picked, the
   Windows build only when bpe-studio or bpe-cli is. Anything else (`Cargo.lock`, `Cargo.toml`,
-  `rust-toolchain.toml`, `.github/`, `.config/`, `assets/`, `crates/*/assets/`) runs everything. Try it locally with
+  `rust-toolchain.toml`, `.github/`, `.config/`, `assets/`, `crates/*/assets/`) runs everything. A push to main picks
+  the same way against the last push to main whose run passed (falling back to `github.event.before`; fetched on
+  its own; no commit to compare with checks everything), so a notes-only merge runs only Format, and a merge whose
+  run was cancelled while waiting (main's group keeps one waiting run) or failed is checked again with the next. Try it locally with
   `python3 .github/scripts/affected.py main`. A new file outside these places runs everything until the script
   learns about it; a crate that reads another crate's files must be added to `SHARED_IN_CRATES` there.
 - **Doc-tests**: nextest doesn't run them, so shard 1 runs `cargo test --workspace --doc` (there are none yet).
@@ -84,13 +89,38 @@ Design `docs/superpowers/specs/2026-11-22-gpu-picture-checks-design.md`, plan
   runner `bpe-gpu-1` (labels `self-hosted, Windows, bpe-gpu`), an AMD Radeon RX 9070 XT. It runs the workspace with
   the nextest `gpu` profile, whose `default-filter` leaves out only the sound goldens (pinned to Ubuntu's maths
   library, which the sound's oscillators still use; the physics goldens run here too, `bpe_core::maths`), then `unlit_pictures`, `lit_flat_pinned` and `golden_liquid` in
-  release, then the liquid and light timings into the job summary. The Linux test machines set
+  release, then (nightly, or a manual run that ticks "timings") the liquid, light and water timings into the job
+  summary. The Linux test machines set
   `BPE_SKIP_GPU_TESTS=1`, so every test that draws ends there as passed at `test_device()` (under nextest it exits
   the test's process with 0; under plain `cargo test` it returns an error). The sound job's tests
   (`sound_job::tests`) each run alone there, as on the `pc` profile: they time themselves against real time, and
   beside seven other tests on a processor the Linux checks share they failed now and then (2026-11-22).
 - **No fallback**: while the PC is off this job waits in the queue and the "Tests" gate stays pending (GitHub cancels
   a job queued 24 hours; re-run it once the PC is back). A fork's pull request never runs there, so its gate fails.
+- **When it runs** (owner's choice 2026-12-02, "All four trims"): on every pull request with code, on a manual run,
+  and each night. A push to main skips it (the "Tests" gate passes with the card skipped, `card=false` from "What
+  changed"): the pull request already checked its merge with main, and the nightly checks main as it now is. The
+  nightly (`schedule`, 10:17 UTC, its own concurrency group so a merge can't cancel it while it waits for the card)
+  checks everything on main, timings too, unless main is at the commit the last *passing* nightly checked (then it
+  does nothing; a failed nightly runs again the next night). Two merges that break a picture only together show up
+  in the nightly, or in the next pull request's card check. From 2026-11-24 to 12-02 after-merge card checks mostly
+  caught crashes at a test's end, not clashes.
+- **Timings only when asked**: "Timings on the card", "Army speed on the owner's PC" and "Sand speed on the owner's
+  card" never fail; the first took 9 of the job's 23 minutes (`water_final`'s ignored timing tests alone 511 s), so
+  they run only in the nightly and in a manual run (Actions, CI, "Run workflow") with "Also run the speed timings on
+  the card" ticked (`timings=true`; Sand's also needs `bpe-sand` picked). "Refresh GPU pictures" starts CI without
+  it. For Sand, the "Sand on the owner's card" workflow (`sand-card.yml`, label `sand-card-pace` on a pull request)
+  still measures a branch on demand.
+- **Build store** (`sccache` 0.10.0, step "Build store (sccache)"): every branch builds in the card's one build
+  files folder, so a job after another branch's rebuilt every workspace library (about 4 minutes). sccache keeps
+  compiled libraries by their contents in `F:\bpe-gpu\target\sccache\cache` (10 GB, oldest dropped first; under
+  `target` because the runner account can't add folders to `F:\bpe-gpu` itself); linked programs (test programs,
+  the editor, build scripts, proc-macros) still build each time. The step downloads the pinned release once into
+  `F:\bpe-gpu\target\sccache` with curl's retries, checks the zip's and the exe's SHA-256 (the exe's again each run),
+  starts the server (below normal, two hours idle at most) and only then sets `RUSTC_WRAPPER`; any failure leaves it
+  unset and the job builds as before. "Build store hits" puts sccache's counts in the job summary and stops its
+  server. Never add it to "Refresh GPU pictures" (its write token and own build folder keep pull requests' builds
+  away from it). To start the store fresh, delete `F:\bpe-gpu\target\sccache\cache`.
 - **Pictures pinned to the card**: `crates/bpe-kit/tests/golden-unlit*.txt`, `golden-lit-flat*.txt`,
   `golden-liquid*.txt`, `crates/bpe-gfx/tests/golden-shapes.txt` (`paths_tests::shapes_draw_as_before`) and
   `crates/bpe-water/tests/golden-plain.txt` (`plain_pinned`, the plain water drawing of drops laid out by hand; one
@@ -134,13 +164,14 @@ Design `docs/superpowers/specs/2026-11-22-gpu-picture-checks-design.md`, plan
 - **Reading crash reports on the card**: the runner account can read the Application event log
   (`Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000}`: faulting module, code, offset), and dumps land in
   `C:\Users\bpe-gpu\AppData\Local\CrashDumps`. Print them from a temporary step started by `workflow_dispatch`.
-- **Timings**: the job summary's "Timings on the owner's graphics card" (`tests/liquid_speed.rs`, `light_speed.rs`).
+- **Timings**: the nightly's job summary, "Timings on the owner's graphics card" (`tests/liquid_speed.rs`,
+  `light_speed.rs`, `water_final.rs`, bpe-water's `look_speed`).
 - **Army mode's engine** (`bpe-army`, on the processor): `crates/bpe-army/tests/golden-army.txt` pins a hash of
   every fighter once a second for three setups and two Lucks; one file for debug and release (bless with
   `BLESS_GOLDEN=1 cargo test -p bpe-army --test golden`, then run it again without the variable in debug and with
   `--release`). It runs in debug on the test machines and on the card like every test, and in release in "Goldens
   (release)" whenever `bpe-army` is picked (`goldens_army` in `affected.py`). The card job's step "Army speed on the
-  owner's PC" (`tests/speed.rs`, ignored by default) adds its `army speed:` lines (fighters, milliseconds a step,
+  owner's PC" (`tests/speed.rs`, ignored by default; nightly, or when asked) adds its `army speed:` lines (fighters, milliseconds a step,
   times real time) to the job summary; it never fails the run.
 
 ## Running only the tests a change needs

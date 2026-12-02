@@ -156,6 +156,9 @@ pub struct MaterialLook {
     pub outline: f32,
     pub outline_colour: [f32; 3],
     pub wet_marks: f32,
+    /// How much the lamps and the spread light light its face past its edge (Water review fixes R6): 0 only
+    /// its edge (as before), 1 its whole lit side, fading the further the light comes through it.
+    pub takes_light: f32,
 }
 
 impl Default for MaterialLook {
@@ -171,6 +174,7 @@ impl Default for MaterialLook {
             outline: 0.0,
             outline_colour: [0.0; 3],
             wet_marks: 0.5,
+            takes_light: 1.0,
         }
     }
 }

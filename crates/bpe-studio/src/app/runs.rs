@@ -257,8 +257,10 @@ impl Studio {
     pub(crate) fn record_frame(&mut self, before: Scene) {
         let recorded = std::mem::take(&mut self.recorded);
         let separate = std::mem::take(&mut self.separate_edit);
-        // A squad made wider, or typed to a place past the edge, is moved in with the same edit.
+        // A squad given another Kind takes the new kind's Keeps ranks (unless its dial was set by
+        // hand), and a squad made wider or typed to a place past the edge is moved in, with the same edit.
         if !recorded && self.army() && self.scene != before {
+            bpe_kit::things::army::follow_kinds(&mut self.scene, &before);
             bpe_kit::things::army::fit_squads(&mut self.scene);
         }
         if self.scene == before {

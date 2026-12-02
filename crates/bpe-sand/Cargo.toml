@@ -1,0 +1,27 @@
+[package]
+name = "bpe-sand"
+description = "Sand mode's own engine: every grain a hard stone on the graphics card (pushes, static friction, rolling resistance, bounce, clumps for grains with corners, sleeping), its takes on disk and its drawing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bpe-core.workspace = true
+bpe-gfx.workspace = true
+bpe-water.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+anyhow.workspace = true
+pollster.workspace = true
+# Restart points and the take's moments compressed (pure Rust, as Water's).
+lz4_flex = "0.11"
+# Debug pictures (`probe::save_png`) for the measuring tests.
+png = "0.18"
+
+[features]
+# The test scenes (`scenes`) and the grid's test entry: only tests turn this on.
+test-scenes = []
+
+[dev-dependencies]
+bpe-sand = { path = ".", features = ["test-scenes"] }

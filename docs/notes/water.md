@@ -2687,3 +2687,161 @@ Plan: `docs/superpowers/plans/water-fixes/r4-truer-water.md` (its "As built and 
 - `bpe-water --test truer` (all ignored, measures by hand): `streams`, `drains`, `timing`, `pockets`, `calm`,
   `rest`, `keeps`, `hole`, `wobble`; `scenes::review_pour`, `review_stream`, `review_gap` (shots `tap`, `tapwide`, `gap`) rebuild the review's
   scenes.
+
+## Water review fixes R5: editor tidy (as built)
+
+Design: `specs/2026-12-01-water-review-fixes-design.md` (R5). Plan: `plans/water-fixes/r5-editor-tidy.md`.
+
+### Leftovers
+
+- **Chooser words** (`water_mode/chooser.rs::look_page`): "Pick a look and a room to start from. You can change
+  everything afterwards: Use a look on the stage swaps the look, and Carve reshapes the course."
+- **No sound in a Water scene.** `bpe-kit things/scene/mod.rs::root_cards(Water)` is Video and Picture: the Sound card
+  (Tempo, First beat at, Beats in a bar, Beat note) is hidden and its values kept. The timeline draws no **Hits lane**
+  there (the Final lane takes its place, `timeline/mod.rs`) and the transport no **speaker button or Listening
+  volume** (`transport.rs::controls`).
+- **Heat** is not offered (`bpe-core ids.rs::SlotId::in_card_list` is false for `SlotId::Heat`): a saved scene's Heat
+  card loads, is kept and isn't shown. The Liquid kind keeps the slot, so old files open. Remove that one line when
+  heat is built.
+- **One heading a card** (`inspector/slots.rs::slot_grid`, its `title`): under a plain card, the group named as the
+  card (a Pour card's Pour, a Lamp card's Lamp, the scene's Light card's Light) has no heading of its own, in both
+  modes. Inside the Physics card, Motion's and Bounce's headings stay (`title` `None`). The root's cards already did
+  this (`own.rs::root_card`).
+- **Names under the Piece palette's swatches** (`piece_tool.rs::strip`): each swatch is 42 x 30 pts, its outline in
+  the top 17 and its name (9.5 pt) under it.
+- **The strip keeps one height** (`stage.rs`): at least two rows and the gap between them (70 pts) for every tool,
+  and the most any tool has needed since the stage's width last changed (`WaterStage.strip_h`, `strip_width`). A
+  tool needing fewer rows leaves the rest empty. `strip_rows()` (tests) is what the tool needs, `strip_shown()` what
+  shows.
+- **The all-rock words** are centred inside the frame, 16 pts in from its sides (`stage.rs::all_rock_rect`, a child
+  ui with a centred top-down layout: `ui.put`'s layout justified the lines out to the edges).
+
+### Pours: presets and Stops at
+
+- `bpe-kit modules/water/places.rs::PourPreset` (Drip 8 px, 120 px/s; Tap 40, 300, today's default; Hose 60, 800;
+  Waterfall 200, 500; Flood 400, 600; Rate 1 each), `PourPreset::of` (the preset a pour's numbers are), `NEW` = Hose
+  (four times the old tap's flow).
+- `bpe-kit things/water/mod.rs::start_by_hand` gives a Pour added by hand (the stage's Pour tool, `stage.rs::place`;
+  the tree's Add menu, `tree.rs`) Hose's numbers and Stops at = the scene's Length. `bpe_kit::add_thing` and
+  `PourCard::default()` are unchanged, so test scenes and saved scenes keep theirs (600 s plays as "to the end").
+- `pours_at_end` and `pours_follow_end`: when a Water scene's Length is changed in the inspector
+  (`inspector/edits.rs`, `Edit::SetOwn` on the root's `duration`), every Pour that stopped at the Length when the
+  change began (within 1 ms; kept in `Inspector.length_end` until the pointer is let go) stops at the new one, in
+  the same undo step. A pour whose end a drag of the Length only passes over stays where it is.
+- **Flow** row (`inspector/water_pour.rs`, under a Tap's name like Use a liquid): the five presets, the one the pour
+  has shown picked; a press sets Width, Speed and Rate on every selected Tap (keys at the playhead where keyed; a
+  Rain picked with it is left alone, its Width being its span), as an undo step of its own (`Edit::PourPreset`,
+  `own_step`).
+
+### Handles on the stage (`water_mode/place_handles.rs`, `solid_edit.rs::select`)
+
+- With Select in hand and a Pour, Drain or Force picked: a Pour's **arrow tip** (Aim, and Speed as its length:
+  7.5 px/s a screen point past the marker, so 300 px/s keeps the 40 pt arrow; Speed in 10 px/s steps, Alt free) and
+  its **mouth's ends** (Width; a Tap's stream is Width x Rate, so the end sets Width = stream / Rate), a Burst's
+  **ring** (Burst size), a Fill at the start's **corners** (Fill size, symmetric about its place, on the grid with
+  snapping on); a Drain's **ring** (Radius; not an Edge of the course); a Magnet's or Whirlpool's **ring** (Reach)
+  and a Wind's **middle arrow's tip** (Aim; a Wind below 0 Strength is drawn blowing the other way, so it sets Aim +
+  180). Shift turns an aim in 15° steps. An aim with keys is written as the angle nearest its value at the playhead
+  (so it turns the short way between keys, not round through 360); one without is kept to -180 to 180. A small
+  fill's corners are drawn at least 15 pts out from its marker along each side, so they can still be taken.
+- Each writes its setting with `inspector::set_or_key` (a key at the playhead when keyed). The press that takes one
+  ends the history's merging (`place_handles::take`), so each drag is one undo step. A grab keeps the press's offset
+  from the handle's true place (a dot) or radius (a ring): a mouth or ring drawn at a least size doesn't jump. A
+  press on the thing's own marker is the marker's.
+- A press is taken in this order: a lamp's dot, a place handle's dot, a piece's or wall's handle, a marker, a body,
+  the lamp's Reach ring, a place handle's ring. A click on a picked thing's ring keeps it picked.
+- The Pour's and Drain's marks read their card at the playhead with its keys (`bpe-kit things/water/draft.rs::
+  card_at`), as the handles do; a Pour's arrow is now as long as its Speed.
+
+### Tests
+
+- `bpe-kit`: `a_pour_added_by_hand_is_a_hose_that_runs_to_the_end`, `the_presets_flow_from_a_drip_to_a_flood`,
+  `a_water_scene_hides_the_ball_settings` (no Sound card).
+- `bpe-studio`: `water_mode::place_tests` (the pour's tip, a keyed aim turned past the left the short way, a Tap's
+  mouth at Rate 0.5 and one undo step a drag, a fill's corners and a small fill's, a drain's ring and a click on it,
+  a magnet's ring and a wind's tip both ways (one harness a test: three overflow a test thread's stack in debug), a
+  pour placed on the stage is a Hose to the end, the strip's one height at 560 to 1200 px, the all-rock words
+  inside the frame);
+  inspector `a_liquid_shows_feel_look_and_mixing_and_heat_is_not_offered_until_it_works`,
+  `a_cards_title_is_not_repeated_by_its_first_heading`, `a_flow_preset_sets_every_selected_pour_as_its_own_undo_step`,
+  `only_a_tap_shows_the_flow_presets`, `a_water_scenes_length_takes_the_pours_that_ran_to_its_end_along`, the Water
+  scene settings test without Sound; timeline `a_water_scenes_timeline_has_no_hits_lane`; the Water transport test
+  (no speaker or volume).
+
+### Known, left for later
+
+- The lanes' beat grid still follows the hidden Tempo (120 BPM) in a Water scene.
+- Only the inspector's Length moves the pours' ends; a Length changed another way (a video's clip) doesn't.
+- The flow presets are for a Tap; a Rain's Width and Speed have no presets.
+- The strip's height counts the picked thing's note on Select (such as a tap in the rock): at a narrow stage a long
+  note can keep an extra row until the width changes.
+
+## R6: fill light and lit rock (as built)
+
+Plan: `docs/superpowers/plans/water-fixes/r6-fill-light-and-lit-rock.md` (its "As built" has the review's findings and
+what changed after the first pictures). Spec: `docs/superpowers/specs/2026-12-01-water-review-fixes-design.md` ("R6").
+Nothing in `bpe-studio` or the physics changed.
+
+### The light drawing (`bpe-water draw/look/{inputs,numbers,gpu,mod}.rs`, `shaders/look.wgsl`)
+
+- **Takes light** (`MaterialLook.takes_light`, 1 by default, in `MaterialL.edge.w`): how much a solid's face takes the
+  light past its rim. 0 is the rim alone, as before R6.
+- **The face's lamp light** (`fs_light`, the shot's map only): a fourth target (`r`, binding 31 `lface` in the
+  compose) holds, for each texel inside a solid that takes light and isn't glass, the lamps' light its face takes;
+  0 with weight 0 elsewhere, and only over the picture (`u.view`, plus the blur's reach). `lamp_light(.., face:
+  true)`: each ray first comes out of the solid toward the lamp (`come_out`, stepped by the depth, at least a texel)
+  and is marched from there as any ray (soft shadows, glass, liquid, caustics), times `exp(-t / soak)`, `soak` =
+  `FACE_SOAK` (0.1) x Reach (60 px at 600); none past `SOAKS` (4) soaks. A Sun with Shadows on lights the course's
+  rock with no soak (its light comes in through the rock, R3), so rock under a room meets the rock beside it; a lamp
+  just past a face lights it from where it is; with Shadows off the face is lit as the open would be.
+- **The face's spread light** (`fs_spread_gather`'s second target, binding 40 `spread_f`): for a texel's closed
+  share, cones that first come out of the solid, `exp(-t / FILL_SOAK)` (60 px); a texel whose middle is open takes
+  the open's gather.
+- **The solid's colour** (`composed`): `albedo x (ambient + max(rim x facing, takes x face x normal.z) + max(rim
+  spread, takes x face spread))`. The face light is read blurred by depth (`face_light_at`: centre and four points of
+  a rotated grid at `FACE_BLUR` 0.25 x depth, at most 16 px), so a shadow's edge deep in rock is soft. The shine and
+  glass's edge keep the rim's light: the face's light comes from no one way (`lamp_3d` of no light is straight at
+  you, which made a full-strength shine wherever the nearest face was in shadow).
+- **The fill** (`fs_spread_in`): the back, where no liquid covers it, gives off `Bounce x lit x hue x open x
+  BACK_BOUNCE (0.35) x (1 - Ambient)^2`, `hue` half white and half its colour over its brightest channel (at least
+  `BACK_HUE_FLOOR` 0.05): a dark rock back fills a room as a pale one does, warmed by its own colour, and a room the
+  Ambient already lights takes little (Glass lab's 0.75 a sixteenth, Paint on paper's 0.95 nearly none, so neither
+  washes out to white). The spread-in pass binds the gradients (17) and the back's picture (28).
+
+### The kit (`modules/water/{solids,looks}.rs`, `things/water/look.rs`)
+
+- `MaterialCard.takes_light` ("Takes light", Material group, 0 to 1e9, span 0 to 2, keyframable, 1). It is in the
+  water sources print (`solids.rs`), so takes made before R6 are made again once; the physics print never reads it.
+- Looks: every look keeps Takes light 1. **Neon in the dark**'s Material colour is `#48405c` (was `#12101e`, black
+  under any light), so its pieces and walls show and its glow lights them; **Molten**'s Basalt is `#3a2c26` /
+  `#17110f` (was `#241c1a` / `#0e0a09`), so the lava lights the rock round it. Lamp-lit rock's Ambient and Bounce
+  stay (0.12, 0.4): with the fill its shaded corners are dim warm brown, not black.
+
+### Tests
+
+- `bpe-water --test look`: 35 `a_lamp_lights_the_rocks_face_across_its_lit_side`, 36
+  `the_lit_back_fills_a_shaded_corner`, 37 `a_glow_lights_a_pieces_face`, 38
+  `a_pieces_shine_comes_only_from_its_lit_rim` (fails with the shine taking the face light); 13 reads its walled
+  chamber on the back (the dividing wall's face is now lit across from the glow's side); `look_speed_with_rock`
+  (ignored: a measure, also in the card job's timing step).
+- `bpe-kit`: `a_materials_takes_light_reaches_the_look`; `full_size_look` gains the `water-rooms` group (an upper
+  room draining into a lower one, a side room, rock round them all, a Ramp).
+
+### Measured
+
+- Full-size look check before (main at R3, 662088e) and after, both courses (`water-looks`, `water-rooms`), the same
+  takes: in Lamp-lit rock the shade under the Ramp went from sRGB (30, 22, 14) to (54, 32, 18) and the lit back from
+  (136, 88, 52) to (183, 111, 63); the Ramp is lit across its face with no step at its bevel; the rock under the
+  upper room's floor fades smoothly down from it. Glass lab, Paint on paper, Cartoon, Ferrofluid and Plain change by
+  a few levels at most. Sheets: project files `ballphysics/water-fixes/r6-pictures/`.
+- Speed (`look_speed_with_rock`: two lit rooms in rock, a pool, Best, half size, 6,651 drops), on the cloud's
+  software card in release: 458 ms a picture with the rock taking light, 304 ms with its Takes light 0 (about what
+  it cost before R6): half as much again, nearly all the face's marches in the rock round the rooms. On the owner's
+  card (the card job's timing step, which runs this measure; PR #267's run): 4.3 ms a picture with the rock taking
+  light, 3.0 ms with Takes light 0. Every other test that draws passed on the card; only the pinned water look
+  pictures (`golden-water-looks.txt`) moved, as expected, to be refreshed in the card check on main.
+
+### Known, left for later
+
+- The face model is a 2.5D one: a thin wall between a lit room and a shut one is lit across from the lit side, fading
+  over the soak (a 40 px wall's far edge takes about half), so the shut room's wall shows a little light at its edge.

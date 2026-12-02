@@ -70,6 +70,7 @@ Each area's detailed notes are in `docs/notes/`; its design is in `docs/superpow
 | Water mode (a scene is Balls or Water, the chooser, Water things and cards, the Water stage) | `water.md` | `specs/2026-11-24-water-mode-design.md`, `plans/water-mode/`; the December review's fixes: `specs/2026-12-01-water-review-fixes-design.md`, `plans/water-fixes/` |
 | Army mode (a scene of squads that fight on their own; the `bpe-army` engine; Army scenes in the editor) | `army.md` | `specs/2026-12-01-army-first-build-design.md`, `plans/army-mode/` |
 | Light mode (light through glass on a table; the `bpe-light` engine: strips and lines, whole-number sums, the exact tracer) | `light.md` | `specs/2026-11-26-light-mode-design.md`, `plans/light-mode/` |
+| Sand mode (real grains from extremely fine sand to rocks; the `bpe-sand` engine on the card, takes, drawing) | `sand.md` | `specs/2026-12-02-sand-mode-design.md`, `plans/sand-mode/` |
 | Checks, picture tests, this guide | this file, `checks.md` (CI layout, focused test runs) | `plans/2026-11-08-safety-nets-lean-guide.md`, `plans/2026-11-21-faster-checks.md` |
 
 ## Crate map
@@ -97,6 +98,9 @@ Dependencies go bottom to top. `docs/notes/engine.md`, `sound.md` and `editor.md
   lamps; paths traced in four wavelengths at once and drawn as strips (neighbouring paths filled between) or lines,
   added up in whole numbers so a frame comes out the same every time; a slow exact tracer in f64 to check it against
   (`docs/notes/light.md`).
+- `bpe-sand`: Sand mode's own engine on the graphics card: every grain a hard stone (pushes, grip, rolling and
+  bounce; grains with corners as clumps of circles; buried grains sleep), spouts and fills, takes on disk, and the
+  grains drawn as small lit stones (`docs/notes/sand.md`). Not in the editor yet (S2).
 - `bpe-kit`: every plugin: one folder per thing kind in `src/things/`, per card kind in `src/modules/`, rule blocks
   in `src/rules/`, the text engine in `src/text/`, paint and gradients in `src/paint/`, starting cards in
   `starters.rs`, test scenes in `scenes.rs`.

@@ -144,6 +144,66 @@ impl Default for PourCard {
     }
 }
 
+/// A ready-made flow for a Tap pour (Water review fixes R5): its Width, Speed and Rate. A Pour
+/// added by hand starts as [`PourPreset::NEW`]. The Drip preset is a thin tap that beads on its own;
+/// the Drip *kind* (one drop at a time) is another thing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PourPreset {
+    Drip,
+    Tap,
+    Hose,
+    Waterfall,
+    Flood,
+}
+
+impl PourPreset {
+    pub const ALL: [PourPreset; 5] =
+        [PourPreset::Drip, PourPreset::Tap, PourPreset::Hose, PourPreset::Waterfall, PourPreset::Flood];
+    /// What a Pour added by hand starts as: about four times the old default tap's flow.
+    pub const NEW: PourPreset = PourPreset::Hose;
+
+    pub fn title(self) -> &'static str {
+        match self {
+            PourPreset::Drip => "Drip",
+            PourPreset::Tap => "Tap",
+            PourPreset::Hose => "Hose",
+            PourPreset::Waterfall => "Waterfall",
+            PourPreset::Flood => "Flood",
+        }
+    }
+
+    /// What it is, for its button's hover.
+    pub fn words(self) -> &'static str {
+        match self {
+            PourPreset::Drip => "A thin, slow stream that beads into drops",
+            PourPreset::Tap => "A kitchen tap: a steady thin stream",
+            PourPreset::Hose => "A strong stream, four times a tap",
+            PourPreset::Waterfall => "A wide sheet of water, eight times a tap",
+            PourPreset::Flood => "A torrent that fills the course fast",
+        }
+    }
+
+    /// Its Width (px), Speed (px/s) and Rate.
+    pub fn numbers(self) -> (f32, f32, f32) {
+        match self {
+            PourPreset::Drip => (8.0, 120.0, 1.0),
+            PourPreset::Tap => (40.0, 300.0, 1.0),
+            PourPreset::Hose => (60.0, 800.0, 1.0),
+            PourPreset::Waterfall => (200.0, 500.0, 1.0),
+            PourPreset::Flood => (400.0, 600.0, 1.0),
+        }
+    }
+
+    /// The preset a pour with this Width, Speed and Rate is, if any.
+    pub fn of(width: f32, speed: f32, rate: f32) -> Option<PourPreset> {
+        let near = |a: f32, b: f32| (a - b).abs() <= 1e-3 * b.abs().max(1.0);
+        PourPreset::ALL.into_iter().find(|p| {
+            let (w, s, r) = p.numbers();
+            near(width, w) && near(speed, s) && near(rate, r)
+        })
+    }
+}
+
 /// How a Drain takes liquid away.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Choice)]
 pub enum DrainKind {

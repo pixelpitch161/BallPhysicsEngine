@@ -4,8 +4,9 @@
 //! (bubbles, fizz, foam, mist, sparks), the finish's Effects, a lone drop's whole shadow and no
 //! caustics behind a stream; since the Water review fixes (R3) the Point lamp, Reach and Falloff,
 //! Cone edge, the shadow's colour, the ambient's colour, a Sun through a roof, a Strip's penumbra,
-//! lone paint drops, no curtain under a lump, fizz only where churned and a lamp riding a part. From
-//! drops laid out by hand (`draw::sets`), never physics; on the software card at 270 x 480 or less.
+//! lone paint drops, no curtain under a lump, fizz only where churned and a lamp riding a part; since R6 a
+//! lamp and a glow lighting a solid's face across its lit side, and the lit back's fill light. From drops
+//! laid out by hand (`draw::sets`), never physics; on the software card at 270 x 480 or less.
 
 use std::sync::Arc;
 
@@ -265,12 +266,14 @@ fn glow_lights_the_rock_beside_it_and_not_behind_a_wall() {
     look.liquids =
         vec![LiquidLook { colour: [1.0, 0.4, 0.1], glow: 3.0, glow_colour: [1.0, 0.5, 0.2], ..LiquidLook::default() }];
     let pic = draw(&gpu, &field, &drops, View::screen(0.25), &look);
-    // The dividing wall's two faces (red: the glow's colour).
+    // The dividing wall's face beside the glow, and the walled-off chamber's back (red: the glow's colour).
+    // (Since R6 the wall's whole face takes the glow, its far side too: it is the open beyond it that the
+    // glow can't reach.)
     let near = f32::from(pic.at(Vec2::new(-14.0, 0.0))[0]);
-    let walled = f32::from(pic.at(Vec2::new(14.0, 0.0))[0]);
+    let walled = f32::from(pic.at(Vec2::new(120.0, 0.0))[0]);
     let mut unlit = dark(Vec::new(), Quality::Good);
     unlit.light.ambient = 0.2;
-    let ambient = f32::from(draw(&gpu, &field, &[], View::screen(0.25), &unlit).at(Vec2::new(14.0, 0.0))[0]);
+    let ambient = f32::from(draw(&gpu, &field, &[], View::screen(0.25), &unlit).at(Vec2::new(120.0, 0.0))[0]);
     assert!(near > walled + 20.0, "the rock beside the glow is lit: {near} against {walled}");
     assert!((walled - ambient).abs() <= 2.0, "the walled-off side stays at its ambient: {walled} against {ambient}");
 }
@@ -1474,4 +1477,142 @@ fn a_suns_light_past_a_walls_end_is_even() {
     let row: Vec<f32> = (0..=18).map(|k| lit(&d, Vec2::new(-460.0 + 10.0 * k as f32, -200.0))).collect();
     let (least, most) = row.iter().fold((f32::MAX, 0.0f32), |(a, b), &v| (a.min(v), b.max(v)));
     assert!(most > 0.3 && least > 0.95 * most, "even past the wall's end: {row:?}");
+}
+
+// Water review fixes R6 ("Fill light and lit rock"): the solids' faces take the light across their lit side,
+// and the lit back fills what is shaded.
+
+/// One flat grey, so a solid's light reads without its texture.
+fn flat_grey() -> MaterialLook {
+    MaterialLook { kind: MaterialKind::Flat, colour: [0.6; 3], depth: 12.0, ..MaterialLook::default() }
+}
+
+/// A room `lo` to `hi` carved in rock, with `more` (a filled rectangle in it is the course's rock too).
+fn room(lo: Vec2, hi: Vec2, more: &[Solid]) -> SolidField {
+    let mut solids = sets::carved(&[Solid::rect(lo, hi, false, 16.0)], 12.0);
+    solids.extend_from_slice(more);
+    SolidField::build_least(screen(), &solids, 12.0)
+}
+
+/// Test 35: A lamp lights the rock's face across its lit side, by how much the rock Takes light: rock 60 px
+/// into a room's wall is lit well above its Ambient (at its Ambient with Takes light 0, as before), less 140
+/// px in, and rock the lamp can't see past a block stays dark.
+#[test]
+fn a_lamp_lights_the_rocks_face_across_its_lit_side() {
+    let Some(gpu) = card() else { return };
+    let block = Solid::rect(Vec2::new(120.0, -160.0), Vec2::new(160.0, -40.0), true, 0.0);
+    let field = room(Vec2::new(-250.0, -400.0), Vec2::new(250.0, 400.0), &[block]);
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    let mut look = dark(vec![point(Vec2::new(0.0, -100.0))], Quality::Good);
+    look.rock = flat_grey();
+    let takes = d.draw(View::screen(0.25), &look);
+    look.rock.takes_light = 0.0;
+    let rim = d.draw(View::screen(0.25), &look);
+    let (in60, in140, hidden) = (Vec2::new(-310.0, -100.0), Vec2::new(-390.0, -100.0), Vec2::new(310.0, -100.0));
+    let (lit60, lit140, dark60) = (luma(takes.at(in60)), luma(takes.at(in140)), luma(rim.at(in60)));
+    assert!(lit60 > dark60 + 30.0, "60 px in is lit: {lit60} against {dark60} with Takes light 0");
+    assert!(lit140 < lit60 - 8.0 && lit140 > dark60 + 6.0, "140 px in less: {lit140} (60 px in {lit60})");
+    let behind = luma(takes.at(hidden));
+    assert!(behind < dark60 + 8.0, "rock the lamp can't see stays dark: {behind} against {dark60}");
+}
+
+/// Test 36: The lit back fills a shaded corner with Bounce, and a chamber walled off from the lit one stays at
+/// its Ambient.
+#[test]
+fn the_lit_back_fills_a_shaded_corner() {
+    let Some(gpu) = card() else { return };
+    // A lit room above, a shut one below (rock between, -50 to 250 down), a block in the lit one.
+    let block = Solid::rect(Vec2::new(-120.0, -500.0), Vec2::new(120.0, -460.0), true, 0.0);
+    let between = Solid::rect(Vec2::new(-600.0, -50.0), Vec2::new(600.0, 250.0), true, 0.0);
+    let field = room(Vec2::new(-450.0, -850.0), Vec2::new(450.0, 850.0), &[between, block]);
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    let mut look = dark(vec![spot(Vec2::new(0.0, -800.0), 90.0, 100.0)], Quality::Good);
+    look.back = BackLook::Colour([0.7; 3]);
+    let none = d.draw(View::screen(0.25), &look);
+    look.light.bounce = 0.4;
+    let filled = d.draw(View::screen(0.25), &look);
+    let shaded = Vec2::new(0.0, -200.0);
+    let (before, after) = (luma(none.at(shaded)), luma(filled.at(shaded)));
+    assert!(after > before + 12.0, "the shaded back takes the fill: {after} against {before}");
+    let walled = Vec2::new(0.0, 550.0);
+    let (shut_none, shut_filled) = (luma(none.at(walled)), luma(filled.at(walled)));
+    assert!(
+        (shut_filled - shut_none).abs() <= 2.0,
+        "the shut chamber stays as it was: {shut_filled} against {shut_none}"
+    );
+}
+
+/// Test 37: A glowing liquid lights a piece's face beside it, past its rim, by how much it Takes light.
+#[test]
+fn a_glow_lights_a_pieces_face() {
+    let Some(gpu) = card() else { return };
+    let mut field = boxed(&[]);
+    let piece = Part {
+        solids: vec![Solid::rect(Vec2::new(0.0, -100.0), Vec2::new(200.0, 100.0), true, 0.0)],
+        cut: vec![],
+        wetting: 1.0,
+    };
+    field.add_part(&piece, 1, 12.0);
+    let blob = Vec2::new(-180.0, 0.0);
+    let drops: Vec<Drop> = sets::lattice(&field, blob - Vec2::splat(60.0), blob + Vec2::splat(60.0), 0);
+    let mut look = dark(Vec::new(), Quality::Good);
+    look.liquids =
+        vec![LiquidLook { colour: [1.0, 0.4, 0.1], glow: 3.0, glow_colour: [1.0, 0.5, 0.2], ..LiquidLook::default() }];
+    look.solids = vec![flat_grey()];
+    let mut d = Drawn::new(&gpu, &field, &drops);
+    let takes = d.draw(View::screen(0.25), &look);
+    look.solids[0].takes_light = 0.0;
+    let rim = d.draw(View::screen(0.25), &look);
+    let at = Vec2::new(40.0, 0.0);
+    let (lit, unlit) = (f32::from(takes.at(at)[0]), f32::from(rim.at(at)[0]));
+    assert!(lit > unlit + 25.0, "the piece's face 40 px in takes the glow: {lit} against {unlit}");
+}
+
+/// Test 38: A piece lit from above, in the default Rock (its shine on), is lit at its top and darker at its
+/// foot: the light its face takes lights only its colour, and its shine comes from its rim, so it doesn't wash
+/// the piece where its nearest face is in shadow.
+#[test]
+fn a_pieces_shine_comes_only_from_its_lit_rim() {
+    let Some(gpu) = card() else { return };
+    let mut field = boxed(&[]);
+    let piece = Part {
+        solids: vec![Solid::rect(Vec2::new(-150.0, -40.0), Vec2::new(150.0, 40.0), true, 0.0)],
+        cut: vec![],
+        wetting: 1.0,
+    };
+    field.add_part(&piece, 1, 12.0);
+    let mut look = dark(vec![point(Vec2::new(0.0, -400.0))], Quality::Good);
+    look.solids = vec![MaterialLook::default()];
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    let pic = d.draw(View::screen(0.25), &look);
+    let (top, foot) = (luma(pic.at(Vec2::new(0.0, -25.0))), luma(pic.at(Vec2::new(0.0, 25.0))));
+    assert!(top > foot + 15.0, "the top, by its lit face, is lit more than the foot: {top} against {foot}");
+}
+
+/// How long a picture of a lit course with rock round its rooms takes at Best (R6's speed: the face light
+/// marches the rock that takes light too). Prints the time a picture at half size takes, with the rock taking
+/// light and with its Takes light at 0 (no face marches, near what it cost before R6). By hand, and in the card
+/// job's timing step: `cargo test --release -p bpe-water --test look -- --ignored --nocapture look_speed`.
+#[test]
+#[ignore = "a measure: by hand and in the card job's timings"]
+fn look_speed_with_rock() {
+    let gpu = card().expect("a graphics device");
+    // An upper room with a pool and a block, a lower room under it: rock round both and between them.
+    let between = Solid::rect(Vec2::new(-600.0, -100.0), Vec2::new(600.0, 100.0), true, 0.0);
+    let block = Solid::rect(Vec2::new(-80.0, -500.0), Vec2::new(80.0, -460.0), true, 0.0);
+    let field = room(Vec2::new(-300.0, -800.0), Vec2::new(300.0, 800.0), &[between, block]);
+    let drops = sets::lattice(&field, Vec2::new(-280.0, -300.0), Vec2::new(280.0, -110.0), 0);
+    let warm =
+        |x: f32, aim: f32| Lamp { colour: [1.0, 0.82, 0.63], brightness: 1.6, ..spot(Vec2::new(x, -760.0), aim, 70.0) };
+    let mut look = dark(vec![warm(-200.0, 70.0), warm(200.0, 110.0)], Quality::Best);
+    look.light.bounce = 0.4;
+    look.light.ambient = 0.12;
+    let mut d = Drawn::new(&gpu, &field, &drops);
+    let took = d.look.draw_many(&d.stored.buffers(), &View::screen(0.5), &look, 10).as_secs_f64() * 1000.0;
+    look.rock.takes_light = 0.0;
+    let without = d.look.draw_many(&d.stored.buffers(), &View::screen(0.5), &look, 10).as_secs_f64() * 1000.0;
+    eprintln!(
+        "look_speed_with_rock: {took:.1} ms a picture at Best, {without:.1} ms with Takes light 0 ({} drops)",
+        drops.len()
+    );
 }

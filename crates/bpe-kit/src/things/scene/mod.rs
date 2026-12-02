@@ -193,8 +193,8 @@ impl ThingKind for SceneKind {
         true
     }
     /// A Water scene has no balls: the World card (the balls' gravity and physics rate; the
-    /// water's gravity is on the Water card) and the Background card (the Back card's job)
-    /// are hidden there. An Army scene has no sound yet either.
+    /// water's gravity is on the Water card), the Background card (the Back card's job) and the
+    /// Sound card (a Water scene has no sound) are hidden there. An Army scene has no sound yet either.
     fn offered(&self, def: &SettingDef, sim: SimKind) -> bool {
         // By key: the inspector blanks a def's group when its card's title already says it.
         let card = SceneSettings::defs().iter().find(|d| d.key == def.key).map(|d| d.group);
@@ -206,7 +206,8 @@ impl ThingKind for SceneKind {
 pub fn root_cards(sim: SimKind) -> &'static [&'static str] {
     match sim {
         SimKind::Balls => &ROOT_CARDS,
-        SimKind::Water => &["Video", "Picture", "Sound"],
+        // (A Water scene has no sound: its Sound card's beats would set nothing, Water review fixes R5.)
+        SimKind::Water => &["Video", "Picture"],
         // (The Battle card shows with the scene's cards: `SlotId::shown_in`.)
         SimKind::Army => &["Video", "Picture"],
     }
@@ -224,10 +225,10 @@ mod tests {
     fn a_water_scene_hides_the_ball_settings() {
         let k = SceneKind;
         assert_eq!(root_cards(SimKind::Balls), &ROOT_CARDS);
-        assert_eq!(root_cards(SimKind::Water), &["Video", "Picture", "Sound"]);
+        assert_eq!(root_cards(SimKind::Water), &["Video", "Picture"]);
         for d in SceneSettings::defs() {
             assert!(k.offered(d, SimKind::Balls), "{}", d.key);
-            assert_eq!(k.offered(d, SimKind::Water), ["Video", "Picture", "Sound"].contains(&d.group), "{}", d.key);
+            assert_eq!(k.offered(d, SimKind::Water), ["Video", "Picture"].contains(&d.group), "{}", d.key);
         }
         let hidden: Vec<&str> =
             SceneSettings::defs().iter().filter(|d| !k.offered(d, SimKind::Water)).map(|d| d.key).collect();

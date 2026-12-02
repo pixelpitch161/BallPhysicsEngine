@@ -1,7 +1,8 @@
 //! An Army scene's editor (Army mode part B): the stage in place of the ball preview, where squads
 //! are placed, moved and watched fighting, and the sentences for what an Army scene hasn't got yet.
 //! The battle is `bpe-army`'s, worked out on its own thread ([`run`]); the stage draws it through
-//! its own renderer ([`picture`]) and paints the placing aids over it ([`placing`]).
+//! its own renderer ([`picture`]), whole or zoomed in ([`field_view`]), and paints the placing aids
+//! over it ([`placing`]).
 
 pub mod field_view;
 pub mod picture;
@@ -37,7 +38,8 @@ pub(crate) const NO_ARMY_DROPS: &str = "Army scenes don't use pictures, songs or
 pub(crate) const LEAD: u32 = 6;
 
 /// What the Army stage keeps between frames: the side and piece a click places, Show what squads are
-/// doing, the drag under way and the picture. The editor's own: none of it is saved in the scene.
+/// doing, the drag under way, the zoom and the picture. The editor's own: none of it is saved in the
+/// scene.
 pub struct ArmyStage {
     pub side: Side,
     pub piece: Kind,
@@ -46,6 +48,11 @@ pub struct ArmyStage {
     pub(crate) picture: Option<picture::ArmyPicture>,
     /// Where the field was drawn last frame.
     pub view: Option<field_view::FieldView>,
+    /// The stage zoomed in (the mouse wheel); `None` shows the whole field.
+    pub zoom: Option<field_view::Zoom>,
+    /// Whether the pointer was over the field last frame: Space held there pans with a drag, and
+    /// plays or pauses on its release only if it didn't (`app/shortcuts.rs`, as over Water's course).
+    pub(crate) over_field: bool,
     /// The strip's height last frame (it grows to more rows when the stage is narrow).
     strip_h: f32,
 }
@@ -59,6 +66,8 @@ impl Default for ArmyStage {
             drag: None,
             picture: None,
             view: None,
+            zoom: None,
+            over_field: false,
             strip_h: 0.0,
         }
     }
@@ -66,9 +75,11 @@ impl Default for ArmyStage {
 
 impl ArmyStage {
     /// The stage for a scene just opened: the side, the piece and the switch stay as they were (they
-    /// are the editor's), the drag and the picture go.
+    /// are the editor's), the drag, the zoom and the picture go.
     pub fn for_new_scene(&mut self, render: Option<&egui_wgpu::RenderState>) {
         self.drag = None;
+        self.zoom = None;
+        self.over_field = false;
         if let Some(picture) = self.picture.take() {
             picture.free(render);
         }

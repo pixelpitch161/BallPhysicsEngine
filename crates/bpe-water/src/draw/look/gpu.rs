@@ -166,19 +166,24 @@ impl LookGpu {
             &[(0, U), (5, S), (10, U), (18, T), (26, U), (35, T)],
             "vs_full",
             "fs_light",
-            &[plain_target(PICTURE), plain_target(PICTURE), plain_target(PICTURE)],
+            &[plain_target(PICTURE), plain_target(PICTURE), plain_target(PICTURE), plain_target(PICTURE)],
         );
         let one = [plain_target(PICTURE)];
         let spread_in = pipe(
             "water look spread in",
-            &[(0, U), (5, S), (10, U), (19, T), (20, T), (32, T)],
+            &[(0, U), (5, S), (10, U), (17, S), (19, T), (20, T), (28, T), (32, T)],
             "vs_full",
             "fs_spread_in",
             &one,
         );
         let spread_down = pipe("water look spread down", &[(30, T)], "vs_full", "fs_spread_down", &one);
-        let spread_gather =
-            pipe("water look spread gather", &[(0, U), (5, S), (10, U), (29, T)], "vs_full", "fs_spread_gather", &one);
+        let spread_gather = pipe(
+            "water look spread gather",
+            &[(0, U), (5, S), (10, U), (29, T)],
+            "vs_full",
+            "fs_spread_gather",
+            &[plain_target(PICTURE), plain_target(PICTURE)],
+        );
         let compose_bindings = [
             (0, U),
             (5, S),
@@ -195,9 +200,11 @@ impl LookGpu {
             (27, T),
             (28, T),
             (29, T),
+            (31, T),
             (33, T),
             (35, T),
             (36, S),
+            (40, T),
         ];
         let compose = pipe("water look", &compose_bindings, "vs_full", "fs_look", &[plain_target(bpe_gfx::HDR_FORMAT)]);
         let compose_all = pipe(
