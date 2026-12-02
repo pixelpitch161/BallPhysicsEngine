@@ -25,8 +25,9 @@ impl SpectrumTable {
         match spectrum {
             Spectrum::Lines(lines) => {
                 let lines: Vec<f32> = if lines.is_empty() { vec![550.0] } else { lines.clone() };
-                let inv_cdf =
-                    (0..TABLE).map(|k| lines[(k * lines.len() / TABLE).min(lines.len() - 1)].clamp(380.0, 780.0)).collect();
+                let inv_cdf = (0..TABLE)
+                    .map(|k| lines[(k * lines.len() / TABLE).min(lines.len() - 1)].clamp(380.0, 780.0))
+                    .collect();
                 Self { inv_cdf, discrete: true }
             }
             Spectrum::Daylight => Self::continuous(cie::d65),

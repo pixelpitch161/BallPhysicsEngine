@@ -178,14 +178,16 @@ impl<'a> Tracer<'a> {
 
     /// Whether a piece always acts on light that meets it (open lines and closed things light cannot pass).
     fn acting(piece: &Piece) -> bool {
-        !piece.outline.closed || matches!(piece.material, Material::Mirror(_) | Material::Black | Material::White { .. })
+        !piece.outline.closed
+            || matches!(piece.material, Material::Mirror(_) | Material::Black | Material::White { .. })
     }
 
     /// The nearest surface along `dir` from `pos` within `t_max`, touching surfaces resolved as one (an acting one
     /// first, then the one highest in the list). `None` if the path is outside the room.
     fn next_hit(&self, pos: V2, dir: V2, moment: f64, t_max: f64) -> Option<Hit> {
         let half = [f64::from(self.scene.table.size.x) / 2.0, f64::from(self.scene.table.size.y) / 2.0];
-        if pos[0].abs() > half[0] || pos[1].abs() > half[1] {
+        // A hair of room: a path that has just met a wall can sit a rounding step beyond it.
+        if pos[0].abs() > half[0] + geom::WALL_SLACK || pos[1].abs() > half[1] + geom::WALL_SLACK {
             return None;
         }
         let mut cands: Vec<Hit> = Vec::new();
@@ -305,7 +307,9 @@ impl<'a> Tracer<'a> {
                 break;
             }
             // A graded medium moves the path in short curved steps.
-            if let Some(Material::Graded { gradient, .. }) = (s.medium >= 0).then(|| self.scene.pieces[s.medium as usize].material) {
+            if let Some(Material::Graded { gradient, .. }) =
+                (s.medium >= 0).then(|| self.scene.pieces[s.medium as usize].material)
+            {
                 let piece = &self.scene.pieces[s.medium as usize];
                 let pose = self.pose(piece, s.moment);
                 let g = geom::mul(pose.dir_to_world([f64::from(gradient.x), f64::from(gradient.y)]), 1.0 / pose.scale);
@@ -403,7 +407,9 @@ impl<'a> Tracer<'a> {
                     false
                 }
                 Wall::Mirror => self.mirror(sink, s, facing, hit.id, crate::scene::Metal::Silver, policy),
-                Wall::White { albedo, glow } => self.white(sink, s, facing, hit.id, f64::from(albedo), f64::from(glow), budget),
+                Wall::White { albedo, glow } => {
+                    self.white(sink, s, facing, hit.id, f64::from(albedo), f64::from(glow), budget)
+                }
             };
         }
         let piece = &self.scene.pieces[hit.id as usize];
@@ -419,7 +425,9 @@ impl<'a> Tracer<'a> {
         if Self::acting(piece) {
             return match piece.material {
                 Material::Mirror(metal) => self.mirror(sink, s, facing, hit.id, metal, policy),
-                Material::White { albedo, glow } => self.white(sink, s, facing, hit.id, f64::from(albedo), f64::from(glow), budget),
+                Material::White { albedo, glow } => {
+                    self.white(sink, s, facing, hit.id, f64::from(albedo), f64::from(glow), budget)
+                }
                 _ => {
                     Self::absorb(sink, s);
                     self.event(sink, s, EventKind::Absorb, hit.id);
@@ -526,7 +534,16 @@ impl<'a> Tracer<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn white(&self, sink: &mut dyn Sink, s: &mut State, facing: V2, id: i32, albedo: f64, glow: f64, budget: u32) -> bool {
+    fn white(
+        &self,
+        sink: &mut dyn Sink,
+        s: &mut State,
+        facing: V2,
+        id: i32,
+        albedo: f64,
+        glow: f64,
+        budget: u32,
+    ) -> bool {
         let xyz = self.xyz_of(s);
         sink.point(s.pos, xyz.map(|v| v * glow));
         if s.scatters >= budget {

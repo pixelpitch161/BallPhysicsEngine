@@ -28,8 +28,11 @@ fn prism_deviation_matches_the_formula() {
     let normal = [150f64.to_radians().cos(), 150f64.to_radians().sin()];
     let theta_i = (-(d[0] * normal[0] + d[1] * normal[1])).acos();
     for nm in [450.0, 550.0, 650.0] {
-        let events =
-            tracer.trace_ray(&ray(Vec2::new(start[0] as f32, start[1] as f32), Vec2::new(d[0] as f32, d[1] as f32), nm));
+        let events = tracer.trace_ray(&ray(
+            Vec2::new(start[0] as f32, start[1] as f32),
+            Vec2::new(d[0] as f32, d[1] as f32),
+            nm,
+        ));
         assert!(events.len() >= 3, "{events:?}");
         assert_eq!((events[0].kind, events[1].kind), (EventKind::Refract, EventKind::Refract));
         let out = dir_between(&events[1], &events[2]);
@@ -95,7 +98,8 @@ fn bubble_in_block_spreads_light() {
 
 #[test]
 fn energy_is_kept() {
-    for scene in [scenes::prism(), scenes::mirror_room(20), scenes::frosted_smoke_wall(), scenes::lighthouse(0.0, 0.01)] {
+    for scene in [scenes::prism(), scenes::mirror_room(20), scenes::frosted_smoke_wall(), scenes::lighthouse(0.0, 0.01)]
+    {
         let pic = reference::render(&scene, 54, 96, scene.whole_table(), 3000, 7, false);
         let l = pic.ledger;
         let out = l.left + l.absorbed + l.thinned + l.caught;

@@ -2,10 +2,10 @@
 //! number sums; a second turns the sums into a picture (`trace/resolve.wgsl`). Work is sent in batches of roots so no
 //! single dispatch runs long (Windows resets a card whose work takes about two seconds).
 
+use crate::optics::cie;
 use crate::pack::{self, GLight, GParams, Packed, Roots};
 use crate::path::{EventKind, ProbeEvent, ProbeRay, pcg};
 use crate::scene::{LightScene, View};
-use crate::optics::cie;
 use glam::Vec2;
 use std::time::Instant;
 
@@ -121,7 +121,11 @@ fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
         count: None,
     }
 }
@@ -143,8 +147,10 @@ impl LightEngine {
             entries.push(storage_entry(b, true));
         }
         entries.push(storage_entry(8, false));
-        let trace_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("light trace"), entries: &entries });
+        let trace_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("light trace"),
+            entries: &entries,
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("light trace"),
             bind_group_layouts: &[Some(&trace_layout)],
@@ -218,7 +224,8 @@ impl LightEngine {
 
     fn storage<T: bytemuck::Pod>(&self, label: &str, data: &[T]) -> wgpu::Buffer {
         let bytes: &[u8] = bytemuck::cast_slice(data);
-        let size = (bytes.len() as u64).max(16).next_multiple_of(4);
+        // An empty list still binds one (zeroed) element: the program's types need that much.
+        let size = (bytes.len() as u64).max(std::mem::size_of::<T>() as u64).max(16).next_multiple_of(4);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size,
@@ -257,7 +264,11 @@ impl LightEngine {
             entries.push(wgpu::BindGroupEntry { binding: i as u32 + 1, resource: b.as_entire_binding() });
         }
         entries.push(wgpu::BindGroupEntry { binding: 8, resource: out.as_entire_binding() });
-        self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("light trace"), layout: &self.trace_layout, entries: &entries })
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("light trace"),
+            layout: &self.trace_layout,
+            entries: &entries,
+        })
     }
 
     fn ensure_size(&mut self, w: u32, h: u32) {
@@ -284,7 +295,9 @@ impl LightEngine {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         }));
         self.size = (w, h);
@@ -293,7 +306,8 @@ impl LightEngine {
     /// Clears the sums and draws one pass.
     pub fn draw(&mut self, scene: &LightScene, frame: &FrameDesc) -> DrawStats {
         self.ensure_size(frame.width, frame.height);
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light clear") });
+        let mut encoder =
+            self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light clear") });
         encoder.clear_buffer(self.sums.as_ref().expect("sized"), 0, None);
         self.queue.submit([encoder.finish()]);
         self.passes = 0;
@@ -317,7 +331,8 @@ impl LightEngine {
         params.nearest = u32::from(frame.moment_mode == MomentMode::Nearest);
         params.paths_per_root = frame.paths_per_root.max(1);
         params.scatter_samples = frame.scatter_samples.max(1);
-        params.pass_seed = pcg(frame.frame as u32 ^ pcg((frame.frame >> 32) as u32 ^ pcg(self.passes.wrapping_add(0x51ed))));
+        params.pass_seed =
+            pcg(frame.frame as u32 ^ pcg((frame.frame >> 32) as u32 ^ pcg(self.passes.wrapping_add(0x51ed))));
         self.exposure = frame.exposure;
         if self.trace.is_none() {
             self.trace = Some(self.pipeline("trace_main"));
@@ -331,9 +346,13 @@ impl LightEngine {
             let n = (total - offset).min(BATCH_ROOTS);
             params.root_offset = offset;
             self.queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
-            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light trace") });
+            let mut encoder =
+                self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light trace") });
             {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light trace"), timestamp_writes: None });
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("light trace"),
+                    timestamp_writes: None,
+                });
                 pass.set_pipeline(self.trace.as_ref().expect("made"));
                 pass.set_bind_group(0, &group, &[]);
                 pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
@@ -359,7 +378,8 @@ impl LightEngine {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light read") });
+        let mut encoder =
+            self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light read") });
         encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, bytes.max(16));
         self.queue.submit([encoder.finish()]);
         staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
@@ -415,9 +435,13 @@ impl LightEngine {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&view) },
             ],
         });
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light resolve") });
+        let mut encoder =
+            self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light resolve") });
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light resolve"), timestamp_writes: None });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("light resolve"),
+                timestamp_writes: None,
+            });
             pass.set_pipeline(&self.resolve);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
@@ -479,9 +503,13 @@ impl LightEngine {
         let uniform = self.uniform(&params);
         let tables = std::mem::take(&mut packed.tables);
         let group = self.bind(&uniform, &packed, &tables, &out);
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light probe") });
+        let mut encoder =
+            self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light probe") });
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light probe"), timestamp_writes: None });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("light probe"),
+                timestamp_writes: None,
+            });
             pass.set_pipeline(self.probe.as_ref().expect("made"));
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups((rays.len() as u32).div_ceil(64), 1, 1);

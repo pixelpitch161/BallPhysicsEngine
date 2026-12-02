@@ -4,6 +4,7 @@
 const EPS_MIN: f32 = 1e-6;
 const EPS_SAME: f32 = 2e-6;
 const EPS_QUERY: f32 = 4e-6;
+const WALL_SLACK: f32 = 1e-5;
 const QUERY_DIR: vec2<f32> = vec2<f32>(0.9379067, 0.3468904);
 const BIG: f32 = 1e30;
 // The id of "no surface" and of "outside the room".
@@ -126,7 +127,8 @@ fn safe_inv(v: f32) -> f32 {
 // The nearest surface from `pos` along `dir` within `t_max`; `id == NONE` when there is none that near, `OUTSIDE`
 // when the path is outside the room.
 fn next_hit(pos: vec2<f32>, dir: vec2<f32>, moment: f32, t_max: f32) -> Hit {
-    if (abs(pos.x) > P.half_w || abs(pos.y) > P.half_h) {
+    // A hair of room: a path that has just met a wall can sit a rounding step beyond it.
+    if (abs(pos.x) > P.half_w + WALL_SLACK || abs(pos.y) > P.half_h + WALL_SLACK) {
         return Hit(BIG, OUTSIDE, vec2<f32>(0.0), 9u);
     }
     var best = Hit(BIG, NONE, vec2<f32>(0.0), 9u);

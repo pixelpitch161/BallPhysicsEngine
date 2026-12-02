@@ -10,6 +10,23 @@ const SPLIT_MIN_PX: f32 = 0.5;
 const SUBLINE_PX: f32 = 0.75;
 const SPLIT_CHOICES: u32 = 6u;
 const BRANCH_LO: f32 = 0.02;
+// Tasks one root may run for each wavelength lane at most; past it strips stop splitting and branching and finish
+// as lone lines, so no root keeps the card busy for long (Windows resets a card whose work runs about two seconds).
+// Counted per lane so the lane a strip keeps at a colour split can't use up its split-off lanes' share.
+const LANE_BUDGET: u32 = 256u;
+// Lone lines a strip that can't be split further is spread into, evenly across it.
+const SPREAD_LINES: u32 = 8u;
+
+var<private> g_lane_tasks: vec4<u32>;
+
+// The most tasks any lane of `mask` has run, plus `extra`, within the budget.
+fn budget_room(mask: u32, extra: u32) -> bool {
+    var most = 0u;
+    for (var l = 0u; l < 4u; l = l + 1u) {
+        if (((mask >> l) & 1u) == 1u) { most = max(most, g_lane_tasks[l]); }
+    }
+    return most + extra <= LANE_BUDGET;
+}
 
 struct Sample { offset: f32, moment: f32, disc: vec2<f32>, rot: f32 }
 
@@ -77,21 +94,180 @@ fn init_path(l: Light, u: f32, smp: Sample, lanes: vec4<f32>, mask: u32, scale: 
     return p;
 }
 
-// A lone path carrying `scale` of `p`'s light density from here on, drawn as lines.
-fn lines_from(p: Path, scale: f32, salt: u32) {
-    var q = p;
-    q.energy = q.energy * scale;
-    q.seed = pcg(q.seed ^ pcg(salt));
-    q.start = total(q);
-    follow(&q);
+// Lone paths waiting to be followed. They are followed in one place (`trace_main`), so the card's program holds a
+// single copy of `follow`: every copy is inlined in full, and six of them made the program take minutes to build.
+const JOB_LINE_SURF: u32 = 1u;
+const JOB_FROSTED: u32 = 2u;
+const JOB_WHITE: u32 = 3u;
+const JOB_SMOKE: u32 = 4u;
+const JOB_ROOT_LINES: u32 = 5u;
+const JOB_SPREAD: u32 = 6u;
+const JOBS: u32 = 4u;
+
+// A job is 18 vectors in one flat private array (plain vectors rather than nested structs, for the cards' compilers):
+// 0 kind, count and the two hits' ranks; 1-6 and 7-12 the paths at the strip's two edges; 13, 14 the hits; 15 the
+// facings; 16, 17 the kind's numbers (line: scale, salt; frosted and white: share, root seed, albedo; smoke: share,
+// root seed, density, then the lengths along the two edges).
+const JOB_VECS: u32 = 18u;
+
+var<private> g_job_words: array<vec4<f32>, 72>;
+var<private> g_job_count: u32;
+
+fn put_path(at: u32, p: Path) {
+    g_job_words[at] = vec4<f32>(p.pos, p.dir);
+    g_job_words[at + 1u] = p.lanes;
+    g_job_words[at + 2u] = p.energy;
+    g_job_words[at + 3u] = vec4<f32>(bitcast<f32>(p.mask), p.fs, p.time, bitcast<f32>(p.medium));
+    g_job_words[at + 4u] = vec4<f32>(bitcast<f32>(p.events), bitcast<f32>(p.scatters), p.moment, bitcast<f32>(p.seed));
+    g_job_words[at + 5u] = vec4<f32>(p.start, 0.0, 0.0, 0.0);
 }
 
+fn get_path(at: u32) -> Path {
+    let v0 = g_job_words[at];
+    let v3 = g_job_words[at + 3u];
+    let v4 = g_job_words[at + 4u];
+    var p: Path;
+    p.pos = v0.xy;
+    p.dir = v0.zw;
+    p.lanes = g_job_words[at + 1u];
+    p.energy = g_job_words[at + 2u];
+    p.mask = bitcast<u32>(v3.x);
+    p.fs = v3.y;
+    p.time = v3.z;
+    p.medium = bitcast<i32>(v3.w);
+    p.events = bitcast<u32>(v4.x);
+    p.scatters = bitcast<u32>(v4.y);
+    p.moment = v4.z;
+    p.seed = bitcast<u32>(v4.w);
+    p.start = g_job_words[at + 5u].x;
+    return p;
+}
+
+fn get_hit(at: u32, rank: u32) -> Hit {
+    let v = g_job_words[at];
+    return Hit(v.x, bitcast<i32>(v.y), v.zw, rank);
+}
+
+fn add_job(kind: u32, n: u32, a: Path, b: Path, ha: Hit, hb: Hit, fa: vec2<f32>, fb: vec2<f32>, x: vec4<f32>,
+           y: vec4<f32>) {
+    if (g_job_count >= JOBS) { return; }
+    let at = g_job_count * JOB_VECS;
+    g_job_words[at] = vec4<f32>(bitcast<f32>(kind), bitcast<f32>(n), bitcast<f32>(ha.rank), bitcast<f32>(hb.rank));
+    put_path(at + 1u, a);
+    put_path(at + 7u, b);
+    g_job_words[at + 13u] = vec4<f32>(ha.t, bitcast<f32>(ha.id), ha.normal);
+    g_job_words[at + 14u] = vec4<f32>(hb.t, bitcast<f32>(hb.id), hb.normal);
+    g_job_words[at + 15u] = vec4<f32>(fa, fb);
+    g_job_words[at + 16u] = x;
+    g_job_words[at + 17u] = y;
+    g_job_count = g_job_count + 1u;
+}
+
+fn job_kind(job: u32) -> u32 { return bitcast<u32>(g_job_words[job * JOB_VECS].x); }
+fn job_count(job: u32) -> u32 { return bitcast<u32>(g_job_words[job * JOB_VECS].y); }
+
+fn e_none() -> Path {
+    var p: Path;
+    return p;
+}
+
+fn no_hit() -> Hit { return Hit(0.0, NONE, vec2<f32>(0.0), 0u); }
+
+// `SPREAD_LINES` lone paths spread evenly across a strip from where its edges `a` and `b` are now, carrying its
+// light (`wu`) on from there: the fallback when a strip can't be split any further.
+fn spread_lines(a: Path, b: Path, wu: f32, root_seed: u32) {
+    add_job(JOB_SPREAD, SPREAD_LINES, a, b, no_hit(), no_hit(), vec2<f32>(0.0), vec2<f32>(0.0),
+            vec4<f32>(wu, bitcast<f32>(root_seed), 0.0, 0.0), vec4<f32>(0.0));
+}
+
+// The same, from a surface it has reached.
 fn lines_from_surface(p: Path, hit: Hit, scale: f32, salt: u32) {
-    var q = p;
-    q.energy = q.energy * scale;
-    q.seed = pcg(q.seed ^ pcg(salt));
-    q.start = total(q);
-    if (lone_surface(&q, hit)) { follow(&q); }
+    add_job(JOB_LINE_SURF, 1u, p, p, hit, hit, vec2<f32>(0.0), vec2<f32>(0.0), vec4<f32>(scale, f32(salt), 0.0, 0.0),
+            vec4<f32>(0.0));
+}
+
+// `count` lone paths from across a strip's segment end: through frosted glass (each its own tilt and choice) or
+// scattered off a white surface.
+fn spawn_at_surface(a: Path, b: Path, ha: Hit, hb: Hit, sa: Surf, sb: Surf, wu: f32, root_seed: u32, white: bool) {
+    if (white && a.scatters >= P.scatter_budget) { return; }
+    let kind = select(JOB_FROSTED, JOB_WHITE, white);
+    add_job(kind, max(P.scatter_samples, 1u), a, b, ha, hb, sa.facing, sb.facing,
+            vec4<f32>(wu, bitcast<f32>(root_seed), sa.albedo, 0.0), vec4<f32>(0.0));
+}
+
+// The light a strip loses to smoke along its next segments (lengths `la`, `lb`), sent on as lone scattered paths.
+fn spawn_smoke(a: Path, b: Path, la: f32, lb: f32, density: f32, wu: f32, root_seed: u32) {
+    add_job(JOB_SMOKE, max(P.scatter_samples, 1u), a, b, no_hit(), no_hit(), vec2<f32>(0.0), vec2<f32>(0.0),
+            vec4<f32>(wu, bitcast<f32>(root_seed), density, 0.0), vec4<f32>(la, lb, 0.0, 0.0));
+}
+
+// Lone path `i` of job `j`; false when it carries nothing.
+fn job_path(job: u32, i: u32, l: Light, smp: Sample, lanes: vec4<f32>, a0: f32, b0: f32, root_seed: u32,
+            q: ptr<function, Path>) -> bool {
+    let at = job * JOB_VECS;
+    let head = g_job_words[at];
+    let kind = bitcast<u32>(head.x);
+    let n = bitcast<u32>(head.y);
+    let x = g_job_words[at + 16u];
+    let y = g_job_words[at + 17u];
+    let ha = get_hit(at + 13u, bitcast<u32>(head.z));
+    let hb = get_hit(at + 14u, bitcast<u32>(head.w));
+    if (kind == JOB_ROOT_LINES) {
+        let u = a0 + (b0 - a0) * (f32(i) + rand3(root_seed, i, 21u)) / f32(n);
+        *q = init_path(l, u, smp, lanes, 15u, (b0 - a0) / f32(n), pcg(root_seed ^ pcg(i + 1u)));
+        return true;
+    }
+    let a = get_path(at + 1u);
+    if (kind == JOB_LINE_SURF) {
+        *q = a;
+        (*q).energy = (*q).energy * x.x;
+        (*q).seed = pcg((*q).seed ^ pcg(u32(x.y)));
+        (*q).start = total(*q);
+        return lone_surface(q, ha);
+    }
+    let b = get_path(at + 7u);
+    let faces = g_job_words[at + 15u];
+    let wu = x.x;
+    let seed = bitcast<u32>(x.y);
+    let f = (f32(i) + rand3(seed, a.events * 131u + i, SALT_SPAWN_AT)) / f32(n);
+    *q = a;
+    if (kind == JOB_SMOKE) {
+        let density = x.z;
+        let len = mix(y.x, y.y, f);
+        let lost = 1.0 - exp(-density * len);
+        if (lost <= 0.0) { return false; }
+        (*q).seed = pcg(seed ^ pcg(i + 7717u * (a.events + 1u)));
+        let v = rnd(*q, SALT_FLIGHT);
+        let s = -log(1.0 - v * lost) / density;
+        let dir = normalize(mix(a.dir, b.dir, f));
+        (*q).pos = mix(a.pos, b.pos, f) + dir * s;
+        (*q).dir = smoke_turn(dir, rnd(*q, SALT_SCATTER_DIR));
+        (*q).energy = mix(a.energy, b.energy, f) * (wu * lost / f32(n));
+        (*q).scatters = 1u;
+        (*q).events = a.events + 1u;
+        (*q).start = total(*q);
+        return true;
+    }
+    (*q).pos = mix(a.pos, b.pos, f);
+    (*q).dir = normalize(mix(a.dir, b.dir, f));
+    (*q).energy = mix(a.energy, b.energy, f) * (wu / f32(n));
+    (*q).seed = pcg(seed ^ pcg(i + 40503u * (a.events + 1u)));
+    if (kind == JOB_SPREAD) {
+        (*q).start = total(*q);
+        return true;
+    }
+    if (kind == JOB_WHITE) {
+        let facing = normalize(mix(faces.xy, faces.zw, f));
+        (*q).energy = (*q).energy * x.z;
+        (*q).dir = white_dir(facing, rnd(*q, SALT_SCATTER_DIR));
+        (*q).scatters = a.scatters + 1u;
+        (*q).events = a.events + 1u;
+        (*q).start = total(*q);
+        return true;
+    }
+    (*q).start = total(*q);
+    let hit = Hit(0.0, ha.id, normalize(mix(ha.normal, hb.normal, f)), ha.rank);
+    return lone_surface(q, hit);
 }
 
 // Fills the strip between two edges' segments with sub-lines no more than `SUBLINE_PX` apart, the light shared
@@ -120,77 +296,29 @@ fn with_bit(v: vec2<u32>, i: u32) -> vec2<u32> {
     return o;
 }
 
-// Spreads `count` lone paths from across a strip's segment end, each starting at the surface `hit` (frosted glass:
-// its own tilt and choice) or scattered off a white surface.
-fn spawn_at_surface(a: Path, b: Path, ha: Hit, hb: Hit, sa: Surf, sb: Surf, wu: f32, root_seed: u32, white: bool) {
-    let n = max(P.scatter_samples, 1u);
-    for (var i = 0u; i < n; i = i + 1u) {
-        let f = (f32(i) + rand3(root_seed, a.events * 131u + i, SALT_SPAWN_AT)) / f32(n);
-        var q = a;
-        q.pos = mix(a.pos, b.pos, f);
-        q.dir = normalize(mix(a.dir, b.dir, f));
-        q.energy = mix(a.energy, b.energy, f) * (wu / f32(n));
-        q.seed = pcg(root_seed ^ pcg(i + 40503u * (a.events + 1u)));
-        if (white) {
-            if (a.scatters >= P.scatter_budget) { return; }
-            let facing = normalize(mix(sa.facing, sb.facing, f));
-            q.energy = q.energy * sa.albedo;
-            q.dir = white_dir(facing, rnd(q, SALT_SCATTER_DIR));
-            q.scatters = a.scatters + 1u;
-            q.events = a.events + 1u;
-            q.start = total(q);
-            follow(&q);
-        } else {
-            q.start = total(q);
-            let hit = Hit(0.0, ha.id, normalize(mix(ha.normal, hb.normal, f)), ha.rank);
-            if (lone_surface(&q, hit)) { follow(&q); }
-        }
-    }
-}
-
-// The light a strip loses to smoke along its next segments (lengths `la`, `lb`), sent on as lone scattered paths.
-fn spawn_smoke(a: Path, b: Path, la: f32, lb: f32, density: f32, wu: f32, root_seed: u32) {
-    let n = max(P.scatter_samples, 1u);
-    for (var i = 0u; i < n; i = i + 1u) {
-        let f = (f32(i) + rand3(root_seed, a.events * 131u + i, SALT_SPAWN_AT)) / f32(n);
-        let len = mix(la, lb, f);
-        let lost = 1.0 - exp(-density * len);
-        if (lost <= 0.0) { continue; }
-        var q = a;
-        q.seed = pcg(root_seed ^ pcg(i + 7717u * (a.events + 1u)));
-        let v = rnd(q, SALT_FLIGHT);
-        let s = -log(1.0 - v * lost) / density;
-        let dir = normalize(mix(a.dir, b.dir, f));
-        q.pos = mix(a.pos, b.pos, f) + dir * s;
-        q.dir = smoke_turn(dir, rnd(q, SALT_SCATTER_DIR));
-        q.energy = mix(a.energy, b.energy, f) * (wu * lost / f32(n));
-        q.scatters = 1u;
-        q.events = a.events + 1u;
-        q.start = total(q);
-        follow(&q);
-    }
-}
-
 // The choice a strip makes as one: from its task's bits while they last, then fresh.
-fn strip_roulette(a: ptr<function, Path>, b: ptr<function, Path>, m: ptr<function, Path>, ch: ptr<function, vec2<u32>>,
-                  used: ptr<function, u32>, known: u32, root_seed: u32) -> bool {
-    let e = total(*a) + total(*b) + total(*m);
-    let floor_e = ROULETTE_BELOW * ((*a).start + (*b).start + (*m).start);
-    if (e >= floor_e || e <= 0.0) { return e > 0.0; }
-    let q = e / floor_e;
+fn strip_roulette(e: ptr<function, array<Path, 3>>, ch: ptr<function, vec2<u32>>, used: ptr<function, u32>,
+                  known: u32, root_seed: u32) -> bool {
+    var now = 0.0;
+    var start = 0.0;
+    for (var i = 0u; i < 3u; i = i + 1u) {
+        now = now + total((*e)[i]);
+        start = start + (*e)[i].start;
+    }
+    let floor_e = ROULETTE_BELOW * start;
+    if (now >= floor_e || now <= 0.0) { return now > 0.0; }
+    let q = now / floor_e;
     let i = *used;
     *used = i + 1u;
     var survive = false;
     if (i < known) {
         survive = bit_of(*ch, i);
     } else {
-        survive = rand3(root_seed, (*m).events, SALT_ROULETTE) < q;
+        survive = rand3(root_seed, (*e)[2].events, SALT_ROULETTE) < q;
         if (survive) { *ch = with_bit(*ch, i); }
     }
     if (!survive) { return false; }
-    (*a).energy = (*a).energy / q;
-    (*b).energy = (*b).energy / q;
-    (*m).energy = (*m).energy / q;
+    for (var k = 0u; k < 3u; k = k + 1u) { (*e)[k].energy = (*e)[k].energy / q; }
     return true;
 }
 
@@ -208,13 +336,25 @@ fn set_mask(p: ptr<function, Path>, mask: u32) {
     }
 }
 
+// Follows one task: a strip between spreads `t.a` and `t.b`, its edges and middle held as `e[0]`, `e[1]`, `e[2]` so
+// each step's tracing code appears once in the program. Draws from step `t.draw_from` on (earlier steps replay the
+// parent's path by its choice bits).
 fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, stack: ptr<function, array<Task, 32>>,
             top: ptr<function, u32>) {
+    if (P.mode == MODE_LINES) {
+        add_job(JOB_ROOT_LINES, max(P.paths_per_root, 1u), e_none(), e_none(), no_hit(), no_hit(), vec2<f32>(0.0),
+                vec2<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+        return;
+    }
     let um = 0.5 * (t.a + t.b);
     let wu = t.b - t.a;
-    var a = init_path(l, t.a, smp, lanes, t.mask, 1.0, root_seed);
-    var b = init_path(l, t.b, smp, lanes, t.mask, 1.0, root_seed);
-    var m = init_path(l, um, smp, lanes, t.mask, 1.0, root_seed);
+    var e: array<Path, 3>;
+    var hit: array<Hit, 3>;
+    var trip: array<Trip, 3>;
+    var sf: array<Surf, 3>;
+    var end: array<vec2<f32>, 3>;
+    var us = vec3<f32>(t.a, t.b, um);
+    for (var i = 0u; i < 3u; i = i + 1u) { e[i] = init_path(l, us[i], smp, lanes, t.mask, 1.0, root_seed); }
     var ch = t.ch;
     var sp = t.sp;
     var used = 0u;
@@ -222,119 +362,126 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
     var k = 0u;
     let guard = 4u * P.max_events + 64u;
     loop {
-        if (k > guard || a.events >= P.max_events) { break; }
-        if (total(a) <= 0.0 && total(b) <= 0.0 && total(m) <= 0.0) { break; }
+        if (k > guard || e[0].events >= P.max_events) { break; }
+        if (total(e[0]) <= 0.0 && total(e[1]) <= 0.0 && total(e[2]) <= 0.0) { break; }
         let drawing = k >= t.draw_from;
         let known = max(t.n, used);
-        if (is_graded(a.medium) || is_graded(b.medium)) {
-            if (drawing) {
-                lines_from(a, wu * 0.5, 1u);
-                lines_from(b, wu * 0.5, 2u);
-            }
+        if (is_graded(e[0].medium) || is_graded(e[1].medium)) {
+            if (drawing) { spread_lines(e[0], e[1], wu, root_seed); }
             break;
         }
-        let ha = next_hit(a.pos, a.dir, a.moment, BIG);
-        let hb = next_hit(b.pos, b.dir, b.moment, BIG);
-        let hm = next_hit(m.pos, m.dir, m.moment, BIG);
-        if (ha.id < -4 || hb.id < -4 || hm.id < -4) { break; }
-        let ea = a.pos + a.dir * ha.t;
-        let eb = b.pos + b.dir * hb.t;
-        let em = m.pos + m.dir * hm.t;
-        let width_px = max(length(a.pos - b.pos), length(ea - eb)) / P.pixel;
-        let splittable = width_px > SPLIT_MIN_PX && t.depth < MAX_DEPTH && *top + 2u <= STACK;
+        var lost = false;
+        for (var i = 0u; i < 3u; i = i + 1u) {
+            hit[i] = next_hit(e[i].pos, e[i].dir, e[i].moment, BIG);
+            if (hit[i].id < -4) { lost = true; }
+            end[i] = e[i].pos + e[i].dir * hit[i].t;
+        }
+        if (lost) { break; }
+        let width_px = max(length(e[0].pos - e[1].pos), length(end[0] - end[1])) / P.pixel;
+        let room = budget_room(mask, *top + 2u);
+        let splittable = width_px > SPLIT_MIN_PX && t.depth < MAX_DEPTH && *top + 2u <= STACK && room;
         let from_here = select(t.draw_from, k, drawing);
-        var matched = ha.id == hb.id && ha.id == hm.id && length(em - 0.5 * (ea + eb)) / P.pixel <= MID_TOL_PX;
-        let ta = total(a);
-        let tb = total(b);
-        if (matched && abs(total(m) - 0.5 * (ta + tb)) > 0.02 * max(max(ta, tb), 1e-30)) { matched = false; }
+        var matched = hit[0].id == hit[1].id && hit[0].id == hit[2].id
+            && length(end[2] - 0.5 * (end[0] + end[1])) / P.pixel <= MID_TOL_PX;
+        let ta = total(e[0]);
+        let tb = total(e[1]);
+        if (matched && abs(total(e[2]) - 0.5 * (ta + tb)) > 0.02 * max(max(ta, tb), 1e-30)) { matched = false; }
         if (!matched) {
             if (splittable) {
                 push(stack, top, Task(t.a, um, ch, sp, known, from_here, mask, t.depth + 1u));
                 push(stack, top, Task(um, t.b, ch, sp, known, from_here, mask, t.depth + 1u));
             } else if (drawing) {
-                lines_from(a, wu * 0.5, 1u);
-                lines_from(b, wu * 0.5, 2u);
+                spread_lines(e[0], e[1], wu, root_seed);
             }
             break;
         }
-        let density = medium_density(a.medium);
+        let density = medium_density(e[0].medium);
         if (density > 0.0 && drawing && P.scatter_budget > 0u) {
-            spawn_smoke(a, b, ha.t, hb.t, density, wu, root_seed);
+            if (g_job_count + 3u > JOBS && *top < STACK) {
+                // The lone paths waiting fill the queue: go on later as a task that draws from this segment.
+                push(stack, top, Task(t.a, t.b, ch, sp, known, k, mask, t.depth));
+                break;
+            }
+            spawn_smoke(e[0], e[1], hit[0].t, hit[1].t, density, wu, root_seed);
         }
-        let ta_trip = travel(&a, ha.t, density);
-        let tb_trip = travel(&b, hb.t, density);
-        let tm_trip = travel(&m, hm.t, density);
-        if (drawing) { fill(ta_trip, tb_trip, wu); }
-        let sa = surf_prepare(a, ha);
-        let sb = surf_prepare(b, hb);
-        var sm = surf_prepare(m, hm);
+        for (var i = 0u; i < 3u; i = i + 1u) {
+            // A copy: naga's SPIR-V writer can't pass a pointer into a local array by a varying index.
+            var pe = e[i];
+            trip[i] = travel(&pe, hit[i].t, density);
+            e[i] = pe;
+            sf[i] = surf_prepare(e[i], hit[i]);
+        }
+        if (drawing) { fill(trip[0], trip[1], wu); }
         let next_from = select(t.draw_from, k + 1u, drawing);
-        if (sa.what != sb.what || sa.what != sm.what) {
+        let what = sf[0].what;
+        if (what != sf[1].what || what != sf[2].what) {
             if (splittable) {
                 push(stack, top, Task(t.a, um, ch, sp, known, next_from, mask, t.depth + 1u));
                 push(stack, top, Task(um, t.b, ch, sp, known, next_from, mask, t.depth + 1u));
             } else if (drawing) {
-                lines_from_surface(a, ha, wu * 0.5, 1u);
-                lines_from_surface(b, hb, wu * 0.5, 2u);
+                lines_from_surface(e[0], hit[0], wu * 0.5, 1u);
+                lines_from_surface(e[1], hit[1], wu * 0.5, 2u);
             }
             break;
         }
-        if (sa.what == S_FROSTED) {
-            if (drawing) { spawn_at_surface(a, b, ha, hb, sa, sb, wu, root_seed, false); }
+        if (what == S_FROSTED) {
+            if (drawing) { spawn_at_surface(e[0], e[1], hit[0], hit[1], sf[0], sf[1], wu, root_seed, false); }
             break;
         }
-        if (sa.catch_share > 0.0) {
-            if (drawing) { deposit_spread(ea, eb, (xyz_of(a) + xyz_of(b)) * (0.5 * wu * sa.catch_share)); }
-            let keep = 1.0 - sa.catch_share;
-            a.energy = a.energy * keep;
-            b.energy = b.energy * keep;
-            m.energy = m.energy * keep;
+        if (sf[0].catch_share > 0.0) {
+            if (drawing) { deposit_spread(end[0], end[1], (xyz_of(e[0]) + xyz_of(e[1])) * (0.5 * wu * sf[0].catch_share)); }
+            let keep = 1.0 - sf[0].catch_share;
+            for (var i = 0u; i < 3u; i = i + 1u) { e[i].energy = e[i].energy * keep; }
         }
-        if (sa.what == S_LEAVE || sa.what == S_ABSORB) { break; }
-        if (sa.what == S_PASS) {
-            a.medium = sa.after;
-            b.medium = sb.after;
-            m.medium = sm.after;
+        if (what == S_LEAVE || what == S_ABSORB) { break; }
+        if (what == S_PASS) {
+            for (var i = 0u; i < 3u; i = i + 1u) { e[i].medium = sf[i].after; }
             k = k + 1u;
             continue;
         }
-        if (sa.what == S_WHITE) {
+        if (what == S_WHITE) {
             if (drawing) {
-                deposit_spread(ea, eb, (xyz_of(a) + xyz_of(b)) * (0.5 * wu * sa.glow));
-                spawn_at_surface(a, b, ha, hb, sa, sb, wu, root_seed, true);
+                deposit_spread(end[0], end[1], (xyz_of(e[0]) + xyz_of(e[1])) * (0.5 * wu * sf[0].glow));
+                spawn_at_surface(e[0], e[1], hit[0], hit[1], sf[0], sf[1], wu, root_seed, true);
             }
             break;
         }
-        if (sa.what == S_MIRROR) {
-            mirror_apply(&a, sa);
-            mirror_apply(&b, sb);
-            mirror_apply(&m, sm);
-            a.events = a.events + 1u;
-            b.events = b.events + 1u;
-            m.events = m.events + 1u;
-            if (!strip_roulette(&a, &b, &m, &ch, &used, t.n, root_seed)) { break; }
+        if (what == S_MIRROR) {
+            for (var i = 0u; i < 3u; i = i + 1u) {
+                var pe = e[i];
+                mirror_apply(&pe, sf[i]);
+                e[i] = pe;
+                e[i].events = e[i].events + 1u;
+            }
+            if (!strip_roulette(&e, &ch, &used, t.n, root_seed)) { break; }
             k = k + 1u;
             continue;
         }
         // Clear glass. Lanes that bend apart become tasks of their own; this one keeps the first.
-        var sa2 = sa;
-        var sb2 = sb;
-        if (sm.dispersive == 1u && countOneBits(mask) > 1u) {
-            let h = hero(m);
+        if (sf[2].dispersive == 1u && countOneBits(mask) > 1u) {
+            if (*top + 3u > STACK || !budget_room(mask, *top + 3u)) {
+                // No room for the lanes' own tasks: each edge goes on as lone lines, every lane its own way.
+                if (drawing) {
+                    lines_from_surface(e[0], hit[0], wu * 0.5, 1u);
+                    lines_from_surface(e[1], hit[1], wu * 0.5, 2u);
+                }
+                break;
+            }
+            let h = hero(e[2]);
             for (var l2 = 0u; l2 < 4u; l2 = l2 + 1u) {
                 if (l2 != h && ((mask >> l2) & 1u) == 1u) {
                     push(stack, top, Task(t.a, t.b, ch, sp, max(t.n, used), next_from, 1u << l2, t.depth));
                 }
             }
             mask = 1u << h;
-            set_mask(&a, mask);
-            set_mask(&b, mask);
-            set_mask(&m, mask);
-            sa2 = surf_prepare(a, ha);
-            sb2 = surf_prepare(b, hb);
-            sm = surf_prepare(m, hm);
+            for (var i = 0u; i < 3u; i = i + 1u) {
+                var pe = e[i];
+                set_mask(&pe, mask);
+                e[i] = pe;
+                sf[i] = surf_prepare(e[i], hit[i]);
+            }
         }
-        let p = sm.r;
+        let p = sf[2].r;
         var reflect = false;
         var split = false;
         if (p >= 1.0) {
@@ -345,31 +492,30 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
             if (i < t.n) {
                 reflect = bit_of(ch, i);
                 split = bit_of(sp, i);
-            } else if (i < SPLIT_CHOICES && p >= BRANCH_LO && p <= 1.0 - BRANCH_LO && *top < STACK) {
+            } else if (i < SPLIT_CHOICES && p >= BRANCH_LO && p <= 1.0 - BRANCH_LO && *top < STACK && room) {
                 split = true;
                 sp = with_bit(sp, i);
                 push(stack, top, Task(t.a, t.b, with_bit(ch, i), sp, i + 1u, next_from, mask, t.depth));
             } else {
-                reflect = rand3(root_seed, m.events, SALT_CHOICE) < p;
+                reflect = rand3(root_seed, e[2].events, SALT_CHOICE) < p;
                 if (reflect) { ch = with_bit(ch, i); }
             }
-            if (split) {
-                a.energy = a.energy * select(1.0 - sa2.r, sa2.r, reflect);
-                b.energy = b.energy * select(1.0 - sb2.r, sb2.r, reflect);
-                m.energy = m.energy * select(1.0 - sm.r, sm.r, reflect);
-            } else {
-                a.energy = a.energy * select((1.0 - sa2.r) / (1.0 - p), sa2.r / p, reflect);
-                b.energy = b.energy * select((1.0 - sb2.r) / (1.0 - p), sb2.r / p, reflect);
-                m.energy = m.energy * select((1.0 - sm.r) / (1.0 - p), sm.r / p, reflect);
+            for (var j = 0u; j < 3u; j = j + 1u) {
+                let r = sf[j].r;
+                if (split) {
+                    e[j].energy = e[j].energy * select(1.0 - r, r, reflect);
+                } else {
+                    e[j].energy = e[j].energy * select((1.0 - r) / (1.0 - p), r / p, reflect);
+                }
             }
         }
-        glass_apply(&a, sa2, sa2.facing, sa2.rs, sa2.r, reflect);
-        glass_apply(&b, sb2, sb2.facing, sb2.rs, sb2.r, reflect);
-        glass_apply(&m, sm, sm.facing, sm.rs, sm.r, reflect);
-        a.events = a.events + 1u;
-        b.events = b.events + 1u;
-        m.events = m.events + 1u;
-        if (!strip_roulette(&a, &b, &m, &ch, &used, t.n, root_seed)) { break; }
+        for (var i = 0u; i < 3u; i = i + 1u) {
+            var pe = e[i];
+            glass_apply(&pe, sf[i], sf[i].facing, sf[i].rs, sf[i].r, reflect);
+            e[i] = pe;
+            e[i].events = e[i].events + 1u;
+        }
+        if (!strip_roulette(&e, &ch, &used, t.n, root_seed)) { break; }
         k = k + 1u;
     }
 }
@@ -398,21 +544,29 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     g_dither = pcg(root_seed ^ 1540483477u);
     let a0 = f32(j) / f32(P.slices);
     let b0 = f32(j + 1u) / f32(P.slices);
-    if (P.mode == MODE_LINES) {
-        let n = max(P.paths_per_root, 1u);
-        for (var i = 0u; i < n; i = i + 1u) {
-            let u = a0 + (b0 - a0) * (f32(i) + rand3(root_seed, i, 21u)) / f32(n);
-            var p = init_path(l, u, smp, lanes, 15u, (b0 - a0) / f32(n), pcg(root_seed ^ pcg(i + 1u)));
-            follow(&p);
-        }
-        return;
-    }
     var stack: array<Task, 32>;
     var top = 0u;
+    g_lane_tasks = vec4<u32>(0u);
+    g_job_count = 0u;
+    // Lines: the root's one task only queues its paths (they are followed below, like a strip's lone paths). Queued
+    // here instead, before the loop, the software card's compiler made a program that crashed.
     push(&stack, &top, Task(a0, b0, vec2<u32>(0u), vec2<u32>(0u), 0u, 0u, 15u, 0u));
+    // Lone paths first, then the next task; the one place lone paths are followed.
     loop {
+        for (var job = 0u; job < g_job_count; job = job + 1u) {
+            let n = job_count(job);
+            for (var i = 0u; i < n; i = i + 1u) {
+                var q: Path;
+                if (job_path(job, i, l, smp, lanes, a0, b0, root_seed, &q)) { follow(&q); }
+            }
+        }
+        g_job_count = 0u;
         if (top == 0u) { break; }
         top = top - 1u;
-        run_task(stack[top], l, smp, lanes, root_seed, &stack, &top);
+        let t = stack[top];
+        for (var k = 0u; k < 4u; k = k + 1u) {
+            if (((t.mask >> k) & 1u) == 1u) { g_lane_tasks[k] = g_lane_tasks[k] + 1u; }
+        }
+        run_task(t, l, smp, lanes, root_seed, &stack, &top);
     }
 }

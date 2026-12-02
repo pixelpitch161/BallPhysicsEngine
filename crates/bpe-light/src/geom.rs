@@ -11,6 +11,8 @@ pub const EPS_MIN: f64 = 1e-6;
 /// Hits within this of the nearest are one event (metres): touching surfaces.
 pub const EPS_SAME: f64 = 2e-6;
 /// How far past a surface the medium is looked up (metres).
+/// How far past a wall a path may sit and still be in the room (it has just met the wall; rounding put it there).
+pub const WALL_SLACK: f64 = 1e-5;
 pub const EPS_QUERY: f64 = 4e-6;
 /// The direction a crossing count is taken in: slanted so it never runs exactly through a corner of a drawn shape.
 pub const QUERY_DIR: V2 = [0.937_906_7, 0.346_890_4];

@@ -70,9 +70,17 @@ pub struct Outline {
 /// One exact piece of outline.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Seg {
-    Line { a: Vec2, b: Vec2 },
+    Line {
+        a: Vec2,
+        b: Vec2,
+    },
     /// From `start` radians, turning `sweep` radians (positive = anticlockwise) round `centre`.
-    Arc { centre: Vec2, radius: f32, start: f32, sweep: f32 },
+    Arc {
+        centre: Vec2,
+        radius: f32,
+        start: f32,
+        sweep: f32,
+    },
 }
 
 /// Where a thing is: its own frame moved to `pos`, turned by `angle` radians anticlockwise, scaled by `scale`.
@@ -94,18 +102,30 @@ pub struct Motion {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Material {
     /// Clear glass or liquid. `glow_inside` is how much the material shows light passing through it, per metre.
-    Glass { kind: Glass, glow_inside: f32 },
+    Glass {
+        kind: Glass,
+        glow_inside: f32,
+    },
     /// A test medium whose index changes along a direction: `n0 + gradient · p` in the piece's own frame (the room for
     /// curved paths, spec section 2). No colour split.
-    Graded { n0: f32, gradient: Vec2 },
+    Graded {
+        n0: f32,
+        gradient: Vec2,
+    },
     Mirror(Metal),
     /// Soaks up everything.
     Black,
     /// Scatters what lands on it (`albedo` of it) and glows with `glow` of it.
-    White { albedo: f32, glow: f32 },
+    White {
+        albedo: f32,
+        glow: f32,
+    },
     /// A patch of smoke: `density` is how often light scatters inside, per metre; `visibility` how strongly it shows
     /// light passing, per metre.
-    Smoke { density: f32, visibility: f32 },
+    Smoke {
+        density: f32,
+        visibility: f32,
+    },
 }
 
 /// Named clear materials with real index curves.
@@ -119,7 +139,10 @@ pub enum Glass {
     /// Index 1: a piece of Air inside another piece is a hole in it.
     Air,
     /// Index at 587.56 nm and Abbe number set by hand.
-    Custom { index: f32, abbe: f32 },
+    Custom {
+        index: f32,
+        abbe: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -132,7 +155,9 @@ pub enum Metal {
 pub enum Finish {
     Smooth,
     /// Rough: light passing or reflecting is spread, from 0 (smooth) to 1 (milky).
-    Frosted { roughness: f32 },
+    Frosted {
+        roughness: f32,
+    },
 }
 
 /// A source of light.
@@ -262,7 +287,10 @@ impl Outline {
 
     /// A circle of radius `r` centred on the origin.
     pub fn circle(r: f32) -> Self {
-        Self { segs: vec![Seg::Arc { centre: Vec2::ZERO, radius: r, start: 0.0, sweep: std::f32::consts::TAU }], closed: true }
+        Self {
+            segs: vec![Seg::Arc { centre: Vec2::ZERO, radius: r, start: 0.0, sweep: std::f32::consts::TAU }],
+            closed: true,
+        }
     }
 
     /// A regular polygon of `n` sides with corners at radius `r`, one corner at angle `first`.
@@ -289,7 +317,12 @@ impl Outline {
         let r = (h * h + s * s) / (2.0 * s);
         let half = (h / r).asin();
         // Right face: centre to the left of the origin, arc round angle 0.
-        let right = Seg::Arc { centre: Vec2::new((s - r) as f32, 0.0), radius: r as f32, start: -half as f32, sweep: (2.0 * half) as f32 };
+        let right = Seg::Arc {
+            centre: Vec2::new((s - r) as f32, 0.0),
+            radius: r as f32,
+            start: -half as f32,
+            sweep: (2.0 * half) as f32,
+        };
         let left = Seg::Arc {
             centre: Vec2::new((r - s) as f32, 0.0),
             radius: r as f32,
@@ -313,7 +346,8 @@ impl Piece {
 
     /// Whether light can be inside it (its list order decides which one holds a place).
     pub fn see_through(&self) -> bool {
-        self.outline.closed && matches!(self.material, Material::Glass { .. } | Material::Graded { .. } | Material::Smoke { .. })
+        self.outline.closed
+            && matches!(self.material, Material::Glass { .. } | Material::Graded { .. } | Material::Smoke { .. })
     }
 }
 
@@ -340,6 +374,11 @@ impl Light {
 
     /// A white lamp.
     pub fn lamp(pos: Vec2, radius: f32, power: f32) -> Self {
-        Self { kind: LightKind::Lamp { radius }, spectrum: Spectrum::Daylight, power, motion: Motion::still(Pose::at(pos.x, pos.y)) }
+        Self {
+            kind: LightKind::Lamp { radius },
+            spectrum: Spectrum::Daylight,
+            power,
+            motion: Motion::still(Pose::at(pos.x, pos.y)),
+        }
     }
 }

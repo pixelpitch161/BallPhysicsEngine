@@ -14,8 +14,8 @@ fn lobe(x: f64, mu: f64, s1: f64, s2: f64) -> f64 {
 
 /// CIE 1931 2° x̄, ȳ, z̄ at `nm` nanometres.
 pub fn xyz_bar(nm: f64) -> [f64; 3] {
-    let x = 1.056 * lobe(nm, 599.8, 37.9, 31.0) + 0.362 * lobe(nm, 442.0, 16.0, 26.7)
-        - 0.065 * lobe(nm, 501.1, 20.4, 26.2);
+    let x =
+        1.056 * lobe(nm, 599.8, 37.9, 31.0) + 0.362 * lobe(nm, 442.0, 16.0, 26.7) - 0.065 * lobe(nm, 501.1, 20.4, 26.2);
     let y = 0.821 * lobe(nm, 568.8, 46.9, 40.5) + 0.286 * lobe(nm, 530.9, 16.3, 31.1);
     let z = 1.217 * lobe(nm, 437.0, 11.8, 36.0) + 0.681 * lobe(nm, 459.0, 26.0, 13.8);
     // The fit dips a hair below zero near 500 nm; the card's sums are whole numbers and can't take less than nothing.
@@ -69,8 +69,11 @@ pub fn chromaticity(xyz: [f64; 3]) -> (f64, f64) {
 }
 
 /// XYZ (D65 white) to linear Rec.709 / sRGB.
-pub const XYZ_TO_RGB: [[f64; 3]; 3] =
-    [[3.240_454_2, -1.537_138_5, -0.498_531_4], [-0.969_266_0, 1.876_010_8, 0.041_556_0], [0.055_643_4, -0.204_025_9, 1.057_225_2]];
+pub const XYZ_TO_RGB: [[f64; 3]; 3] = [
+    [3.240_454_2, -1.537_138_5, -0.498_531_4],
+    [-0.969_266_0, 1.876_010_8, 0.041_556_0],
+    [0.055_643_4, -0.204_025_9, 1.057_225_2],
+];
 
 /// The per-channel gains that make the D65 these curves give exactly `(1, 1, 1)` after [`XYZ_TO_RGB`], for a D65 of
 /// luminance 1.

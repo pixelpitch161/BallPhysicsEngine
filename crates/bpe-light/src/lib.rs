@@ -18,12 +18,11 @@ pub mod scene;
 #[cfg(feature = "test-scenes")]
 pub mod scenes;
 
-
 pub use path::{EventKind, ProbeEvent, ProbeRay};
 
+pub use engine::{Draw, DrawStats, FrameDesc, LightEngine, MomentMode};
+pub use quality::Quality;
 pub use scene::{
     EngineSettings, Finish, Glass, Haze, Light, LightKind, LightScene, Material, Metal, Motion, Outline, Piece, Pose,
     Seg, Spectrum, Table, View, Wall,
 };
-pub use engine::{Draw, DrawStats, FrameDesc, LightEngine, MomentMode};
-pub use quality::Quality;

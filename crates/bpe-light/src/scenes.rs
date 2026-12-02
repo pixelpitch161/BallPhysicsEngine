@@ -148,7 +148,11 @@ pub fn frosted_smoke_wall() -> LightScene {
     let mut slab = Piece::glass(Outline::rect(0.03, 0.2), Glass::Crown, Pose::at(-0.15, 0.2));
     slab.finish = Finish::Frosted { roughness: 0.4 };
     s.pieces.push(slab);
-    s.pieces.push(Piece::new(Outline::circle(0.08), Material::Smoke { density: 8.0, visibility: 3.0 }, Pose::at(0.05, -0.15)));
+    s.pieces.push(Piece::new(
+        Outline::circle(0.08),
+        Material::Smoke { density: 8.0, visibility: 3.0 },
+        Pose::at(0.05, -0.15),
+    ));
     s.lights.push(Light::beam(Vec2::new(-0.27, 0.2), 0.0, 0.05, 1.0));
     s.lights.push(Light::beam(Vec2::new(-0.27, -0.15), 0.0, 0.04, 1.0));
     s.table.walls[1] = Wall::White { albedo: 0.8, glow: 1.0 };
@@ -169,7 +173,11 @@ pub fn rgb_lasers() -> LightScene {
 /// A laser bending into an arc through the graded test medium (index rising upwards).
 pub fn graded_arc() -> LightScene {
     let mut s = dark_table();
-    s.pieces.push(Piece::new(Outline::rect(0.4, 0.5), Material::Graded { n0: 1.4, gradient: Vec2::new(0.0, 0.6) }, Pose::at(0.0, 0.0)));
+    s.pieces.push(Piece::new(
+        Outline::rect(0.4, 0.5),
+        Material::Graded { n0: 1.4, gradient: Vec2::new(0.0, 0.6) },
+        Pose::at(0.0, 0.0),
+    ));
     s.lights.push(Light::laser(Vec2::new(-0.27, -0.1), 0.0, 550.0, 1.0));
     s
 }

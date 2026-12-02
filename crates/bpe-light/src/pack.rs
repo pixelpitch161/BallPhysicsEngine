@@ -345,7 +345,9 @@ fn next_down(v: f32) -> f32 {
 /// The weight a light's path can have at most (its share density, see `reference::emit`).
 fn most_weight(kind: LightKind) -> f64 {
     match kind {
-        LightKind::Beam { width, softness } => f64::from(width + 2.0 * softness) / f64::from(width + softness).max(1e-9),
+        LightKind::Beam { width, softness } => {
+            f64::from(width + 2.0 * softness) / f64::from(width + softness).max(1e-9)
+        }
         LightKind::Laser { .. } | LightKind::Lamp { .. } => 1.0,
     }
 }
@@ -395,10 +397,12 @@ pub fn pack(scene: &LightScene, view: View, width: u32, height: u32, roots: Root
         let seg_first = segs.len() as u32;
         segs.extend(piece.outline.segs.iter().map(seg));
         let pose_first = poses.len() as u32;
-        let keys = if piece.motion.keys.is_empty() { vec![crate::scene::Pose::IDENTITY] } else { piece.motion.keys.clone() };
+        let keys =
+            if piece.motion.keys.is_empty() { vec![crate::scene::Pose::IDENTITY] } else { piece.motion.keys.clone() };
         poses.extend(keys.iter().map(|k| GPose { x: k.pos.x, y: k.pos.y, angle: k.angle, scale: k.scale }));
         materials.push(material(piece));
-        let acting = !piece.outline.closed || matches!(piece.material, Material::Mirror(_) | Material::Black | Material::White { .. });
+        let acting = !piece.outline.closed
+            || matches!(piece.material, Material::Mirror(_) | Material::Black | Material::White { .. });
         pieces.push(GPiece {
             seg_first,
             seg_count: piece.outline.segs.len() as u32,
@@ -422,7 +426,8 @@ pub fn pack(scene: &LightScene, view: View, width: u32, height: u32, roots: Root
     let mut root_first = 0;
     for (light, (spectrum, discrete)) in scene.lights.iter().zip(spectra) {
         let pose_first = poses.len() as u32;
-        let keys = if light.motion.keys.is_empty() { vec![crate::scene::Pose::IDENTITY] } else { light.motion.keys.clone() };
+        let keys =
+            if light.motion.keys.is_empty() { vec![crate::scene::Pose::IDENTITY] } else { light.motion.keys.clone() };
         poses.extend(keys.iter().map(|k| GPose { x: k.pos.x, y: k.pos.y, angle: k.angle, scale: k.scale }));
         let (kind, width, softness, radius) = match light.kind {
             LightKind::Beam { width, softness } => (0, width, softness, 0.0),
