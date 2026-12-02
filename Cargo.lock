@@ -299,6 +299,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bpe-light"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bpe-gfx",
+ "bpe-light",
+ "bytemuck",
+ "glam",
+ "png",
+ "pollster 1.0.1",
+ "wgpu",
+]
+
+[[package]]
 name = "bpe-runtime"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,23 @@
+[package]
+name = "bpe-light"
+description = "Light mode's engine: light traced across a flat table on the graphics card, in real colour, added up in whole numbers, and a slow exact tracer on the processor that the tests compare it with"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bpe-gfx.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+anyhow.workspace = true
+pollster.workspace = true
+
+[features]
+# The test scenes (`scenes`): only tests and the harness turn this on.
+test-scenes = []
+
+[dev-dependencies]
+bpe-light = { path = ".", features = ["test-scenes"] }
+# Pictures from the harness (`tests/card_look.rs`).
+png = "0.18"
