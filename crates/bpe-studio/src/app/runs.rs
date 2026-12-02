@@ -154,6 +154,13 @@ impl Studio {
     pub(super) fn restart_runs(&mut self) {
         // An Army scene's battle follows its setup at once, even during a drag: the stage shows it.
         self.follow_army_setup();
+        // A Water scene's water starts over only when what its physics reads changed (paused, at
+        // the cell Auto draft detail moves to after the frames played before the edit).
+        let mut water = self.water_draft.setup_of(&self.scene, &self.resolved);
+        if !self.playing && self.water_draft.changes(water.as_ref()) && self.water_frames_played() {
+            water = self.water_draft.setup_of(&self.scene, &self.resolved);
+        }
+        let water_changed = self.water_draft.changes(water.as_ref());
         // A Water scene's ball engine runs an empty stand-in, so nothing below ever changes there.
         let none = self.no_balls.clone();
         let (ball, ball_resolved) = ball_side(&self.scene, &self.resolved, &none);
@@ -163,9 +170,6 @@ impl Studio {
         let rebuilt = fingerprint != self.fingerprint;
         let particles = particle_print != self.particle_print;
         let sound_rebuilt = heard != self.sound_fingerprint;
-        // A Water scene's water starts over only when what its physics reads changed.
-        let water = crate::water_mode::draft::WaterRun::setup_of(&self.scene, &self.resolved);
-        let water_changed = self.water_draft.changes(water.as_ref());
         let same_things = self.scene.things.keys().eq(self.runs_things.iter());
         if self.hold_runs && same_things && (rebuilt || particles || sound_rebuilt || water_changed) {
             self.runs_due = Some(Instant::now());

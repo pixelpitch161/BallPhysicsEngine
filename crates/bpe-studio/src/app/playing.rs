@@ -54,8 +54,13 @@ impl Studio {
         {
             if playing { job.play(self.time) } else { job.pause(self.time) }
         }
+        let stopped = self.playing && !playing;
         self.playing = playing;
         self.last_tick = None;
+        // Auto draft detail moves when a play stops, from how long its frames took (Water fixes R1).
+        if stopped && self.water_frames_played() {
+            self.retune_water_draft();
+        }
     }
 
     /// Sets the speaker button and listening volume, and remembers them.

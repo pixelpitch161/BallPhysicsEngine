@@ -1,9 +1,11 @@
 //! Water mode part 8: Make final. A small Water scene's final made at 8 px into a temporary finals
 //! folder: it reads back as the draft plays (with its wet marks), a remake from a restart point
 //! equals a make in one go (its wet marks too), a stopped make keeps its whole chunks, slow motion
-//! keeps more moments, and a make the disk has no room for is refused. `water_final_speed` (by hand, and in the card job's timing step) times a
-//! one-screen final at 2 px:
-//! `cargo test --release -p bpe-kit --test water_final -- --ignored --nocapture water_final_speed`.
+//! keeps more moments, and a make the disk has no room for is refused; a make by itself is marked,
+//! held and paced (Water fixes R1). `water_final_speed` (by hand, and in the card job's timing step)
+//! times a one-screen final at 2 px:
+//! `cargo test --release -p bpe-kit --test water_final -- --ignored --nocapture water_final_speed`;
+//! `water_final_beside_the_draft` times Auto draft detail's cells and the draft beside a make.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -301,6 +303,69 @@ fn a_make_the_disk_has_no_room_for_is_refused() {
     std::fs::remove_dir_all(finals.dir()).ok();
 }
 
+/// A final made by itself is marked so (Water fixes R1), and an owner's make of it keeps it for
+/// good, even when there is nothing left to make.
+#[test]
+fn a_make_by_itself_is_marked_and_make_final_keeps_it() {
+    let Some(gpu) = card() else { return };
+    let reg = bpe_kit::registry();
+    let (scene, _) = small(&reg, 0.0);
+    let finals = folder("by-itself");
+    let mut make = final_of(&scene, &reg, 0.5);
+    make.by_itself = true;
+    let stop = AtomicBool::new(false);
+    let head = make.make(&gpu, &finals, &MakeProgress::default(), &stop).unwrap();
+    assert!(finals.by_itself(head.print), "made by itself");
+    make.by_itself = false;
+    let again = make.make(&gpu, &finals, &MakeProgress::default(), &stop).unwrap();
+    assert_eq!(again.print, head.print);
+    assert!(!finals.by_itself(head.print), "Make final keeps it");
+    // (A make by itself never marks a kept take again.)
+    make.by_itself = true;
+    make.make(&gpu, &finals, &MakeProgress::default(), &stop).unwrap();
+    assert!(!finals.by_itself(head.print));
+    std::fs::remove_dir_all(finals.dir()).ok();
+}
+
+/// A held make waits before its next frame and goes on when let go; a paced one (a frame on the
+/// card at a time) makes the same take to the byte.
+#[test]
+fn a_held_make_waits_and_a_paced_make_makes_the_same_take() {
+    let Some(gpu) = card() else { return };
+    let reg = bpe_kit::registry();
+    let (scene, _) = small(&reg, 0.0);
+    let make = final_of(&scene, &reg, 1.0);
+    let plain = folder("unpaced");
+    let head = make.make(&gpu, &plain, &MakeProgress::default(), &AtomicBool::new(false)).unwrap();
+    let paced = folder("paced");
+    let progress = Arc::new(MakeProgress::default());
+    progress.paced.store(true, Ordering::Release);
+    progress.hold.store(true, Ordering::Release);
+    let stop = Arc::new(AtomicBool::new(false));
+    let job = {
+        let (gpu, paced, progress, stop, make) =
+            (gpu.clone(), paced.clone(), progress.clone(), stop.clone(), make.clone());
+        std::thread::spawn(move || make.make(&gpu, &paced, &progress, &stop).unwrap())
+    };
+    let started = std::time::Instant::now();
+    while progress.phase.load(Ordering::Acquire) < 1 {
+        assert!(started.elapsed().as_secs() < 120, "the make lays out its course");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(progress.at.load(Ordering::Acquire), 0, "held: no frame made");
+    progress.hold.store(false, Ordering::Release);
+    let made = job.join().unwrap();
+    assert_eq!(made.print, head.print);
+    assert_eq!(made.chunks.len(), head.chunks.len());
+    for c in &head.chunks {
+        let (a, b) = (plain.take_dir(head.print), paced.take_dir(head.print));
+        assert_eq!(chunk_bytes(&a, c.second), chunk_bytes(&b, c.second), "second {}", c.second);
+    }
+    std::fs::remove_dir_all(plain.dir()).ok();
+    std::fs::remove_dir_all(paced.dir()).ok();
+}
+
 /// One screen carved as a chamber two thirds full, with a tap pouring in from the top (the draft's
 /// `draft_pace` course), its final at `detail`.
 fn screen_chamber(reg: &Registry, detail: &str) -> Scene {
@@ -466,4 +531,148 @@ fn water_moving_speed() {
     println!("water final: the moving paddle's share\t{:.0}%", 100.0 * (walls[1] - walls[0]) / walls[1].max(1e-9));
     println!("water final: wall seconds a scene second, the paddle driven round\t{:.1}", walls[2]);
     println!("water final: the driven paddle's share\t{:.0}%", 100.0 * (walls[2] - walls[0]) / walls[2].max(1e-9));
+}
+
+/// The 50th and 95th percentiles and the most of `ms`.
+fn spread(ms: &mut [f64]) -> (f64, f64, f64) {
+    ms.sort_by(f64::total_cmp);
+    let at = |q: f64| ms.get(((ms.len() as f64 - 1.0) * q).round() as usize).copied().unwrap_or(0.0);
+    (at(0.5), at(0.95), ms.last().copied().unwrap_or(0.0))
+}
+
+/// Times Auto draft detail and the final made by itself (Water fixes R1; by hand, and in the card
+/// job's timing step) on the one-screen chamber of [`water_final_speed`]:
+/// - the draft's frames played back to back at each of Auto's cells, 12 px to the Final cell
+///   (`WATER_DRAFT_FRAMES`, 300; the first 10 left out): the slowest second's mean ms a frame (what
+///   Auto goes by), the 95th percentile, and the drops and steps then;
+/// - the editor's draft at 6 px played live (a frame each 1/60 s, timed from its start to the card
+///   finishing it) for 4 s alone, then beside a make on a second device as Make final makes it,
+///   paced as a make by itself is, and held: each frame's 50th and 95th percentile and most ms;
+/// - the wall seconds of a make of `WATER_SECONDS` (5) seconds of water, unpaced and paced.
+#[test]
+#[ignore]
+fn water_final_beside_the_draft() {
+    use std::time::{Duration, Instant};
+    let (device, queue) = bpe_gfx::test_device().expect("a graphics device (install mesa-vulkan-drivers)");
+    let info = device.adapter_info();
+    println!("# card\t{}\t{:?}\t{}", info.name, info.backend, info.driver_info);
+    let env = |name: &str, or: f64| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(or);
+    let frames = env("WATER_DRAFT_FRAMES", 300.0) as u32;
+    let seconds = env("WATER_SECONDS", 5.0);
+    let detail = std::env::var("WATER_FINAL_DETAIL").unwrap_or_else(|_| "normal".into());
+    let reg = bpe_kit::registry();
+    let scene = screen_chamber(&reg, &detail);
+    let resolved = bpe_core::resolve(&scene, &reg);
+    let gpu = WaterGpu::new(&device, &queue);
+    let final_cell = MakeFinal::of(&scene, &resolved, 1.0).setup.cell;
+    println!("# scene\tone screen two thirds full and a tap, {detail} final detail ({final_cell} px)");
+    // The draft at each of Auto's cells, back to back.
+    let ladder = bpe_kit::modules::water::auto_ladder(
+        bpe_kit::things::water::draft::water_world(&scene, &resolved).final_detail,
+    );
+    for cell in ladder {
+        let setup = WaterSetup::draft_at(&scene, &resolved, cell);
+        let field = setup.field();
+        let mut water = setup.start(gpu.clone(), &field, setup.most);
+        let mut ms = Vec::new();
+        let (mut drops, mut steps) = (Vec::new(), Vec::new());
+        let mut last = Instant::now();
+        for _ in 0..frames {
+            setup.set_inputs(&mut water, &field, setup.most);
+            water.frame();
+            let now = Instant::now();
+            ms.push(now.duration_since(last).as_secs_f64() * 1000.0);
+            last = now;
+            drops.push(water.liquid());
+            steps.push(water.steps_last_frame());
+        }
+        water.wait();
+        let timed = &ms[10.min(ms.len())..];
+        let (mut worst, mut at) = (0.0, 0);
+        for (k, second) in timed.chunks(60).enumerate().filter(|(_, s)| s.len() == 60) {
+            let mean = second.iter().sum::<f64>() / 60.0;
+            if mean > worst {
+                (worst, at) = (mean, 10 + k * 60 + 30);
+            }
+        }
+        let (_, p95, _) = spread(&mut timed.to_vec());
+        let at = at.min(drops.len().saturating_sub(1));
+        println!(
+            "water final: draft {cell} px\tslowest second {worst:.2} ms a frame\tp95 {p95:.2} ms\t{} drops\t{} steps",
+            drops.get(at).copied().unwrap_or(0),
+            steps.get(at).copied().unwrap_or(0)
+        );
+    }
+    // The editor's draft at 6 px played live, alone and beside a make on a second device.
+    let finals = folder("beside");
+    struct Removed(std::path::PathBuf);
+    impl Drop for Removed {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+    let _removed = Removed(finals.dir().to_path_buf());
+    let live = |gpu: &Arc<WaterGpu>| -> Vec<f64> {
+        let setup = WaterSetup::draft_at(&scene, &resolved, 6.0);
+        let field = setup.field();
+        let mut water = setup.start(gpu.clone(), &field, setup.most);
+        let tick = Duration::from_secs_f64(1.0 / 60.0);
+        let mut next = Instant::now();
+        let mut ms = Vec::new();
+        for k in 0..250 {
+            next += tick;
+            let started = Instant::now();
+            setup.set_inputs(&mut water, &field, setup.most);
+            water.frame();
+            let index = gpu.queue().submit(std::iter::empty());
+            let _ = gpu.device().poll(bpe_gfx::wgpu::PollType::Wait { submission_index: Some(index), timeout: None });
+            if k >= 10 {
+                ms.push(started.elapsed().as_secs_f64() * 1000.0);
+            }
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+        ms
+    };
+    let (p50, p95, most) = spread(&mut live(&gpu));
+    println!("water final: draft 6 px live, alone\tp50 {p50:.2} ms\tp95 {p95:.2} ms\tmost {most:.2} ms");
+    for (name, paced, hold) in [("as Make final makes", false, false), ("paced", true, false), ("held", true, true)] {
+        let (other, other_queue) = bpe_gfx::test_device().unwrap();
+        let other = WaterGpu::new(&other, &other_queue);
+        let progress = Arc::new(MakeProgress::default());
+        progress.paced.store(paced, Ordering::Release);
+        progress.hold.store(hold, Ordering::Release);
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut make = MakeFinal::of(&scene, &resolved, 60.0);
+        make.by_itself = paced;
+        let job = {
+            let (progress, stop, finals) = (progress.clone(), stop.clone(), finals.clone());
+            std::thread::spawn(move || make.make(&other, &finals, &progress, &stop))
+        };
+        let started = Instant::now();
+        while progress.phase.load(Ordering::Acquire) < 1 && started.elapsed() < Duration::from_secs(600) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (p50, p95, most) = spread(&mut live(&gpu));
+        stop.store(true, Ordering::Release);
+        let _ = job.join();
+        println!(
+            "water final: draft 6 px live, beside a make {name}\tp50 {p50:.2} ms\tp95 {p95:.2} ms\tmost {most:.2} ms"
+        );
+        std::fs::remove_dir_all(finals.dir()).ok();
+    }
+    // A make's wall time, unpaced and paced.
+    for paced in [false, true] {
+        let progress = MakeProgress::default();
+        progress.paced.store(paced, Ordering::Release);
+        let make = MakeFinal::of(&scene, &resolved, seconds);
+        let started = Instant::now();
+        make.make(&gpu, &finals, &progress, &AtomicBool::new(false)).unwrap();
+        let wall = started.elapsed().as_secs_f64();
+        let how = if paced { "paced" } else { "unpaced" };
+        println!(
+            "water final: make of {seconds} s, {how}\t{wall:.1} wall seconds\t{:.1} a scene second",
+            wall / seconds
+        );
+        std::fs::remove_dir_all(finals.dir()).ok();
+    }
 }

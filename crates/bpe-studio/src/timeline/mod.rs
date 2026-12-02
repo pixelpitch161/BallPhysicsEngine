@@ -430,7 +430,8 @@ fn final_lane(ui: &mut Ui, studio: &mut Studio, ruler: &Ruler) {
                 if at > from {
                     painter.rect_filled(span(from, at.min(end)), 0.0, style::TEXT.gamma_multiply(0.3));
                 }
-                parts.push(format!("being made, at {}", clock(f64::from(at) / 60.0)));
+                let how = if job.by_itself { "being made by itself" } else { "being made" };
+                parts.push(format!("{how}, at {}", clock(f64::from(at) / 60.0)));
             }
             // (A make of the scene as it was before an edit: none of it is this scene's.)
             Some(_) => parts.push("the scene as it was being made".into()),

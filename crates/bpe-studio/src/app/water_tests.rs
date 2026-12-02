@@ -434,11 +434,65 @@ fn a_balls_scene_has_no_draft() {
     assert!(Studio::headless().water_draft.setup.is_none());
 }
 
+/// Auto draft detail (Water fixes R1): a scene left at its Draft detail plays at 8 px until the
+/// frames played say more, moves only when a play stops (never while playing), and says so.
+#[test]
+fn auto_detail_picks_before_plays_and_says_so() {
+    use crate::water_mode::pace::DraftPace;
+    let mut studio = Studio::headless_water();
+    let cell = |s: &Studio| s.water_draft.setup.as_ref().unwrap().cell;
+    let auto = |s: &Studio| crate::app::auto_words(s.water_draft.setup.as_ref().unwrap());
+    assert_eq!((cell(&studio), auto(&studio)), (8.0, Some(false)), "8 px, Auto");
+    let ctx = egui::Context::default();
+    studio.follow_water_final(&ctx);
+    assert_eq!(studio.water_draft.auto.step, Some(1), "the first pick, knowing nothing of the card: 8 px");
+    assert_eq!(cell(&studio), 8.0);
+    // A play whose slowest second took under half a frame: one finer when it stops.
+    studio.water_draft.pretend_pace = Some(DraftPace::timed_at(8.0, 3, 5.0, 10_000, 16.0));
+    studio.set_playing(true);
+    studio.follow_water_final(&ctx);
+    assert_eq!(cell(&studio), 8.0, "never while playing");
+    studio.set_playing(false);
+    assert_eq!(cell(&studio), 6.0);
+    assert!(studio.water_draft.auto.cost.is_some(), "what the card costs is learned");
+    // Over a frame: back.
+    studio.water_draft.pretend_pace = Some(DraftPace::timed_at(6.0, 1, 20.0, 10_000, 16.0));
+    studio.set_playing(true);
+    studio.set_playing(false);
+    assert_eq!(cell(&studio), 8.0);
+    // A physics edit while paused moves it too, after the frames played before it (6 px was too
+    // slow for these drops, so over a frame now goes coarser).
+    studio.water_draft.pretend_pace = Some(DraftPace::timed_at(8.0, 3, 20.0, 10_000, 16.0));
+    let before = studio.scene.clone();
+    let water = &mut studio.scene.things.get_mut(&ThingId::ROOT).unwrap().slots.get_mut(&SlotId::Water).unwrap();
+    water.params.set("gravity", Value::Vec2([0.0, 3000.0]));
+    studio.after_edit(before);
+    assert_eq!(cell(&studio), 12.0, "the edit's water at the cell moved to");
+    // A fixed detail is as it was.
+    let before = studio.scene.clone();
+    let water = &mut studio.scene.things.get_mut(&ThingId::ROOT).unwrap().slots.get_mut(&SlotId::Water).unwrap();
+    water.params.set("draft_detail", Value::Choice("fine".into()));
+    studio.after_edit(before);
+    assert_eq!((cell(&studio), auto(&studio)), (6.0, None));
+    studio.water_draft.pretend_pace = Some(DraftPace::timed_at(6.0, 3, 2.0, 10_000, 16.0));
+    studio.set_playing(true);
+    studio.set_playing(false);
+    assert_eq!(cell(&studio), 6.0, "Auto alone moves");
+    // A new scene picks again.
+    studio.new_scene(crate::water_mode::NewScene::balls());
+    assert_eq!(studio.water_draft.auto.step, None);
+}
+
 #[test]
 fn the_status_line_counts_the_draft_drops() {
-    assert_eq!(crate::app::water_readout(52_300, 8.0, false), "· Water: 52,300 drops (draft 8 px)");
+    assert_eq!(crate::app::water_readout(52_300, 8.0, false, None), "· Water: 52,300 drops (draft 8 px)");
+    assert_eq!(crate::app::water_readout(52_300, 3.0, false, Some(false)), "· Water: 52,300 drops (draft 3 px, Auto)");
     assert_eq!(
-        crate::app::water_readout(500_000, 12.0, true),
+        crate::app::water_readout(52_300, 2.0, false, Some(true)),
+        "· Water: 52,300 drops (draft 2 px, Auto: the same as the final)"
+    );
+    assert_eq!(
+        crate::app::water_readout(500_000, 12.0, true, None),
         "· Water: 500,000 drops (draft 12 px): the most a draft holds, so the pours have stopped"
     );
 }
