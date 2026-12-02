@@ -61,6 +61,10 @@ impl Studio {
         if stopped && self.water_frames_played() {
             self.retune_water_draft();
         }
+        // So does Auto draft grains in a Sand scene (Sand S2).
+        if stopped && self.sand_frames_played() {
+            self.retune_sand_draft();
+        }
     }
 
     /// Sets the speaker button and listening volume, and remembers them.
@@ -199,6 +203,8 @@ impl Studio {
             _ if self.water() => self.water_next(self.time, dt),
             // (An Army scene has no sound either: its playhead waits for a battle being worked out.)
             _ if self.army() => self.army_next(self.time, dt),
+            // (Nor a Sand scene: its playhead waits for the draft working the sand out.)
+            _ if self.sand() => self.sand_next(self.time, dt),
             Some(job) => job.clock(),
             None => self.time + dt,
         };

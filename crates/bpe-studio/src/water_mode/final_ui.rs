@@ -95,8 +95,10 @@ pub const ROOM_HELP: &str = "When finals made by themselves need more room than 
      removed. Finals made with Make final, or exported, are never removed this way.";
 
 /// The Finals menu: the final made by itself and its room, clear this scene's final or every one,
-/// show the folder, preview a frame.
-fn finals_menu(ui: &mut egui::Ui, studio: &mut Studio) {
+/// show the folder, preview a frame. A Sand scene's toolbar shows it too (Sand S2): the switch, the
+/// room and Clear every final act on Water's finals and Sand's alike, Clear this scene's final on the
+/// Sand scene's, and there is no frame to preview.
+pub(crate) fn finals_menu(ui: &mut egui::Ui, studio: &mut Studio) {
     let response = ui.menu_button("Finals", |ui| {
         let mut on = studio.water_final.by_itself;
         if ui.checkbox(&mut on, "Make the final by itself").on_hover_text(BY_ITSELF_HELP).changed() {
@@ -114,14 +116,22 @@ fn finals_menu(ui: &mut egui::Ui, studio: &mut Studio) {
             }
         });
         ui.separator();
-        let making = studio.water_final.job.is_some();
-        let own = studio.water_final.found.as_ref().is_some_and(|f| f.status.own && f.status.take.is_some());
+        let sand = studio.sand();
+        let making = studio.water_final.job.is_some() || studio.sand_final.job.is_some();
+        let own = match sand {
+            true => studio.sand_final.found.as_ref().is_some_and(|f| f.status.own),
+            false => studio.water_final.found.as_ref().is_some_and(|f| f.status.own && f.status.take.is_some()),
+        };
         let clear = ui
             .add_enabled(own && !making, Button::new("Clear this scene's final"))
             .on_hover_text("Remove this scene's final from the disk. Make final makes it again.")
             .on_disabled_hover_text("This scene has no final to clear (or it is being made).");
         if clear.clicked() {
-            studio.status = match studio.water_final.clear_this() {
+            let cleared = match sand {
+                true => studio.sand_final.clear_this(&studio.water_final.finals),
+                false => studio.water_final.clear_this(),
+            };
+            studio.status = match cleared {
                 Ok(()) => "Cleared this scene's final.".into(),
                 Err(e) => format!("Couldn't clear the final: {e:#}"),
             };
@@ -133,7 +143,10 @@ fn finals_menu(ui: &mut egui::Ui, studio: &mut Studio) {
             .on_hover_text("Remove every scene's final from the disk, to free the room they take.");
         if all.clicked() {
             studio.status = match studio.water_final.clear_all() {
-                Ok(freed) => format!("Cleared every final, freeing {}.", gb(freed)),
+                Ok(freed) => {
+                    studio.sand_final.cleared_all();
+                    format!("Cleared every final, freeing {}.", gb(freed))
+                }
                 Err(e) => format!("Couldn't clear the finals: {e:#}"),
             };
             ui.close();
@@ -146,6 +159,9 @@ fn finals_menu(ui: &mut egui::Ui, studio: &mut Studio) {
             let _ = std::fs::create_dir_all(&dir);
             crate::export_window::open_file(&dir);
             ui.close();
+        }
+        if sand {
+            return;
         }
         let made = studio.water_final.found.as_ref().is_some_and(|f| f.status.take.is_some() && f.status.made > 0);
         let preview = ui

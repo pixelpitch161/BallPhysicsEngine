@@ -22,8 +22,8 @@ pub(super) fn kind_card(
             }
             root_card(ui, inspector, cx, name, edits);
         }
-        // (An Army scene can't be graded yet.)
-        if cx.scene.sim != bpe_core::SimKind::Army {
+        // (An Army or Sand scene can't be graded yet.)
+        if !matches!(cx.scene.sim, bpe_core::SimKind::Army | bpe_core::SimKind::Sand) {
             ui.add_space(6.0);
             grade_summary(ui, inspector, cx, edits);
         }
@@ -206,6 +206,7 @@ pub(super) fn own_grid(
         vary: vary.as_ref(),
         offers: Some(&offers),
         rails: None,
+        knobs: None,
     };
     let out = settings_grid(ui, grid, defs, get, &grid_cx);
     fold_groups(inspector, (id, None), &out.folds);

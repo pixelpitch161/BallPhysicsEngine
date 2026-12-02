@@ -105,9 +105,20 @@ draws exactly as the body did. Natural colours: sand tones under 10 px, stone to
 ### Checks
 
 - `tests/` (each a file): `body`, `grid`, `contact`, `sleep`, `pours`, `repeat`, `take`, `draw` run on lavapipe in a
-  container (sleep about 20 minutes, contact about 14, the rest a few each; `--test-threads=2`). `behaviour` (the
-  sketch's slopes, the same knobs at 2, 4 and 10 px, a mixed pour, rocks steeper) is slow on a software card: run it
-  in `--release`.
+  container (sleep about 20 minutes, the rest a few each; `--test-threads=2`). `behaviour` (the sketch's slopes, the
+  same knobs at different sizes, a mixed pour, rocks steeper) is slow on a software card: run it in `--release`.
+- **Quick and full size** (S2, 2026-12-02): the six slowest checks took 11 to 23 minutes each in the card job's
+  debug build and stretched its test step from about 8 to 30 minutes. Each now runs quick on every pull request and
+  at full size as a measuring run (`*_full_size`, ignored; `sand-card.yml` what `checks`, or the `sand-card-checks`
+  label). Quick: the 28.4 px heaps poured 6 s and left 2 s from two seeds, held within 4 degrees of what they measured
+  on the software card (Beach 20.4, Rocky 24.7: a smaller heap stands lower, rocks the most) and Rocky at least 2
+  degrees steeper (4.3 apart); the same knobs at 5 and 10 px within 8 degrees (23.4 and 26.1 on the software card, 27.2 and 21.1 on the owner's:
+  two seeds read far apart in heaps this small); the mixed pour from
+  one seed, left still 1 s (1.10); the thin wall dropped from 600 px for 60 frames; the knobs at their ends for 60
+  frames with three times the rates and speeds. In release on lavapipe the quick `behaviour` took 13 minutes and
+  `contact` 4 (two at a time); in the card job each quick check takes 4 to 6 minutes (from 11 to 23), and the job's
+  test step went from about 30 minutes to 23 (with Light part 1's checks added). The full-size ones keep the S1
+  numbers below.
 - `draw_pinned` against `tests/golden-sand-draw.txt`, made on the owner's card by "Refresh GPU pictures" only.
 - `look` (ignored): the full-size look check, 1080 x 1920 pictures of the heaps and the hourglass with their 1:1
   quarters and a still heap's two frames and their difference.
@@ -115,9 +126,10 @@ draws exactly as the body did. Natural colours: sand tones under 10 px, stone to
 - CI: `affected.py` sets `sand` when `bpe-sand` is affected; the card job then runs "Sand speed on the owner's card"
   (`continue-on-error`, the `sand pace:` lines in the job summary).
 
-**Sand on the owner's card** (`.github/workflows/sand-card.yml`): `pace`, `clips` or `look` on the owner's card,
-the result as the run's artifact (kept 7 days). Until the workflow is on main it can't be started from Actions; a
-label on the pull request starts it from the branch: `sand-card-pace`, `sand-card-clips`, `sand-card-look`,
+**Sand on the owner's card** (`.github/workflows/sand-card.yml`): `pace`, `clips`, `look` or `checks` (the full-size
+sand checks, one at a time) on the owner's card, the result as the run's artifact (kept 7 days). A workflow change
+can't be started from Actions until it is on main; a label on the pull request starts it from the branch:
+`sand-card-pace`, `sand-card-clips`, `sand-card-look`, `sand-card-checks`,
 `sand-card-finest` (the clip of extremely fine sand), `sand-card-long-pour` (a 1 px heap poured 30 s, a pace line
 every 5 s, `SAND_PACE_EVERY`). Remove and add the label again to run it again. A fork's pull request never runs it.
 
@@ -183,5 +195,87 @@ Water's. The take is about 20 MB a scene second.
 
 1 px sand works and is about as dear as Water in a heap of the size the pace runs pour in 4 s (8.3 s of work a scene
 second), and levels off at 16 to 18 s in a long pour or a full hourglass (about 1.7 times Water). 2 px costs about
-half that. Aedan chooses: keep 1 px as the finest, make the finest 2 px (or 1.5 px), or keep 1 px and hold its scenes
-to fewer grains. Recorded here when he has.
+half that. Aedan chose (2026-12-02 15:24Z): **keep 1 px as the finest**. S2 builds on it.
+
+## Part S2: Sand scenes in the editor (as built)
+
+Plan `docs/superpowers/plans/sand-mode/s2-editor.md` (decisions 1 to 25 are the calls; its ledger's rulings are
+below). Sand is the editor's fourth scene kind: the New scene chooser has a Sand tile.
+
+### The core and the kit
+
+- `bpe-core`: `SimKind::Sand` ("a Sand scene"), four slots after `Squad` (`SandWorld` "Sand world", `Grains`,
+  `SandFeel` "Feel", `SandColour` "Colour"; `SlotId::SAND_ORDER`). `Form` and `Main` are in Water and Sand; `Look`,
+  `Shader` and `Grade` only in Balls and Water. Scene files are format 15.
+- `bpe-kit/src/things/sand/`: the Sand things (`sand`, `sand_spout`, `sand_fill`; no settings of their own) and
+  `new_sand_scene` (decision 19: a box course open at the top, one Beach sand, one Spout at (0, -700), 10 s). A Sand
+  scene's course is Water's own Course, Pieces and Walls with only their Shape card (`add_thing` skips slots the
+  scene kind can't have), always fixed.
+  - `setup.rs`: `SandSetup`, the scene as the engine's inputs at a draft factor 1 to 4 (every Grain size times the
+    factor; a Sand under 3 px true keeps its round draft with corners as rolling). `play_frame` hands each video
+    frame's Spouts (keyframes and Starts/Stops read at the video time, an off spout a Rate of 0), gravity and Speed
+    (slow motion as `frame_scaled`). `print` covers everything decision 5 lists (Colour's Drift included, the palette,
+    Back, Rock and Draft grains not). A spout in rock or with no Sand pours nothing and says why (`IN_ROCK`, `NO_SAND`);
+    the ninth Sand on is left out (`TOO_MANY_SANDS`).
+  - `field.rs`: the course's distances worked out again away from its faces (the carved field holds 48 px at most
+    and reads seams where strokes overlap, which a big grain would feel as shelves). Water's field is untouched.
+  - `neck.rs`: the narrowest neck from the spouts and fills (widest path on a 4 px field, never against gravity);
+    `most_factor` caps the draft where a neck is under 6 draft grains.
+  - `finals.rs`: `SandMake` makes the final at factor 1 into a take in the shared finals folder (`Finals::take_dir`,
+    a `"sand"` tag in the print) with its book `sand.ron` (`SandBook`); `Finals::book` reads either kind's book, so
+    the budget, the 30-day sweep and the by-itself marks see Sand takes. A make resumes its own take from the newest
+    restart point (every 120 frames); a take of the scene as it was is not reused. The engine print is the sand
+    engine's, Sand's own build print (`sand_sources_print.rs`) and Water's (the course is Water's carving).
+- `bpe-kit/src/modules/sand/`: the cards (Sand world, Grains, Feel, Colour, Spout, Fill), `PRESETS`, `preset_of`
+  and `size_name` (Extremely fine under 1.5 px, Fine sand, Sand, Coarse sand, Grit, Gravel, Rocky from 30).
+- `bpe-sand` additions: `Sand::set_gravity` (wakes every grain), the take's head written after every whole second,
+  `TakeWriter::resume`, `TakeReader::open_stored` (the pinned take, no engine check), and `TakeReader::moment`
+  hands the moment it last built back as it is (the stage asks each time it repaints).
+- The pinned take: `bpe-kit/tests/data/sand-take/` (212 grains of 8 px, 2 s, made once by an ignored test) and
+  `sand_take_pinned.rs` against `golden-sand-take.txt`, text only (frame, grains, a hash of poses and looks): how a
+  moment draws is S1's `golden-sand-draw`, so S2 has no card picture of its own.
+- `full_size_look.rs` has the four sand scenes (`sand-extremely-fine`, `sand-beach`, `sand-gravel`, `sand-rocky`).
+
+### The editor (`bpe-studio/src/sand_mode/`)
+
+- `draft.rs`: the draft on a thread on the window's card, a frame at a time under the body's lock (the thread waits
+  for each frame's card work with the lock let go), restart copies every 120 frames so going back is exact, and the
+  playhead at most 6 frames past the draft where no final is made. `auto.rs`: Auto's factor (first pick 8 px, else
+  4 times; moves only after a play or before a paused physics edit, Water's `move_after`), capped by the neck
+  (found on a 2 px field in the editor, keyed by the course, sources and gravity).
+- `stage.rs`, `tools.rs`: the stage laid out as Water's and sharing its state (`studio.water_stage`) and course
+  tools; Spout (a click places one) and Fill (a click places a box, a drag draws its outline) with their markers and
+  handles (Water's Pour and Fill handles). The strip's right end says what the draft is ("draft, grains 3 times
+  bigger", "draft at true size: the final's own sand", "not 4: an opening is only 40 px wide, so the draft plays
+  slower"); while playing, the grains and how fast the draft plays.
+- `picture.rs`: `SandDraw` draws the draft, or the final's take moment where it is made (drawn by the draft body's
+  own drawing, only while that body is the scene's current setup).
+- `final_job.rs`, `final_ui.rs`: `SandFinal` beside `WaterFinal`, on R1's folder, switch, budget, quiet time and
+  rules (`FinalJob` is generic over its result). The Finals menu's switch, budget and Clear act on both; a Sand
+  scene hides Preview final frame and has no timeline Final lane (the status line and the stage show the final).
+  The room a final needs is 64 bytes a grain a second until a make has measured a second of its own. Opening
+  another scene stops the Sand final, by hand or by itself, and keeps its half-made take (it isn't put aside as
+  an edit's is). Where the final is made the playhead plays at real time; past it, it waits for the draft.
+- The inspector: a Sand's Grains and Feel sliders are knobs (`widgets::Knob` through the grid's `knobs` hook: Grain
+  size on a log rail, words at the rail's ends, a readout under the rail) and a Start from row of the seven presets
+  sets the six knobs on every selected Sand in one undo step (`Edit::SandPreset`), the matched preset picked. Saved
+  feels (`SAVED_FEELS`) follow, none yet. A Sand scene's root shows Video and Sand world; no Effects, Grade,
+  export, Video mode, sound or lights (each says so).
+
+### Rulings made in S2 (the plan's ledger)
+
+- The course's field is worked out again for sand and the neck finder works out its own clearance: a carved
+  field's seams and 48 px band would be walls for big grains.
+- Colour's Drift is physics (the take keeps each grain's colour level); the palette is look only.
+- No free-room check before a Sand make (takes are small); a take folder that isn't this scene's usable own is
+  emptied before a fresh make, and the sweep skips locked takes (Water's too).
+- A Sand final is remade when Water's engine changes (the course is Water's carving), never the other way round.
+- The pinned take keeps only its text golden; the card check runs only for drawing changes (Aedan via the
+  coordinator, 2026-12-02 16:21Z).
+- A Spout and a Fill show Position only (a spout aims by its Aim, a fill's shape is its card's).
+- The draft factor carries why it is what it is (`DraftFactor { factor, auto, capped }`), and Auto keeps its own
+  pick past the cap so the words can say what the opening holds it to.
+- The Sand stage shares the Water stage's state and calls Water's course tools directly, and the course preview
+  while carving is worked out on a thread past Water's limit, as Water's.
+- A knob's readout sits under its rail (the label column is too narrow); `Edit::SandPreset` carries a `SandKind`
+  so saved feels use the same edit.

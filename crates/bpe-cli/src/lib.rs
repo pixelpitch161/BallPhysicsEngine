@@ -247,14 +247,17 @@ pub fn resolve_encoder(choice: Encoder, ffmpeg: &Path) -> Encoder {
 
 /// What the renderer says of an Army scene (Army mode part B): it plays in the editor only.
 pub const NO_ARMY_EXPORT: &str = "Army scenes can't be saved as a video yet. That comes in a later update.";
+/// What exporting a Sand scene says (Sand S2).
+pub const NO_SAND_EXPORT: &str = "Sand scenes can't be saved as a video yet. That comes in a later update.";
 
-/// Refuses, in plain words, a scene this version can't make a video or a picture of: an Army
-/// scene. Every way into the renderer asks first.
+/// Refuses, in plain words, a scene this version can't make a video or a picture of: an Army or a
+/// Sand scene. Every way into the renderer asks first.
 pub fn check_exportable(scene: &Scene) -> anyhow::Result<()> {
-    if scene.sim == bpe_core::SimKind::Army {
-        bail!(NO_ARMY_EXPORT);
+    match scene.sim {
+        bpe_core::SimKind::Army => bail!(NO_ARMY_EXPORT),
+        bpe_core::SimKind::Sand => bail!(NO_SAND_EXPORT),
+        bpe_core::SimKind::Balls | bpe_core::SimKind::Water => Ok(()),
     }
-    Ok(())
 }
 
 /// [`check_exportable`] for every scene kept in `video`.
@@ -1059,6 +1062,8 @@ mod tests {
             bpe_core::video::KeptScene { name: "Battle".into(), colour: bpe_core::TrackColour::TEAL, scene: army };
         video.scenes.insert(bpe_core::video::KeptId(1), kept);
         assert_eq!(check_video_exportable(&video).unwrap_err().to_string(), NO_ARMY_EXPORT);
+        let sand = bpe_kit::things::sand::new_sand_scene(&kit.registry, "");
+        assert_eq!(check_exportable(&sand).unwrap_err().to_string(), NO_SAND_EXPORT);
     }
 
     #[test]

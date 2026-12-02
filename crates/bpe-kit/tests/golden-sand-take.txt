@@ -1,0 +1,5 @@
+# frame	grains	poses and looks
+0	0	4d25767f9dce13f5
+59	174	9d14c29b4d1c2ac2
+60	176	fb12551598f88e70
+119	212	c92fd36b95386e08

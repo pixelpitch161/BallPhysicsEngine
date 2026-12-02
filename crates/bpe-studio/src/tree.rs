@@ -1051,6 +1051,10 @@ enum Icon {
     Specks,
     /// A Text: a capital T.
     Letter,
+    /// A Sand Spout: a funnel pouring.
+    Funnel,
+    /// A Sand Fill: a heap.
+    Heap,
     /// Anything else.
     Diamond,
 }
@@ -1075,6 +1079,9 @@ fn icon_shape(kind: &str) -> Icon {
         bpe_kit::things::water::FORCE => Icon::Specks,
         bpe_kit::things::water::LAMP => Icon::Lamp,
         bpe_kit::things::army::SQUAD => Icon::Specks,
+        bpe_kit::things::sand::SAND => Icon::Specks,
+        bpe_kit::things::sand::SPOUT => Icon::Funnel,
+        bpe_kit::things::sand::FILL => Icon::Heap,
         _ => Icon::Diamond,
     }
 }
@@ -1137,6 +1144,28 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, ink: C
             for (x, y, size) in specks {
                 painter.circle_filled(c + Vec2::new(x, y) * r, size * r, ink);
             }
+        }
+        Icon::Funnel => {
+            let top = vec![
+                c + Vec2::new(-r * 1.0, -r * 0.95),
+                c + Vec2::new(r * 1.0, -r * 0.95),
+                c + Vec2::new(r * 0.22, r * 0.05),
+                c + Vec2::new(-r * 0.22, r * 0.05),
+            ];
+            painter.add(egui::Shape::convex_polygon(top, ink, Stroke::NONE));
+            for (x, y) in [(0.0, 0.45), (-0.2, 0.8), (0.22, 0.95)] {
+                painter.circle_filled(c + Vec2::new(x, y) * r, r * 0.13, ink);
+            }
+        }
+        Icon::Heap => {
+            let heap = vec![
+                c + Vec2::new(-r * 1.05, r * 0.75),
+                c + Vec2::new(-r * 0.45, -r * 0.1),
+                c + Vec2::new(0.0, -r * 0.45),
+                c + Vec2::new(r * 0.45, -r * 0.1),
+                c + Vec2::new(r * 1.05, r * 0.75),
+            ];
+            painter.add(egui::Shape::convex_polygon(heap, ink, Stroke::NONE));
         }
         Icon::Letter => {
             let bar = Rect::from_center_size(c + Vec2::new(0.0, -r * 0.8), Vec2::new(r * 2.0, r * 0.45));

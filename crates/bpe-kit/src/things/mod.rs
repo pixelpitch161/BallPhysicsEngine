@@ -10,6 +10,7 @@ pub mod liquid;
 pub mod particles;
 pub mod point;
 pub mod rig;
+pub mod sand;
 pub mod scene;
 pub mod shape;
 pub mod text;

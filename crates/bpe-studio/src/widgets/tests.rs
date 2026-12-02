@@ -255,6 +255,7 @@ fn balls_grid(keyed: bool) -> egui_kittest::Harness<'static, State> {
                     vary: None,
                     offers: None,
                     rails: None,
+                    knobs: None,
                 };
                 let got = settings_grid(ui, "g", defs, |k| state.values[k].clone(), &cx);
                 for (key, value) in got.changes {
@@ -468,6 +469,7 @@ fn open_grid(defs: &'static [SettingDef]) -> egui_kittest::Harness<'static> {
                 vary: None,
                 offers: None,
                 rails: None,
+                knobs: None,
             };
             settings_grid(ui, "g", defs, |k| value(k).unwrap(), &cx);
         });
@@ -526,6 +528,7 @@ fn a_section_with_no_shown_rows_has_no_heading() {
             vary: None,
             offers: None,
             rails: None,
+            knobs: None,
         };
         settings_grid(ui, "g", defs, |k| value(k).unwrap(), &cx);
     });
@@ -778,7 +781,7 @@ fn a_dropdown_offers_only_the_choices_that_fit() {
                 let name = ui.label(def.label).id;
                 // A light in a shape: its middle or its edge.
                 let offers = |c: &str| matches!(c, "the_middle" | "the_edge");
-                widget(ui, def, def.unit, v, name, egui::Id::unique("bar"), choices, false, Some(&offers));
+                widget(ui, def, def.unit, v, name, egui::Id::unique("bar"), choices, false, Some(&offers), false);
             },
             Value::Choice("the_middle".into()),
         );
@@ -805,7 +808,7 @@ fn widget_harness(def: SettingDef, value: Value) -> egui_kittest::Harness<'stati
                 put(ui.ctx(), Some(SettingSnap { length: 60.0, angle: 15.0 }));
                 let name = ui.label(def.label).id;
                 let unit = def.unit;
-                widget(ui, &def, unit, v, name, egui::Id::unique("bar"), choices, false, None);
+                widget(ui, &def, unit, v, name, egui::Id::unique("bar"), choices, false, None, false);
             },
             value,
         );

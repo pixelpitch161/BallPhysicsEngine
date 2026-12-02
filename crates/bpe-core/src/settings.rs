@@ -167,6 +167,14 @@ pub const SECTION_ORDER: &[&str] = &[
     // An Army scene's cards (Army mode part B).
     "Battle",
     "Squad",
+    // A Sand scene's cards (Sand S2).
+    "Sand",
+    "Draft",
+    "Back and rock",
+    "Grains",
+    "Feel",
+    "Sand colours",
+    "Spout",
 ];
 
 /// The sections that stay folded until opened.

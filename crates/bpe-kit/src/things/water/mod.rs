@@ -57,6 +57,8 @@ pub struct WaterKind {
     /// What the editor calls its slots, where a slot's own name doesn't fit (a placed thing's one
     /// card is called after the thing).
     label: &'static [(SlotId, &'static str)],
+    /// It goes in Sand scenes too (the Course, Pieces and Walls: a Sand scene's course, Sand S2).
+    also_sand: bool,
 }
 
 impl ThingKind for WaterKind {
@@ -97,7 +99,7 @@ impl ThingKind for WaterKind {
         self.label.iter().find(|(s, _)| *s == slot).map_or(slot.name(), |(_, label)| label)
     }
     fn in_sim(&self, sim: SimKind) -> bool {
-        sim == SimKind::Water
+        sim == SimKind::Water || (self.also_sand && sim == SimKind::Sand)
     }
 }
 
@@ -116,6 +118,7 @@ fn kinds() -> [WaterKind; 8] {
         slots: MAIN,
         default_slots: MAIN,
         label: &[],
+        also_sand: false,
     };
     [
         WaterKind {
@@ -128,6 +131,7 @@ fn kinds() -> [WaterKind; 8] {
             slots: &[SlotId::Form, SlotId::Material],
             default_slots: &[SlotId::Form, SlotId::Material],
             label: &[(SlotId::Form, "Carving"), (SlotId::Material, "Rock")],
+            also_sand: true,
         },
         WaterKind {
             id: PIECE,
@@ -139,6 +143,7 @@ fn kinds() -> [WaterKind; 8] {
             slots: SOLID,
             default_slots: SOLID,
             label: &[(SlotId::Form, "Shape")],
+            also_sand: true,
         },
         WaterKind {
             id: WALL,
@@ -150,6 +155,7 @@ fn kinds() -> [WaterKind; 8] {
             slots: SOLID,
             default_slots: SOLID,
             label: &[(SlotId::Form, "Line")],
+            also_sand: true,
         },
         WaterKind {
             id: LIQUID,
@@ -161,6 +167,7 @@ fn kinds() -> [WaterKind; 8] {
             slots: &[SlotId::Feel, SlotId::Look, SlotId::Mixing, SlotId::Heat],
             default_slots: &[SlotId::Feel, SlotId::Look, SlotId::Mixing],
             label: &[],
+            also_sand: false,
         },
         placed(
             POUR,
@@ -464,10 +471,14 @@ mod tests {
         let mut balls = crate::new_studio_scene(&reg);
         let mut water = new_water_scene(&reg, "");
         for kind in reg.things().filter(|k| !["scene", "camera", COURSE].contains(&k.id())) {
+            let sand = crate::things::sand::KINDS.contains(&kind.id());
             let in_water = KINDS.contains(&kind.id()) || kind.id() == "folder";
-            let in_balls = !KINDS.contains(&kind.id()) && !crate::things::army::KINDS.contains(&kind.id());
+            let in_balls = !KINDS.contains(&kind.id()) && !crate::things::army::KINDS.contains(&kind.id()) && !sand;
+            // A Sand scene's own kinds, its course (Water's Course, Pieces and Walls) and folders.
+            let in_sand = sand || [PIECE, WALL, "folder"].contains(&kind.id());
             assert_eq!(kind.in_sim(SimKind::Water), in_water, "{}", kind.id());
             assert_eq!(kind.in_sim(SimKind::Balls), in_balls, "{}", kind.id());
+            assert_eq!(kind.in_sim(SimKind::Sand), in_sand, "{}", kind.id());
             assert_eq!(
                 crate::add_thing(&mut water, &reg, kind.id(), ThingId::ROOT).is_ok(),
                 in_water,

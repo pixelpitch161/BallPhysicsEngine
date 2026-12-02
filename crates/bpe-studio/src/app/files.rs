@@ -21,9 +21,11 @@ impl Studio {
         // what the card costs; the finals an edit stopped were the last scene's.)
         if self.playing {
             self.water_frames_played();
+            self.sand_frames_played();
         }
         self.water_draft.auto.forget_scene();
         self.water_final.superseded.clear();
+        self.sand_final.superseded.clear();
         self.scene = scene;
         self.path = path;
         self.history = History::default();
@@ -65,6 +67,13 @@ impl Studio {
         // of its drag and picture but keeps its side, piece and switch.
         self.army_stage.for_new_scene(self.panels.inspector.render.as_ref());
         self.army_run.set(bpe_kit::things::army::setup_of(&self.scene, &self.resolved));
+        self.sand_stage.for_new_scene();
+        // (A Sand final of the scene before, by hand or by itself, goes no further.)
+        self.sand_final.stale = true;
+        self.sand_final.stop_make();
+        // The sand starts over for the new scene (and stops for any other kind).
+        let sand = self.sand_run.setup_of(&self.scene, &self.resolved, true);
+        self.sand_run.set(sand, self.panels.inspector.render.as_ref());
         self.follow = follow_of(ball, ball_resolved);
         self.light_probe = light_probe_of(ball, ball_resolved, &self.follow);
         self.revision += 1;
@@ -96,12 +105,14 @@ impl Studio {
                 bpe_kit::things::water::start_water_scene_in(reg, new.look, new.room, &new.name)
             }
             bpe_core::SimKind::Army => bpe_kit::things::army::new_army_scene(reg, &new.name),
+            bpe_core::SimKind::Sand => bpe_kit::things::sand::new_sand_scene(reg, &new.name),
         };
         self.replace_scene(scene, None);
         self.status = match new.sim {
             bpe_core::SimKind::Balls => "Started a new scene.".into(),
             bpe_core::SimKind::Water => "Started a new Water scene.".into(),
             bpe_core::SimKind::Army => crate::army_mode::NEW_ARMY_SCENE.into(),
+            bpe_core::SimKind::Sand => crate::sand_mode::NEW_SAND_SCENE.into(),
         };
     }
 

@@ -46,6 +46,8 @@ mod panels;
 mod playing;
 mod problems;
 mod runs;
+#[cfg(test)]
+mod sand_tests;
 mod shortcuts;
 #[cfg(test)]
 mod tests;
@@ -129,6 +131,7 @@ pub(crate) enum Centre {
     Video,
     Water,
     Army,
+    Sand,
     Preview,
 }
 
@@ -253,6 +256,12 @@ pub struct Studio {
     pub army_stage: crate::army_mode::ArmyStage,
     /// An Army scene's battle: its setup and the thread working it out.
     pub army_run: crate::army_mode::run::ArmyRun,
+    /// A Sand scene's stage (Sand S2).
+    pub sand_stage: crate::sand_mode::SandStage,
+    /// A Sand scene's draft: its setup, the thread playing it on the window's card, its picture.
+    pub sand_run: crate::sand_mode::draft::SandRun,
+    /// A Sand scene's final: found in the finals folder, made by hand or by itself (Sand S2).
+    pub sand_final: crate::sand_mode::final_job::SandFinal,
     pub panels: Panels,
     /// The editor's grid over the preview and whether drags snap to it.
     pub grid: Grid,
@@ -478,6 +487,14 @@ impl Studio {
         Self::with_scene(kit, scene)
     }
 
+    /// The state without a window for tests, open on a new Sand scene.
+    #[cfg(test)]
+    pub fn headless_sand() -> Self {
+        let kit = Arc::new(bpe_sound::kit());
+        let scene = bpe_kit::things::sand::new_sand_scene(&kit.registry, "");
+        Self::with_scene(kit, scene)
+    }
+
     /// The state without a window for tests: the test scene with an arena and a ball.
     #[cfg(test)]
     pub fn headless() -> Self {
@@ -507,6 +524,9 @@ impl Studio {
         let water_setup = crate::water_mode::draft::WaterRun::default().setup_of(&scene, &resolved).map(Arc::new);
         let mut army_run = crate::army_mode::run::ArmyRun::default();
         army_run.set(bpe_kit::things::army::setup_of(&scene, &resolved));
+        let mut sand_run = crate::sand_mode::draft::SandRun::default();
+        let sand = sand_run.setup_of(&scene, &resolved, true);
+        sand_run.set(sand, None);
         Self {
             saved: scene.clone(),
             scene,
@@ -539,6 +559,9 @@ impl Studio {
             water_final: crate::water_mode::final_job::WaterFinal::new(finals_folder()),
             army_stage: Default::default(),
             army_run,
+            sand_stage: Default::default(),
+            sand_run,
+            sand_final: Default::default(),
             panels: Panels::default(),
             grid: Grid::default(),
             preview_mode: Default::default(),
@@ -625,6 +648,8 @@ impl Studio {
             Centre::Water
         } else if self.army() {
             Centre::Army
+        } else if self.sand() {
+            Centre::Sand
         } else {
             Centre::Preview
         }
@@ -838,6 +863,10 @@ impl eframe::App for Studio {
                 centre.show(ui, |ui| crate::army_mode::stage(ui, self));
                 preview::Outcome::default()
             }
+            Centre::Sand => {
+                centre.show(ui, |ui| crate::sand_mode::stage(ui, self));
+                preview::Outcome::default()
+            }
             Centre::Preview => centre.show(ui, |ui| preview::show(ui, frame, self)).inner,
         };
         if self.no_dialog() {
@@ -868,6 +897,7 @@ impl eframe::App for Studio {
             ctx.request_repaint();
         }
         self.follow_water_final(&ctx);
+        self.follow_sand_final(&ctx);
         let base_dir = self.base_dir();
         let settings = self.settings();
         if video_mode {
@@ -1044,9 +1074,12 @@ impl Studio {
             Some(ToolbarClick::Redo) if self.in_video_mode() => _ = self.video_redo(),
             Some(ToolbarClick::Undo) => _ = self.undo(),
             Some(ToolbarClick::Redo) => _ = self.redo(),
-            // (Ctrl+E too: an Army scene can't be made into a video yet.)
+            // (Ctrl+E too: an Army or Sand scene can't be made into a video yet.)
             Some(ToolbarClick::Export) if self.army() && !self.in_video_mode() => {
                 self.status = bpe_cli::NO_ARMY_EXPORT.into();
+            }
+            Some(ToolbarClick::Export) if self.sand() && !self.in_video_mode() => {
+                self.status = bpe_cli::NO_SAND_EXPORT.into();
             }
             Some(ToolbarClick::Export) => self.panels.export.open = true,
             None => {}
@@ -1099,7 +1132,7 @@ pub fn lighting_readout(lights: usize, ms: Option<f32>) -> String {
 }
 
 /// `count` with a comma every three digits.
-fn grouped(count: usize) -> String {
+pub(crate) fn grouped(count: usize) -> String {
     let digits = count.to_string();
     let mut grouped = String::new();
     for (i, c) in digits.chars().enumerate() {

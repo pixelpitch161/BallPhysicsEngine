@@ -15,3 +15,12 @@ pub const BALLS: [Color32; 3] = [
 ];
 /// What is behind a Water scene's course.
 pub const WATER_BACK: Color32 = Color32::from_rgb(0x12, 0x16, 0x1d); // scene colour
+/// A Sand scene's back and rock (the Sand world card's own colours).
+pub const SAND_BACK: Color32 = Color32::from_rgb(0x14, 0x12, 0x16); // scene colour
+pub const SAND_ROCK: Color32 = Color32::from_rgb(0x4b, 0x48, 0x50); // scene colour
+/// Beach sand's grains, light to dark.
+pub const SAND_GRAINS: [Color32; 3] = [
+    Color32::from_rgb(0xe3, 0xc8, 0x92), // scene colour
+    Color32::from_rgb(0xc9, 0xa8, 0x6c), // scene colour
+    Color32::from_rgb(0xa8, 0x86, 0x52), // scene colour
+];
