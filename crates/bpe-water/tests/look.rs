@@ -1510,8 +1510,8 @@ fn a_lamp_lights_the_rocks_face_across_its_lit_side() {
     let rim = d.draw(View::screen(0.25), &look);
     let (in60, in140, hidden) = (Vec2::new(-310.0, -100.0), Vec2::new(-390.0, -100.0), Vec2::new(310.0, -100.0));
     let (lit60, lit140, dark60) = (luma(takes.at(in60)), luma(takes.at(in140)), luma(rim.at(in60)));
-    assert!(lit60 > dark60 + 40.0, "60 px in is lit: {lit60} against {dark60} with Takes light 0");
-    assert!(lit140 < lit60 - 8.0 && lit140 > dark60 + 15.0, "140 px in less: {lit140} (60 px in {lit60})");
+    assert!(lit60 > dark60 + 30.0, "60 px in is lit: {lit60} against {dark60} with Takes light 0");
+    assert!(lit140 < lit60 - 8.0 && lit140 > dark60 + 6.0, "140 px in less: {lit140} (60 px in {lit60})");
     let behind = luma(takes.at(hidden));
     assert!(behind < dark60 + 8.0, "rock the lamp can't see stays dark: {behind} against {dark60}");
 }
@@ -1568,6 +1568,27 @@ fn a_glow_lights_a_pieces_face() {
     assert!(lit > unlit + 25.0, "the piece's face 40 px in takes the glow: {lit} against {unlit}");
 }
 
+/// Test 38: A piece lit from above, in the default Rock (its shine on), is lit at its top and darker at its
+/// foot: the light its face takes lights only its colour, and its shine comes from its rim, so it doesn't wash
+/// the piece where its nearest face is in shadow.
+#[test]
+fn a_pieces_shine_comes_only_from_its_lit_rim() {
+    let Some(gpu) = card() else { return };
+    let mut field = boxed(&[]);
+    let piece = Part {
+        solids: vec![Solid::rect(Vec2::new(-150.0, -40.0), Vec2::new(150.0, 40.0), true, 0.0)],
+        cut: vec![],
+        wetting: 1.0,
+    };
+    field.add_part(&piece, 1, 12.0);
+    let mut look = dark(vec![point(Vec2::new(0.0, -400.0))], Quality::Good);
+    look.solids = vec![MaterialLook::default()];
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    let pic = d.draw(View::screen(0.25), &look);
+    let (top, foot) = (luma(pic.at(Vec2::new(0.0, -25.0))), luma(pic.at(Vec2::new(0.0, 25.0))));
+    assert!(top > foot + 15.0, "the top, by its lit face, is lit more than the foot: {top} against {foot}");
+}
+
 /// How long a picture of a lit course with rock round its rooms takes at Best (R6's speed: the face light
 /// marches the rock that takes light too). Prints the time a picture at half size takes, with the rock taking
 /// light and with its Takes light at 0 (no face marches, near what it cost before R6). By hand, and in the card
@@ -1586,10 +1607,9 @@ fn look_speed_with_rock() {
     let mut look = dark(vec![warm(-200.0, 70.0), warm(200.0, 110.0)], Quality::Best);
     look.light.bounce = 0.4;
     look.light.ambient = 0.12;
-    look.solids = vec![MaterialLook::default()];
     let mut d = Drawn::new(&gpu, &field, &drops);
     let took = d.look.draw_many(&d.stored.buffers(), &View::screen(0.5), &look, 10).as_secs_f64() * 1000.0;
-    look.solids[0].takes_light = 0.0;
+    look.rock.takes_light = 0.0;
     let without = d.look.draw_many(&d.stored.buffers(), &View::screen(0.5), &look, 10).as_secs_f64() * 1000.0;
     eprintln!(
         "look_speed_with_rock: {took:.1} ms a picture at Best, {without:.1} ms with Takes light 0 ({} drops)",

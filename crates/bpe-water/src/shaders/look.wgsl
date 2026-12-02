@@ -219,14 +219,21 @@ const CONE_STEPS: i32 = 48;
 // The spread pyramid's openness of glass.
 const GLASS_OPEN: f32 = 0.7;
 // A solid's face takes a lamp's light by `exp(-t / soak)`, `t` how far the light comes through the
-// solid to it: `soak` is this share of the lamp's Reach (150 world px at the default 600).
-const FACE_SOAK: f32 = 0.25;
+// solid to it: `soak` is this share of the lamp's Reach (60 world px at the default 600).
+const FACE_SOAK: f32 = 0.1;
 // The same for the spread light on a face (world px).
-const FILL_SOAK: f32 = 120.0;
+const FILL_SOAK: f32 = 60.0;
 // A face takes nothing past this many soaks of solid.
 const SOAKS: f32 = 4.0;
-// How much of the light falling on the back it gives off into the room (the rest comes toward you).
+// The face's light deep in a solid is read blurred over this share of how deep it is (world px), at most
+// FACE_BLUR_MOST: light that came further through the solid is softer, and a shadow's edge in it is no
+// step of the light map's texels.
+const FACE_BLUR: f32 = 0.25;
+const FACE_BLUR_MOST: f32 = 16.0;
+// How much of the light falling on the back it gives off into the room, in its own colour (R6's fill).
 const BACK_BOUNCE: f32 = 0.5;
+// A back darker than this (its brightest channel) throws less than its colour's full share.
+const BACK_HUE_FLOOR: f32 = 0.05;
 // The surface's bend and depth are read from the ladder at about this blur (world px).
 const SMOOTH_SURFACE: f32 = 24.0;
 // The least splat radius, picture px (plain's `LEAST_R`).
@@ -1107,20 +1114,30 @@ fn lamp_light(n: u32, p: vec2<f32>, texel: f32, face: bool) -> LampLight {
         var start = p;
         var through = 1.0;
         if face && shadows {
-            let out_at = come_out(p, to, min(far, SOAKS * soak), texel);
+            // A Sun's light comes in through the course's rock (`sun_way_in`): its face is lit as the open
+            // its ray comes out into, however deep (no soak, so rock under a room and beside it meet).
+            let sun_rock = kind == 2u && owner_at(p) == 0u;
+            let most = select(min(far, SOAKS * soak), far, sun_rock);
+            let out_at = come_out(p, to, most, texel);
             if out_at >= far {
-                // It never comes out: a Sun's light comes in through this rock (all of it reaches the
-                // face); a lamp inside the solid lights nothing.
-                if kind != 2u {
+                // It never comes out before the lamp: a Sun's light comes in through this rock (all of
+                // it reaches the face); a lamp just past the face (its last step went past it) lights
+                // it from where it is; a lamp inside the solid lights nothing.
+                if kind == 2u {
+                    far = 0.0;
+                } else if far < SOAKS * soak && field_at(p + to * far) >= 0.0 {
+                    start = p + to * far;
+                    through = exp(-far / soak);
+                    far = 0.0;
+                } else {
                     continue;
                 }
-                far = 0.0;
-            } else if out_at >= SOAKS * soak {
+            } else if out_at >= most {
                 continue;
             } else {
                 start = p + to * out_at;
                 far -= out_at;
-                through = exp(-out_at / soak);
+                through = select(exp(-out_at / soak), 1.0, sun_rock);
             }
         }
         let ray = march(start, to, far, texel, shadows, k, seen, kind == 2u);
@@ -1168,13 +1185,17 @@ fn fs_light(in: FullOut) -> LightOut {
         out.l = vec4<f32>(0.0);
         out.d = vec4<f32>(0.0);
         out.f = vec4<f32>(0.0);
-        // The light the face takes here, in the shot's map (none where the solid takes none).
-        if lb.lo.w < 0.5 {
+        // The light the face takes here, in the shot's map: only in the picture (and the blur's reach
+        // round it), where it is read. A solid that takes none is left out of it (weight 0), so the
+        // light of rock beside it isn't pulled down where they meet.
+        let margin = vec2<f32>(FACE_BLUR_MOST + 2.0 * texel);
+        let seen_lo = u.view.xy - margin;
+        let seen_hi = u.view.xy + vec2<f32>(u.size.xy) / u.view.z + margin;
+        let seen = all(p >= seen_lo) && all(p <= seen_hi);
+        if lb.lo.w < 0.5 && seen && lu.materials[owner_at(p)].edge.w > 0.0 {
             var face = vec3<f32>(0.0);
-            if lu.materials[owner_at(p)].edge.w > 0.0 {
-                for (var n = 0u; n < lu.counts.y; n++) {
-                    face += lamp_light(n, p, texel, true).light;
-                }
+            for (var n = 0u; n < lu.counts.y; n++) {
+                face += lamp_light(n, p, texel, true).light;
             }
             out.r = vec4<f32>(face, 1.0);
         }
@@ -1234,9 +1255,13 @@ fn fs_spread_in(in: FullOut) -> @location(0) vec4<f32> {
         let liquid_colour = tint.rgb / max(tint.a, 1e-4);
         let solid = 1.0 - o;
         let solid_colour = lu.materials[owner_at(p)].colour.rgb;
-        // (The back, where no liquid covers it, throws its share into the room: R6's fill light.)
-        let back = max(o - liquid, 0.0) * BACK_BOUNCE;
-        e += lu.light.y * lit * (liquid * liquid_colour + solid * solid_colour + back * back_albedo(p));
+        // (The back, where no liquid covers it, throws its share into the room: R6's fill light. It throws
+        // its colour, not its darkness, so a dark rock back fills a room as a pale one does, and only
+        // what the Ambient, the light from all round, leaves dark: a fully lit room takes none.)
+        let albedo = back_albedo(p);
+        let hue = albedo / max(max(albedo.r, max(albedo.g, albedo.b)), BACK_HUE_FLOOR);
+        let back = max(o - liquid, 0.0) * BACK_BOUNCE * clamp(1.0 - lu.light.x, 0.0, 1.0);
+        e += lu.light.y * lit * (liquid * liquid_colour + solid * solid_colour + back * hue);
     }
     return vec4<f32>(e, liquid);
 }
@@ -1333,7 +1358,14 @@ fn fs_spread_gather(in: FullOut) -> SpreadOut {
     }
     let c = 1.0 - o;
     if c > 0.0 && all(p >= lu.course.xy) && all(p <= lu.course.zw) {
-        out.face = vec4<f32>(gathered(p, base, true) * c, c);
+        // (Its middle in the open or in glass: its cones come out at once, as the open's.)
+        var face = vec3<f32>(0.0);
+        if (field_at(p) >= 0.0 || glass_at(p)) && o > 0.0 {
+            face = out.open.rgb / o;
+        } else {
+            face = gathered(p, base, true);
+        }
+        out.face = vec4<f32>(face * c, c);
     }
     return out;
 }
@@ -1377,13 +1409,24 @@ fn spread_at(p: vec2<f32>) -> vec3<f32> {
     return select(vec3<f32>(0.0), s.rgb / max(s.a, 1e-3), s.a > 1e-3);
 }
 
-// The lamps' light a solid's face takes at world point `p` (inside it), between the shot's texels
-// inside solids.
-fn face_light_at(p: vec2<f32>) -> vec3<f32> {
+// The lamps' light a solid's face takes at world point `p` (inside it, `deep` from its nearest face),
+// between the shot's texels inside solids that take light, read blurred by how deep it is (FACE_BLUR):
+// the centre and four points round it.
+fn face_light_at(p: vec2<f32>, deep: f32) -> vec3<f32> {
     if lu.shot.w < 0.5 {
         return vec3<f32>(0.0);
     }
-    let l = bilinear0(lface, (p - lu.shot.xy) / lu.shot.z - 0.5, 0);
+    let r = min(FACE_BLUR * deep, FACE_BLUR_MOST);
+    var l = bilinear0(lface, (p - lu.shot.xy) / lu.shot.z - 0.5, 0);
+    if r > 0.5 * lu.shot.z {
+        // (A rotated grid, so a straight edge in the light is blurred evenly whichever way it runs.)
+        let a = vec2<f32>(0.5 * r, r);
+        let b = vec2<f32>(r, -0.5 * r);
+        for (var i = 0; i < 4; i++) {
+            let off = select(select(-b, b, i == 1), select(-a, a, i == 2), i >= 2);
+            l += bilinear0(lface, (p + off - lu.shot.xy) / lu.shot.z - 0.5, 0);
+        }
+    }
     return select(vec3<f32>(0.0), l.rgb / max(l.a, 1e-3), l.a > 1e-3);
 }
 
@@ -2035,10 +2078,12 @@ fn composed(in: FullOut) -> Composed {
         var face_l = vec3<f32>(0.0);
         var face_s = vec3<f32>(0.0);
         if takes > 0.0 {
-            face_l = takes * select(face_light_at(w), light_at(w), kind == 1u);
+            face_l = takes * select(face_light_at(w, deep_in), light_at(w), kind == 1u);
             face_s = takes * select(face_spread_at(w), spread_at(w), kind == 1u);
         }
-        let lit = max(light_at(at_face) * fade, face_l);
+        // (The rim's light, from its nearest face, gives the highlight and glass's edge: the face's light
+        // comes from no one way, so it lights only the face's colour, by how much the face looks at you.)
+        let lit = light_at(at_face) * fade;
         let spread_lit = max(spread_at(w + n * (deep_in + 1.5 * lu.spread.z)) * fade, face_s);
         let l3 = lamp_3d(light_way_at(at_face));
         var normal = vec3<f32>(0.0, 0.0, 1.0);
@@ -2048,7 +2093,7 @@ fn composed(in: FullOut) -> Composed {
         }
         let facing = clamp(max(dot(normal, l3), 0.0) / max(l3.z, 0.3), 0.0, 2.0);
         let albedo = material_albedo(m, w) * (1.0 - WET_DARK * wet);
-        var solid_c = albedo * (ambient * (0.7 + 0.3 * normal.z) + lit * facing + spread_lit);
+        var solid_c = albedo * (ambient * (0.7 + 0.3 * normal.z) + max(lit * facing, face_l * normal.z) + spread_lit);
         var solid_alb = albedo;
         if kind != 4u {
             let h = normalize(l3 + vec3<f32>(0.0, 0.0, 1.0));

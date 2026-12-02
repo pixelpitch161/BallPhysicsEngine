@@ -192,7 +192,7 @@ impl ReadyLook {
                 l.colour_gradient = Gradient::even(&[rgb(0x2a0a4a), rgb(0xff3dc8), Color::WHITE]);
                 (l.clarity, l.glow, l.glow_colour, l.glow_from) = (120.0, 0.2, rgb(0xff3dc8), GlowFrom::Always);
                 (l.outline, l.outline_colour) = (3.0, rgb(0xff9ae8));
-                (m.material, m.colour) = (MaterialKind::Flat, rgb(0x12101e));
+                (m.material, m.colour) = (MaterialKind::Flat, rgb(0x48405c));
                 (b.shows, b.colour) = (BackShows::Colour, rgb(0x07060c));
                 (light.ambient, light.bounce) = (0.05, 0.5);
                 row.bloom = 0.8;
@@ -221,7 +221,7 @@ impl ReadyLook {
                 (l.colour, l.colour_from, l.deep) = (rgb(0xff7a18), ColourFrom::Speed, rgb(0x3a0800));
                 l.colour_gradient = Gradient::even(&[rgb(0x6e0e00), rgb(0xff5a10), rgb(0xffd060)]);
                 (l.clarity, l.glow, l.glow_colour, l.sparks) = (40.0, 0.8, rgb(0xff6a1c), 0.5);
-                (m.material, m.colour, m.second_colour) = (MaterialKind::Basalt, rgb(0x241c1a), rgb(0x0e0a09));
+                (m.material, m.colour, m.second_colour) = (MaterialKind::Basalt, rgb(0x3a2c26), rgb(0x17110f));
                 m.roughness = 0.25;
                 (b.shows, b.darker) = (BackShows::DarkerRock, 0.7);
                 (light.ambient, light.bounce) = (0.03, 0.6);

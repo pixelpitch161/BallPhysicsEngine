@@ -574,9 +574,9 @@ mod tests {
         set(&mut scene, course, SlotId::Material, "takes_light", Value::Number(0.0));
         let at = Address::on(piece, SlotId::Material, "takes_light");
         scene.set_key(&reg, &at, 0.0, Value::Number(0.0)).unwrap();
-        scene.set_key(&reg, &at, 2.0, Value::Number(2.0)).unwrap();
+        scene.set_key(&reg, &at, 2.0, Value::Number(4.0)).unwrap();
         let got = look_at(&scene, &reg, 1.0);
-        assert_eq!((got.rock.takes_light, got.solids[0].takes_light), (0.0, 1.0));
+        assert_eq!((got.rock.takes_light, got.solids[0].takes_light), (0.0, 2.0));
     }
 
     /// Flicker changes the Brightness with time, the same every time it is asked; Amount 0 leaves it.

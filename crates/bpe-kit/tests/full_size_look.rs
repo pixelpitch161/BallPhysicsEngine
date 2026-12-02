@@ -2084,16 +2084,17 @@ fn water_looks_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8
     out
 }
 
-/// A square-ended carving stroke: the box `lo` to `hi`.
+/// A square-ended carving stroke: the box `lo` to `hi` (half its shorter side swept along its longer one).
 fn carved_box(lo: Vec2, hi: Vec2) -> bpe_core::Stroke {
-    let r = 0.5 * (hi.x - lo.x);
-    bpe_core::Stroke {
-        points: vec![[lo.x + r, lo.y + r], [lo.x + r, hi.y - r]],
-        size: r,
-        strength: 1.0,
-        square: true,
-        ..Default::default()
-    }
+    let size = hi - lo;
+    let r = 0.5 * size.x.min(size.y);
+    let mid = 0.5 * (lo + hi);
+    let points = if size.x >= size.y {
+        vec![[lo.x + r, mid.y], [hi.x - r, mid.y]]
+    } else {
+        vec![[mid.x, lo.y + r], [mid.x, hi.y - r]]
+    };
+    bpe_core::Stroke { points, size: r, strength: 1.0, square: true, ..Default::default() }
 }
 
 /// The ready-made looks on one course (`rooms`: the course with rock round its rooms), named `<group>-<look>`.
