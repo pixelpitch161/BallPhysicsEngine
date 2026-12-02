@@ -2,10 +2,11 @@
 //
 // The sketch's `contact` (dem.js): a spring on the overlap with damping set from Bounce, never a
 // pull; a sideways spring kept from step to step that holds until it slips (Grip times the push);
-// rolling resistance never more than stops the roll in the step: each contact stops at most half
-// of it (the sketch's share), or one share among the grain's contacts of the step before when it
-// had more than two (half each overshoots with four contacts or more, and buried grains then rattle
-// round for ever, never slow enough to sleep). Each grain takes its own share on its own side, so
+// rolling resistance never more than stops the roll in the step: each contact takes away the turn
+// its own push and spring give the pair in the step and stops at most half of the roll so far (the
+// sketch's share), or one share among the grain's contacts of the step before when it had more than
+// two (half each overshoots with four contacts or more, and buried grains then rattle round for
+// ever, never slow enough to sleep); all within Rolling times the push times the pair's radius. Each grain takes its own share on its own side, so
 // the pushes stay equal and opposite. Each awake grain gathers the
 // forces of all its contacts itself, so every pair is worked out twice, each time as its owner
 // sees it (the owner's circle to the other's), and the other grain takes the exact negative. The
@@ -90,7 +91,13 @@ fn pair(
             reff = ra * rb / (ra + rb);
         }
         let most = roll * reff * fn_;
-        let stop = share * wr / (ii * h);
+        // It takes away the turn this contact's push and spring give the pair in the step, as well as
+        // its share of the roll so far: stopping only a share of the roll each step left the turn the
+        // step adds, so a grain on a slope gentler than its Rolling crept down it for ever.
+        let ta_f = -(r_a.x * f.y - r_a.y * f.x);
+        let tb_f = r_b.x * f.y - r_b.y * f.x;
+        let turn = tb_f * iib - ta_f * iia;
+        let stop = (share * wr / h + turn) / ii;
         mr = clamp(stop, -most, most);
     }
     let ta = -(r_a.x * f.y - r_a.y * f.x) + mr;

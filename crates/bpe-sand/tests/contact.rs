@@ -135,14 +135,16 @@ fn a_grain_rests_on_a_gentle_slope_and_slides_on_a_steep_one() {
 }
 
 /// A round grain rolls only on slopes steeper than its Rolling allows (tan 10 degrees is under 0.3,
-/// tan 35 over it).
+/// tan 35 over it). On the gentle one it stays put: it doesn't creep (a resistance that stopped only
+/// part of the roll each step let it creep at a steady 0.7 px/s for ever).
 #[test]
 fn a_round_grain_rolls_only_on_slopes_steeper_than_its_rolling_allows() {
     let Some(gpu) = card() else { return };
     let ball = round(10.0, 1.0, 0.3, 0.1);
-    let gentle = on_slope(&gpu, ball, 10.0, -600.0, &[1.0, 2.0]);
-    assert!(gentle[0].1 < 1.0, "on 10 degrees it still moves at {} px/s after 1 s", gentle[0].1);
-    assert!((gentle[1].0 - gentle[0].0).abs() < 1.0);
+    let gentle = on_slope(&gpu, ball, 10.0, -600.0, &[1.0, 4.0]);
+    assert!(gentle[0].1 < 0.05, "on 10 degrees it still moves at {} px/s after 1 s", gentle[0].1);
+    let crept = gentle[1].0 - gentle[0].0;
+    assert!(crept.abs() < 0.05, "on 10 degrees it crept {crept} px from 1 s to 4 s");
     let steep = on_slope(&gpu, ball, 35.0, -600.0, &[0.25, 1.0]);
     let rolled = steep[1].0 - steep[0].0;
     assert!(rolled > 150.0 && steep[1].1 > 300.0, "on 35 degrees it rolled {rolled} px, {} px/s", steep[1].1);
