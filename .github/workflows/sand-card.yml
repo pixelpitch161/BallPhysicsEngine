@@ -1,6 +1,7 @@
-# Sand on the owner's card: how fast each grain size is made there (`pace`), or the review clips (`clips`), from a
-# branch. Start it from Actions ("Sand on the owner's card", "Run workflow"), naming the branch and what to run; the
-# pace table or the mp4s come back as the run's artifact. See docs/notes/sand.md.
+# Sand on the owner's card: how fast each grain size is made there (`pace`), the review clips (`clips`), or the
+# full-size look check's pictures (`look`), from a branch. Start it from Actions ("Sand on the owner's card", "Run
+# workflow"), naming the branch and what to run; the pace table, the mp4s or the pictures come back as the run's
+# artifact. See docs/notes/sand.md.
 name: Sand on the owner's card
 
 on:
@@ -11,12 +12,12 @@ on:
         type: string
         required: true
       what:
-        description: pace (how fast each size is made) or clips (the review videos)
+        description: pace (how fast each size is made), clips (the review videos) or look (full-size pictures)
         type: choice
-        options: [pace, clips]
+        options: [pace, clips, look]
         default: pace
       settings:
-        description: Extra settings for the run, as NAME=value pairs separated by spaces (for example SAND_SIZES=10,30)
+        description: Extra settings, NAME=value pairs separated by spaces (for example SAND_SIZES=10,30 or LOOK_ONLY=beach)
         type: string
         required: false
         default: ""
@@ -67,20 +68,29 @@ jobs:
           # The runner's own ffmpeg (on its PATH) makes the clips.
           $env:SAND_FFMPEG = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
           if ($env:WHAT -eq 'clips' -and -not $env:SAND_FFMPEG) { throw "ffmpeg is not on the runner's PATH" }
-          foreach ($pair in ($env:SETTINGS -split '\s+' | Where-Object { $_ -match '^SAND_[A-Z_]+=' })) {
+          foreach ($pair in ($env:SETTINGS -split '\s+' | Where-Object { $_ -match '^(SAND|LOOK)_[A-Z_]+=' })) {
             $name, $value = $pair -split '=', 2
             Set-Item -Path "env:$name" -Value $value
           }
-          if ($env:WHAT -ne 'pace' -and $env:WHAT -ne 'clips') { throw "what: pace or clips" }
           # Through cmd, so anything printed to stderr joins the output without PowerShell treating it as an error.
-          $out = cmd /c "cargo test --release -p bpe-sand --features test-scenes --test shots -- --ignored --nocapture --test-threads=1 $env:WHAT 2>&1"
-          $code = $LASTEXITCODE
+          if ($env:WHAT -eq 'look') {
+            $env:LOOK_OUT = $env:SAND_OUT
+            $out = cmd /c "cargo test --release -p bpe-sand --features test-scenes --test look -- --ignored --nocapture 2>&1"
+            $code = $LASTEXITCODE
+            # The quarters are cut from the whole pictures afterwards; leaving them out keeps the artifact small.
+            Get-ChildItem -Path $env:SAND_OUT -Filter '*-q?.png' | Remove-Item
+          } elseif ($env:WHAT -eq 'pace' -or $env:WHAT -eq 'clips') {
+            $out = cmd /c "cargo test --release -p bpe-sand --features test-scenes --test shots -- --ignored --nocapture --test-threads=1 $env:WHAT 2>&1"
+            $code = $LASTEXITCODE
+          } else {
+            throw "what: pace, clips or look"
+          }
           $out
-          $out | Where-Object { "$_" -match 'sand (pace|clip):' } | ForEach-Object { "$_" } |
+          $out | Where-Object { "$_" -match 'sand (pace|clip|look):' } | ForEach-Object { "$_" } |
             Set-Content -Path (Join-Path $env:SAND_OUT "sand-$env:WHAT.txt")
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Sand $env:WHAT on the owner's card"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
-          $out | Where-Object { "$_" -match 'sand (pace|clip):' } | ForEach-Object { "$_" } |
+          $out | Where-Object { "$_" -match 'sand (pace|clip|look):' } | ForEach-Object { "$_" } |
             Add-Content -Path $env:GITHUB_STEP_SUMMARY
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
           if ($code -ne 0) { exit $code }
