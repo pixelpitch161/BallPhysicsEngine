@@ -1,5 +1,5 @@
 //! A Water Pour's flow presets under its name (Water review fixes R5): Drip, Tap, Hose, Waterfall
-//! and Flood, each setting Width, Speed and Rate on every selected Pour as an undo step of its own.
+//! and Flood, each setting Width, Speed and Rate on every selected Tap as an undo step of its own.
 //! Shown for a Tap only (Rate is a Tap's alone); the preset the pour has now shows picked.
 
 use bpe_core::{Address, Registry, Scene, SlotId, ThingId, Value};
@@ -22,7 +22,7 @@ fn number(scene: &Scene, reg: &Registry, id: ThingId, key: &str, time: f64) -> O
 }
 
 /// Whether Pour `id` is a Tap.
-fn is_tap(scene: &Scene, reg: &Registry, id: ThingId, time: f64) -> bool {
+pub(super) fn is_tap(scene: &Scene, reg: &Registry, id: ThingId, time: f64) -> bool {
     let kind = scene.value_at_time(reg, &Address::on(id, SlotId::Main, "kind"), time);
     matches!(kind, Some(Value::Choice(c)) if <PourKind as bpe_core::Choice>::from_name(&c) == Some(PourKind::Tap))
 }

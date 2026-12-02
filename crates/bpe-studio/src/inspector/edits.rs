@@ -83,7 +83,7 @@ pub(crate) enum Edit {
     /// The Light card's Ambient to 0.25 (a key at the playhead when it has keys), so a Water Lamp
     /// shows, as an undo step of its own (R3, F4).
     DimTheRoom,
-    /// A ready-made flow's Width, Speed and Rate put on every selected Water Pour (keys at the
+    /// A ready-made flow's Width, Speed and Rate put on every selected Water Tap (keys at the
     /// playhead where keyed), as an undo step of its own (Water review fixes R5).
     PourPreset(bpe_kit::modules::water::PourPreset),
 }
@@ -173,13 +173,22 @@ pub(super) fn apply(
                     if no_vary_here(scene, &a) {
                         continue;
                     }
-                    // (A Water scene's Length: the pours that ran to its end still do, R5.)
-                    let end = (t == ThingId::ROOT && key == "duration" && scene.sim == bpe_core::SimKind::Water)
-                        .then(|| scene.value_at_time(reg, &a, time))
-                        .flatten();
+                    // (A Water scene's Length: the pours that ran to its end when the change began
+                    // still do, R5.)
+                    let length = t == ThingId::ROOT && key == "duration" && scene.sim == bpe_core::SimKind::Water;
+                    if length
+                        && inspector.length_end.is_none()
+                        && let Some(Value::Number(old)) = scene.value_at_time(reg, &a, time)
+                    {
+                        inspector.length_end = Some(bpe_kit::things::water::pours_at_end(scene, reg, old));
+                    }
                     let set = set_or_key(scene, reg, &a, value.clone(), time, &mut inspector.keyed_edit);
-                    if set && let (Some(Value::Number(old)), Value::Number(new)) = (end, &value) {
-                        bpe_kit::things::water::pours_follow_end(scene, reg, old, *new);
+                    if set
+                        && length
+                        && let (Some(pours), Some(Value::Number(new))) =
+                            (&inspector.length_end, scene.value_at_time(reg, &a, time))
+                    {
+                        bpe_kit::things::water::pours_follow_end(scene, reg, pours, new);
                     }
                     any |= set;
                     if set {
@@ -237,8 +246,11 @@ pub(super) fn apply(
             Edit::PourPreset(preset) => {
                 let (width, speed, rate) = preset.numbers();
                 let mut any = false;
+                // (Taps only: a Rain's Width is its span, and the row shows for a Tap alone.)
                 for t in reached(scene, selected, id, Some(SlotId::Main)) {
-                    if scene.things.get(&t).is_none_or(|th| th.kind != bpe_kit::things::water::POUR) {
+                    if scene.things.get(&t).is_none_or(|th| th.kind != bpe_kit::things::water::POUR)
+                        || !super::water_pour::is_tap(scene, reg, t, time)
+                    {
                         continue;
                     }
                     for (key, n) in [("width", width), ("speed", speed), ("rate", rate)] {

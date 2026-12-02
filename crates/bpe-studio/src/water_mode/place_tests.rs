@@ -74,6 +74,25 @@ fn a_pours_arrow_aims_it_and_sets_its_speed() {
 }
 
 #[test]
+fn a_keyed_aim_turned_past_the_left_takes_the_short_way() {
+    let place = Vec2::new(0.0, -300.0);
+    let (mut h, pour) = with(water::POUR, place, &[]);
+    let kit = h.state().kit.clone();
+    let aim = Address::on(pour, SlotId::Main, "aim");
+    h.state_mut().scene.set_key(&kit.registry, &aim, 0.0, n(170.0)).unwrap();
+    h.state_mut().scene_changed();
+    h.run();
+    let at = screen(&h, place);
+    let reach = MARKER_R + 40.0;
+    drag(&mut h, at + way(170.0) * reach, at + way(-175.0) * reach);
+    let keyed = h.state().scene.value_at_time(&kit.registry, &aim, 0.0);
+    assert!(
+        matches!(keyed, Some(Value::Number(a)) if (a - 185.0).abs() < 1.0),
+        "15 degrees on, not 345 back: {keyed:?}"
+    );
+}
+
+#[test]
 fn a_taps_mouth_sets_its_width_and_each_drag_is_one_undo_step() {
     let place = Vec2::new(0.0, -300.0);
     // A Tap at Rate 0.5: its stream is half its Width (20 px, drawn wider so it can be taken).
@@ -107,6 +126,20 @@ fn a_fills_corners_size_its_box() {
     let size = card::<PourCard>(&h, pour).fill_size;
     assert!((size - Vec2::new(400.0, 300.0)).length() < 1.0, "symmetric about its place: {size}");
     assert_eq!(h.state().scene.things[&pour].transform.position, place, "its place stays");
+}
+
+#[test]
+fn a_small_fills_corners_can_still_be_taken() {
+    let place = Vec2::new(0.0, 200.0);
+    let fill = Value::Choice("fill_at_the_start".into());
+    let (mut h, pour) = with(water::POUR, place, &[("kind", fill), ("fill_size", Value::Vec2([4.0, 4.0]))]);
+    let (at, scale) = (screen(&h, place), view(&h).scale());
+    // Drawn out past its marker, though the box is a few px across.
+    let corner = at + vec2(1.0, 1.0) * (MARKER_R + 4.0);
+    drag(&mut h, corner, corner + vec2(100.0, 100.0) * scale);
+    let size = card::<PourCard>(&h, pour).fill_size;
+    assert!(size.x >= 150.0 && size.y >= 150.0, "grown from 4 px: {size}");
+    assert_eq!(h.state().scene.things[&pour].transform.position, place, "the press didn't take its marker");
 }
 
 #[test]

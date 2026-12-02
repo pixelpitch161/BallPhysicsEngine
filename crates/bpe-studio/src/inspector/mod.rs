@@ -38,6 +38,10 @@ pub struct Inspector {
     /// This frame's edit starts an undo step of its own, though the last edit was a moment ago:
     /// a brush stroke, or the start of a handle drag.
     pub own_step: bool,
+    /// The Pours that stopped at a Water scene's end when a change of its Length began: they
+    /// follow the Length until the pointer is let go, and a pour whose end a drag passes over
+    /// stays where it is (R5).
+    pub length_end: Option<Vec<ThingId>>,
     /// The card the jump bar was clicked on, scrolled to when its header is next drawn.
     pub jump_to: Option<Card>,
     /// Each card header's top in the last frame, relative to the scroll area's top.
@@ -337,7 +341,12 @@ pub fn show(
     }
     take_requests(ui, &mut edits);
     let grid = crate::setting_snap::now(ui).map(|s| s.length as f32);
-    edits::apply(scene, reg, inspector, (id, &selected), (time, grid), edits)
+    let changed = edits::apply(scene, reg, inspector, (id, &selected), (time, grid), edits);
+    // (A change of the Length ends when the pointer is let go: a typed one in its own frame.)
+    if !ui.input(|i| i.pointer.any_down()) {
+        inspector.length_end = None;
+    }
+    changed
 }
 
 /// The files picked in the Picture and Font pickers: a PNG chosen for a Picture is kept in the

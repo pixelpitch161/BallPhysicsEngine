@@ -1894,12 +1894,16 @@ fn a_flow_preset_sets_every_selected_pour_as_its_own_undo_step() {
     let mut scene = bpe_kit::things::water::new_water_scene(&reg, "");
     let first = bpe_kit::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
     let second = bpe_kit::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
+    // A Rain picked with them keeps its Width: it is the rain's span.
+    let rain = bpe_kit::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
+    scene.set_at(&reg, &Address::on(rain, SlotId::Main, "kind"), Value::Choice("rain".into())).unwrap();
     // The first's Width has keys: the preset keys it at the playhead.
     let width = Address::on(first, SlotId::Main, "width");
     scene.set_key(&reg, &width, 0.0, Value::Number(40.0)).unwrap();
     scene.set_key(&reg, &width, 5.0, Value::Number(10.0)).unwrap();
     let mut h = harness_of(scene, Some(first));
     h.state_mut().selection.toggle(second);
+    h.state_mut().selection.toggle(rain);
     h.run();
     assert!(shown(&h, water_pour::FLOW), "a Tap has the row");
     assert!(!h.state().inspector.own_step);
@@ -1913,6 +1917,8 @@ fn a_flow_preset_sets_every_selected_pour_as_its_own_undo_step() {
     }
     let second_card = PourCard::from_params(&s.resolved.things[&second].slots[&SlotId::Main].params);
     assert_eq!(second_card.width, w);
+    let rain_card = PourCard::from_params(&s.resolved.things[&rain].slots[&SlotId::Main].params);
+    assert_eq!(rain_card.width, PourCard::default().width, "not a Tap: left alone");
     assert!(s.scene.keyed(&width), "still keyed");
     assert_eq!(s.scene.value_at_time(&reg, &width, 0.0), Some(Value::Number(f64::from(w))), "keyed at the playhead");
     assert_eq!(s.scene.value_at_time(&reg, &width, 5.0), Some(Value::Number(10.0)), "its other key stays");
@@ -1943,11 +1949,14 @@ fn a_water_scenes_length_takes_the_pours_that_ran_to_its_end_along() {
     let stops = |id| Address::on(id, SlotId::Main, "stops");
     scene.set_at(&reg, &stops(early), Value::Number(12.0)).unwrap();
     let mut inspector = Inspector::default();
-    let length = vec![Edit::SetOwn("duration".into(), Value::Number(30.0))];
     let root = ThingId::ROOT;
-    assert!(edits::apply(&mut scene, &reg, &mut inspector, (root, &[root]), (0.0, None), length));
+    // One drag of the Length, from 20 down past the early pour's end and up to 30.
+    for length in [16.0, 12.0, 8.0, 12.0, 30.0] {
+        let edit = vec![Edit::SetOwn("duration".into(), Value::Number(length))];
+        assert!(edits::apply(&mut scene, &reg, &mut inspector, (root, &[root]), (0.0, None), edit));
+    }
     assert_eq!(scene.value_at_time(&reg, &stops(to_end), 0.0), Some(Value::Number(30.0)), "ran to the end: still does");
-    assert_eq!(scene.value_at_time(&reg, &stops(early), 0.0), Some(Value::Number(12.0)), "stopped earlier: stays");
+    assert_eq!(scene.value_at_time(&reg, &stops(early), 0.0), Some(Value::Number(12.0)), "passed over: stays");
 }
 
 /// A new Army scene with one Blue spearmen squad, and what is selected (`None`: the squad).

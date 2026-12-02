@@ -2647,12 +2647,14 @@ Design: `specs/2026-12-01-water-review-fixes-design.md` (R5). Plan: `plans/water
 - `bpe-kit things/water/mod.rs::start_by_hand` gives a Pour added by hand (the stage's Pour tool, `stage.rs::place`;
   the tree's Add menu, `tree.rs`) Hose's numbers and Stops at = the scene's Length. `bpe_kit::add_thing` and
   `PourCard::default()` are unchanged, so test scenes and saved scenes keep theirs (600 s plays as "to the end").
-- `pours_follow_end`: when a Water scene's Length is changed in the inspector (`inspector/edits.rs`, `Edit::SetOwn`
-  on the root's `duration`), every Pour stopping at the old Length (within 1 ms) stops at the new one, in the same
-  undo step.
+- `pours_at_end` and `pours_follow_end`: when a Water scene's Length is changed in the inspector
+  (`inspector/edits.rs`, `Edit::SetOwn` on the root's `duration`), every Pour that stopped at the Length when the
+  change began (within 1 ms; kept in `Inspector.length_end` until the pointer is let go) stops at the new one, in
+  the same undo step. A pour whose end a drag of the Length only passes over stays where it is.
 - **Flow** row (`inspector/water_pour.rs`, under a Tap's name like Use a liquid): the five presets, the one the pour
-  has shown picked; a press sets Width, Speed and Rate on every selected Pour (keys at the playhead where keyed),
-  as an undo step of its own (`Edit::PourPreset`, `own_step`).
+  has shown picked; a press sets Width, Speed and Rate on every selected Tap (keys at the playhead where keyed; a
+  Rain picked with it is left alone, its Width being its span), as an undo step of its own (`Edit::PourPreset`,
+  `own_step`).
 
 ### Handles on the stage (`water_mode/place_handles.rs`, `solid_edit.rs::select`)
 
@@ -2662,7 +2664,9 @@ Design: `specs/2026-12-01-water-review-fixes-design.md` (R5). Plan: `plans/water
   **ring** (Burst size), a Fill at the start's **corners** (Fill size, symmetric about its place, on the grid with
   snapping on); a Drain's **ring** (Radius; not an Edge of the course); a Magnet's or Whirlpool's **ring** (Reach)
   and a Wind's **middle arrow's tip** (Aim; a Wind below 0 Strength is drawn blowing the other way, so it sets Aim +
-  180). Shift turns an aim in 15° steps.
+  180). Shift turns an aim in 15° steps. An aim with keys is written as the angle nearest its value at the playhead
+  (so it turns the short way between keys, not round through 360); one without is kept to -180 to 180. A small
+  fill's corners are drawn at least 15 pts out from its marker along each side, so they can still be taken.
 - Each writes its setting with `inspector::set_or_key` (a key at the playhead when keyed). The press that takes one
   ends the history's merging (`place_handles::take`), so each drag is one undo step. A grab keeps the press's offset
   from the handle's true place (a dot) or radius (a ring): a mouth or ring drawn at a least size doesn't jump. A
@@ -2676,9 +2680,11 @@ Design: `specs/2026-12-01-water-review-fixes-design.md` (R5). Plan: `plans/water
 
 - `bpe-kit`: `a_pour_added_by_hand_is_a_hose_that_runs_to_the_end`, `the_presets_flow_from_a_drip_to_a_flood`,
   `a_water_scene_hides_the_ball_settings` (no Sound card).
-- `bpe-studio`: `water_mode::place_tests` (the pour's tip, a Tap's mouth at Rate 0.5 and one undo step a drag, a
-  fill's corners, a drain's ring and a click on it, a magnet's ring and a wind's tip both ways, a pour placed on the
-  stage is a Hose to the end, the strip's one height at 560 to 1200 px, the all-rock words inside the frame);
+- `bpe-studio`: `water_mode::place_tests` (the pour's tip, a keyed aim turned past the left the short way, a Tap's
+  mouth at Rate 0.5 and one undo step a drag, a fill's corners and a small fill's, a drain's ring and a click on it,
+  a magnet's ring and a wind's tip both ways (one harness a test: three overflow a test thread's stack in debug), a
+  pour placed on the stage is a Hose to the end, the strip's one height at 560 to 1200 px, the all-rock words
+  inside the frame);
   inspector `a_liquid_shows_feel_look_and_mixing_and_heat_is_not_offered_until_it_works`,
   `a_cards_title_is_not_repeated_by_its_first_heading`, `a_flow_preset_sets_every_selected_pour_as_its_own_undo_step`,
   `only_a_tap_shows_the_flow_presets`, `a_water_scenes_length_takes_the_pours_that_ran_to_its_end_along`, the Water
@@ -2690,3 +2696,5 @@ Design: `specs/2026-12-01-water-review-fixes-design.md` (R5). Plan: `plans/water
 - The lanes' beat grid still follows the hidden Tempo (120 BPM) in a Water scene.
 - Only the inspector's Length moves the pours' ends; a Length changed another way (a video's clip) doesn't.
 - The flow presets are for a Tap; a Rain's Width and Speed have no presets.
+- The strip's height counts the picked thing's note on Select (such as a tap in the rock): at a narrow stage a long
+  note can keep an extra row until the width changes.

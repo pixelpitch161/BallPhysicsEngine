@@ -39,6 +39,9 @@ pub(super) const MOUTH_OFF: f32 = MARKER_R + 3.0;
 const LEAST_MOUTH: f32 = 6.0;
 /// The smallest a Fill at the start's box is made (px a side).
 const LEAST_FILL: f32 = 4.0;
+/// The least a Fill at the start's corners are drawn from its marker along each side (screen
+/// points), so a small box's corners can still be taken.
+const LEAST_CORNER: f32 = MARKER_R + 4.0;
 /// How far past its marker a Wind's middle arrow ends (screen points).
 pub(super) const WIND_TIP: f32 = MARKER_R + 40.0;
 /// The least a Drain's and a Force's ring are drawn at, past their marker (screen points).
@@ -64,8 +67,9 @@ pub enum PlaceHandle {
     WindTip,
 }
 
-/// The handle being dragged, on which thing, where the press was, and how far it was from the
-/// handle's true place: a dot's offset, or a ring's radius less the press's distance.
+/// The handle being dragged, on which thing, where the press was, how far it was from the
+/// handle's true place (a dot's offset, or a ring's radius less the press's distance), and whether
+/// the pointer has moved off the press yet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlaceGrab {
     pub id: ThingId,
@@ -73,6 +77,7 @@ pub struct PlaceGrab {
     from: Pos2,
     offset: egui::Vec2,
     radial: f32,
+    moved: bool,
 }
 
 /// One of the picked thing's handles on the screen: a dot (where it is drawn and where it truly is)
@@ -126,8 +131,10 @@ fn handles(studio: &Studio, view: &CourseView) -> Option<Handles> {
             let pour: PourCard = water::draft::card_at(scene, resolved, id, time)?;
             if pour.kind == PourKind::FillAtTheStart {
                 let half = pour.fill_size.max(Vec2::ZERO) * scale / 2.0;
+                let least = vec2(half.x.max(LEAST_CORNER), half.y.max(LEAST_CORNER));
                 for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                    list.push((PlaceHandle::FillCorner, dot(at + vec2(sx * half.x, sy * half.y))));
+                    let (drawn, truly) = (at + vec2(sx * least.x, sy * least.y), at + vec2(sx * half.x, sy * half.y));
+                    list.push((PlaceHandle::FillCorner, Shape::Dot { drawn, truly }));
                 }
                 return Some(Handles { id, at, list });
             }
@@ -190,7 +197,7 @@ pub fn dot_at(studio: &Studio, view: &CourseView, at: Pos2) -> Option<PlaceGrab>
         Shape::Ring { .. } => None,
     });
     let (handle, _, truly) = near.filter(|(_, d, _)| *d <= REACH).min_by(|a, b| a.1.total_cmp(&b.1))?;
-    Some(PlaceGrab { id: h.id, handle, from: at, offset: truly - at, radial: 0.0 })
+    Some(PlaceGrab { id: h.id, handle, from: at, offset: truly - at, radial: 0.0, moved: false })
 }
 
 /// The picked thing's ring under screen point `at`, taken as a press there. (It is taken last: a
@@ -200,7 +207,8 @@ pub fn ring_at(studio: &Studio, view: &CourseView, at: Pos2) -> Option<PlaceGrab
     let d = h.at.distance(at);
     h.list.iter().find_map(|(which, shape)| match *shape {
         Shape::Ring { drawn, truly } if (d - drawn).abs() <= RING_REACH => {
-            Some(PlaceGrab { id: h.id, handle: *which, from: at, offset: egui::Vec2::ZERO, radial: truly - d })
+            let offset = egui::Vec2::ZERO;
+            Some(PlaceGrab { id: h.id, handle: *which, from: at, offset, radial: truly - d, moved: false })
         }
         _ => None,
     })
@@ -217,12 +225,22 @@ fn wrapped(deg: f32) -> f32 {
     (deg + 180.0).rem_euclid(360.0) - 180.0
 }
 
+/// The angle that points as `deg` does, to write over an aim of `now`: with keys, the one nearest
+/// `now` (so the aim turns the short way between its keys, not round the long way); else as -180
+/// to 180.
+fn turned(deg: f32, now: f32, keyed: bool) -> f32 {
+    if keyed { now + wrapped(deg - now) } else { wrapped(deg) }
+}
+
 /// Drags `grab` to screen point `at` (`shift`: aims in 15 degree steps; `alt`: a speed or a size
 /// off its steps).
 pub fn apply(studio: &mut Studio, view: &CourseView, grab: PlaceGrab, at: Pos2, shift: bool, alt: bool) {
     // (Not before the pointer has moved: the first frame would only round what is there.)
-    if at.distance(grab.from) < 0.5 {
-        return;
+    if !grab.moved {
+        if at.distance(grab.from) < 0.5 {
+            return;
+        }
+        studio.water_stage.place_grab = Some(PlaceGrab { moved: true, ..grab });
     }
     let Some(thing) = studio.scene.things.get(&grab.id) else { return };
     let centre = view.to_screen(thing.transform.position);
@@ -233,6 +251,7 @@ pub fn apply(studio: &mut Studio, view: &CourseView, grab: PlaceGrab, at: Pos2, 
     let pointed = wrapped(d.y.atan2(d.x).to_degrees());
     let aim = if shift { wrapped((pointed / TURN_STEP).round() * TURN_STEP) } else { pointed };
     let (scene, resolved, time) = (&studio.scene, &studio.resolved, studio.time);
+    let keyed_aim = scene.keyed(&Address::on(grab.id, SlotId::Main, "aim"));
     let mut set: Vec<(&str, Value)> = Vec::new();
     let number = |n: f32| Value::Number(f64::from(n));
     match grab.handle {
@@ -242,7 +261,8 @@ pub fn apply(studio: &mut Studio, view: &CourseView, grab: PlaceGrab, at: Pos2, 
             }
             let speed = (d.length() - MARKER_R).max(0.0) * SPEED_PER_PT;
             let speed = if alt { speed } else { (speed / SPEED_STEP).round() * SPEED_STEP };
-            set.push(("aim", number(aim)));
+            let Some(pour) = water::draft::card_at::<PourCard>(scene, resolved, grab.id, time) else { return };
+            set.push(("aim", number(turned(aim, pour.aim, keyed_aim))));
             set.push(("speed", number(speed)));
         }
         PlaceHandle::Mouth => {
@@ -268,8 +288,8 @@ pub fn apply(studio: &mut Studio, view: &CourseView, grab: PlaceGrab, at: Pos2, 
             }
             let Some(force) = water::draft::force_card_at(scene, resolved, grab.id, time) else { return };
             // (A Wind blowing backwards is drawn pointing the other way.)
-            let aim = if force.strength < 0.0 { wrapped(aim + 180.0) } else { aim };
-            set.push(("aim", number(aim)));
+            let aim = if force.strength < 0.0 { aim + 180.0 } else { aim };
+            set.push(("aim", number(turned(aim, force.aim, keyed_aim))));
         }
     }
     let reg = &studio.kit.registry;

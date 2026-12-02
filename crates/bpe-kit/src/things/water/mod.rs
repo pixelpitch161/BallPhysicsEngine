@@ -271,18 +271,22 @@ pub fn start_by_hand(scene: &mut Scene, reg: &Registry, id: ThingId) {
     }
 }
 
-/// The scene's Length changed from `old` to `new` seconds: every Pour that stopped at the old end
-/// (within a millisecond) stops at the new one, so a pour made to run to the end still does. Whether
-/// any did.
-pub fn pours_follow_end(scene: &mut Scene, reg: &Registry, old: f64, new: f64) -> bool {
-    let pours: Vec<ThingId> = scene.order.iter().copied().filter(|t| scene.things[t].kind == POUR).collect();
+/// The Pours that stop at the scene's end, `length` seconds (within a millisecond).
+pub fn pours_at_end(scene: &Scene, reg: &Registry, length: f64) -> Vec<ThingId> {
+    let stops = |id: ThingId| scene.value_at_time(reg, &bpe_core::Address::on(id, SlotId::Main, "stops"), 0.0);
+    let pours = scene.order.iter().copied().filter(|t| scene.things.get(t).is_some_and(|t| t.kind == POUR));
+    pours.filter(|&id| matches!(stops(id), Some(Value::Number(s)) if (s - length).abs() <= 1e-3)).collect()
+}
+
+/// The scene's Length is now `new` seconds: each of `pours` (the ones [`pours_at_end`] found when
+/// the change began) stops at the new end, so a pour made to run to the end still does. Whether
+/// any changed.
+pub fn pours_follow_end(scene: &mut Scene, reg: &Registry, pours: &[ThingId], new: f64) -> bool {
     let mut any = false;
-    for id in pours {
+    for &id in pours {
         let a = bpe_core::Address::on(id, SlotId::Main, "stops");
-        if let Some(Value::Number(stops)) = scene.value_at_time(reg, &a, 0.0)
-            && (stops - old).abs() <= 1e-3
-            && (stops - new).abs() > 1e-9
-        {
+        let at_new = matches!(scene.value_at_time(reg, &a, 0.0), Some(Value::Number(s)) if (s - new).abs() <= 1e-9);
+        if scene.things.contains_key(&id) && !at_new {
             any |= scene.set_at(reg, &a, Value::Number(new)).is_ok();
         }
     }
@@ -420,10 +424,13 @@ mod tests {
         // The Length moves: the pour at the end follows; one stopping earlier stays.
         let early = crate::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
         scene.set_at(&reg, &bpe_core::Address::on(early, SlotId::Main, "stops"), Value::Number(5.0)).unwrap();
-        assert!(pours_follow_end(&mut scene, &reg, 12.0, 30.0));
+        let at_end = pours_at_end(&scene, &reg, 12.0);
+        assert_eq!(at_end, vec![by_hand]);
+        assert!(pours_follow_end(&mut scene, &reg, &at_end, 30.0));
         assert_eq!((card(&scene, by_hand).stops, card(&scene, early).stops), (30.0, 5.0));
         assert_eq!(card(&scene, by_code).stops, 600.0, "past the end: it already runs to it");
-        assert!(!pours_follow_end(&mut scene, &reg, 12.0, 30.0), "nothing at the old end now");
+        assert!(!pours_follow_end(&mut scene, &reg, &at_end, 30.0), "already there");
+        assert!(pours_at_end(&scene, &reg, 12.0).is_empty(), "nothing at the old end now");
     }
 
     #[test]
