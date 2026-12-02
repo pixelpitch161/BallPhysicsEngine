@@ -133,6 +133,157 @@ fn air_trapped(x: i32, y: i32) -> bool {
         && air_shut(x, y, 1, 0, false);
 }
 
+// ---- room closed in by water (part R4) ----------------------------------------------------------
+//
+// `air_trapped` looks only `fr.air.z` cells round a cell, so a hole wider or taller than twice that
+// got no air and stayed a hole (a big pour's pool kept them for seconds). So on the same frames the
+// cells that are neither full nor solid are also joined into pieces, each with the one to its right
+// and the one under it (`cs_air_open_join`: a union of pieces by their lowest slot, the same pieces
+// whatever order the threads run in), and a piece that reaches the open air is marked
+// (`cs_air_open_seed`): one with a cell beside a cell in no live tile or past the course's open edge
+// that is neither (the tiles reach further round the drops than any water does), or under a solid
+// (air under rock is the course's, as `air_trapped` holds). Every cell of a piece that is not marked
+// is closed in by water and solids: trapped air, however big.
+
+// Per cell (in its tile's slot): NONE when it is full or solid, else the cell its piece hangs from
+// (itself at a root); after the flattening every cell's root, and a root's `OPEN` bit when its piece
+// reaches the open air.
+@group(0) @binding(37) var<storage, read_write> links: array<atomic<u32>>;
+const OPEN: u32 = 0x80000000u;
+
+// The root of the piece cell `k` (one that is neither) is in.
+fn link_root(k: u32) -> u32 {
+    var x = k;
+    loop {
+        let p = atomicLoad(&links[x]) & ~OPEN;
+        if p == x {
+            return x;
+        }
+        x = p;
+    }
+    return x;
+}
+
+// Joins the pieces of cells `a` and `b`: the higher root hangs from the lower, and when another
+// thread hung it first, what it hung from is joined in turn.
+fn link_join(a0: u32, b0: u32) {
+    var a = a0;
+    var b = b0;
+    loop {
+        a = link_root(a);
+        b = link_root(b);
+        if a == b {
+            return;
+        }
+        if a < b {
+            let t = a;
+            a = b;
+            b = t;
+        }
+        let old = atomicMin(&links[a], b);
+        if old == a {
+            return;
+        }
+        a = old;
+    }
+}
+
+// Whether (x, y), next to a cell of a piece, is open air: no live tile holds it (or it is past the
+// course's open edge) and it is neither full nor solid.
+fn open_beyond(x: i32, y: i32) -> bool {
+    return (!is_cell(x, y) || cell_at(x, y) == NONE) && air_side(x, y) == 0u;
+}
+
+@compute @workgroup_size(256)
+fn cs_air_open_init(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let h = here_of(gid.x, 0u);
+    if !h.ok {
+        return;
+    }
+    let room = is_cell(h.x, h.y) && air_side(h.x, h.y) == 0u;
+    atomicStore(&links[h.at], select(NONE, h.at, room));
+}
+
+@compute @workgroup_size(256)
+fn cs_air_open_join(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let h = here_of(gid.x, 0u);
+    if !h.ok || atomicLoad(&links[h.at]) == NONE {
+        return;
+    }
+    for (var side = 0; side < 2; side = side + 1) {
+        let x = h.x + select(0, 1, side == 0);
+        let y = h.y + select(0, 1, side == 1);
+        if !is_cell(x, y) {
+            continue;
+        }
+        let n = cell_at(x, y);
+        if n == NONE || atomicLoad(&links[n]) == NONE {
+            continue;
+        }
+        link_join(h.at, n);
+    }
+}
+
+// Each cell hung from the one its own hangs from (a pass halves every way to a root: a row of cells
+// joined at once hangs in one chain as long as the row, and the flattening would walk it from every
+// cell). A cell only ever hangs from a lower one, so it stays in its piece. (Not done as the way is
+// walked: a write in that loop takes down the software card's compiler.)
+@compute @workgroup_size(256)
+fn cs_air_open_jump(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let h = here_of(gid.x, 0u);
+    if !h.ok {
+        return;
+    }
+    let p = atomicLoad(&links[h.at]);
+    if p == NONE {
+        return;
+    }
+    let up = atomicLoad(&links[p]);
+    if up != p {
+        atomicStore(&links[h.at], up);
+    }
+}
+
+@compute @workgroup_size(256)
+fn cs_air_open_flat(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let h = here_of(gid.x, 0u);
+    if !h.ok || atomicLoad(&links[h.at]) == NONE {
+        return;
+    }
+    atomicStore(&links[h.at], link_root(h.at));
+}
+
+@compute @workgroup_size(256)
+fn cs_air_open_seed(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let h = here_of(gid.x, 0u);
+    if !h.ok {
+        return;
+    }
+    let r = atomicLoad(&links[h.at]);
+    if r == NONE {
+        return;
+    }
+    let x = h.x;
+    let y = h.y;
+    let open = open_beyond(x - 1, y) || open_beyond(x + 1, y) || open_beyond(x, y - 1) || open_beyond(x, y + 1)
+        || air_side(x, y - 1) == 1u;
+    if open {
+        atomicOr(&links[r & ~OPEN], OPEN);
+    }
+}
+
+// Whether cell (x, y) (at `k`) is in a piece of room that reaches no open air (after the seeding).
+fn air_closed_in(k: u32) -> bool {
+    if fr.air2.x == 0u {
+        return false;
+    }
+    let r = atomicLoad(&links[k]);
+    if r == NONE {
+        return false;
+    }
+    return (atomicLoad(&links[r & ~OPEN]) & OPEN) == 0u;
+}
+
 // Whether no drop is within `AIR_CLEAR` of `q` (where the step's drops would fall to).
 fn air_clear(q: vec2<f32>) -> bool {
     let c = cell_of(q);
@@ -179,7 +330,7 @@ fn cs_air_find(@builtin(global_invocation_id) gid: vec3<u32>) {
     let y = h.y;
     var spots = 0u;
     var v = vec2<f32>(0.0);
-    if air_trapped(x, y) {
+    if air_trapped(x, y) || air_closed_in(k) {
         for (var b = 0u; b < 4u; b = b + 1u) {
             let q = vec2<f32>(f32(x) + 0.25 + 0.5 * f32(b & 1u), f32(y) + 0.25 + 0.5 * f32(b >> 1u));
             if air_room(q) && air_clear(q) {

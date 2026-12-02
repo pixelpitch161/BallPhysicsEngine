@@ -132,6 +132,8 @@ struct Fr {
     forces: array<Force, 16>,
     // the follow map's blocks across and down (report.wgsl, part 9c), 0, 0
     follow: vec4<u32>,
+    // trapped air (part R4, air.wgsl): 1 when air closed in by water is found however big, 0, 0, 0
+    air2: vec4<u32>,
 };
 
 // A step's numbers (one for each step of the frame, at its own offset): the drops this step, the

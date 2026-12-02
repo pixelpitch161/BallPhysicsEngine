@@ -107,10 +107,13 @@ impl Feel {
 pub struct Numbers {
     /// The fewest steps a frame.
     pub floor: u32,
-    /// The most steps a frame: the trial's 32 (1920 a second). The skin's bend is only calm up to
-    /// about 40 steps a frame (above that it throws a pour's drops back out of the spout), so a
-    /// frame never takes more, and a skin that wants more steps is capped instead.
+    /// The most steps a frame fast water asks for: the trial's 32 (1920 a second). (The moving
+    /// parts' too-fast note in bpe-kit reads it.)
     pub most_steps: u32,
+    /// The most steps a frame the skin asks for (part R4): 128, which covers Surface pull 0 to 1 at
+    /// every Final detail (1 wants 41 steps at 3 px, 75 at 2 px and 115 at 1.5 px). Only a skin
+    /// that wants more than this is capped ([`Numbers::feel_gpu`]).
+    pub skin_most: u32,
     /// The furthest the fastest drop moves in a step, in drop spacings (half a cell).
     pub move_most: f32,
     /// Sweeps of the pressure a step.
@@ -121,6 +124,14 @@ pub struct Numbers {
     pub relax: f32,
     /// The softening of a correction, as a share of a drop's own stiffness at rest.
     pub eps: f32,
+    /// The step (seconds) below which the softening grows as one over the step squared (part R4):
+    /// the trial's 32 a frame. The pressure's sweeps hold the drops apart as a spring as stiff as one
+    /// over the softening and the step squared (as XPBD's compliance), so a frame of more, shorter
+    /// steps held them ever stiffer: from about 40 a frame the skin's bend and that stiffness threw a
+    /// pour's drops back out of its spout. Grown so, the pressure is as stiff a second at any step
+    /// count as at 32 a frame, and a frame may take the steps a strong skin needs
+    /// ([`Numbers::soft_at`]). 0: never grown.
+    pub soft_step: f32,
     /// How far off a solid's face a drop stays, in cells.
     pub wall_off: f32,
     /// How much of the solids counts as liquid for the density (1: all of it).
@@ -225,6 +236,11 @@ pub struct Numbers {
     pub air_drag: f32,
     /// The most air drops born in a frame.
     pub air_most: u32,
+    /// 1: room closed in by water is trapped air however big (part R4: the cells that are neither
+    /// full nor solid are joined into pieces, and a piece that reaches no open air is filled);
+    /// 0: only within `air_reach` round a cell (part 2c's look), so a hole wider than twice that
+    /// stays a hole.
+    pub air_enclosed: u32,
     /// The share of the drag along a face every liquid has that a waxy face (Wetting 0) keeps; a
     /// soaked one (Wetting 1) keeps it all.
     pub wet_drag: f32,
@@ -249,11 +265,13 @@ impl Default for Numbers {
         Numbers {
             floor: 16,
             most_steps: 32,
+            skin_most: 128,
             move_most: 1.3,
             iters: 4,
             reach: 1.5,
             relax: 1.0,
             eps: 4.0,
+            soft_step: FRAME / 32.0,
             wall_off: 0.25,
             wall_share: 1.0,
             sub_move: 0.4,
@@ -297,6 +315,7 @@ impl Default for Numbers {
             air_reach: 48.0,
             air_drag: 0.2,
             air_most: 65_536,
+            air_enclosed: 1,
             wet_drag: 1.0,
             wet_bend: 1.0,
             tiles_all: 0,
@@ -333,11 +352,13 @@ impl Numbers {
         Numbers {
             floor: num("FLOOR", d.floor),
             most_steps: num("MOST_STEPS", d.most_steps),
+            skin_most: num("SKIN_MOST", d.skin_most),
             move_most: num("MOVE_MOST", d.move_most),
             iters: num("ITERS", d.iters),
             reach: num("REACH", d.reach),
             relax: num("RELAX", d.relax),
             eps: num("EPS", d.eps),
+            soft_step: num("SOFT_STEP", d.soft_step),
             wall_off: num("WALL_OFF", d.wall_off),
             wall_share: num("WALL_SHARE", d.wall_share),
             sub_move: num("SUB_MOVE", d.sub_move),
@@ -381,6 +402,7 @@ impl Numbers {
             air_reach: num("AIR_REACH", d.air_reach),
             air_drag: num("AIR_DRAG", d.air_drag),
             air_most: num("AIR_MOST", d.air_most),
+            air_enclosed: num("AIR_ENCLOSED", d.air_enclosed),
             wet_drag: num("WET_DRAG", d.wet_drag),
             wet_bend: num("WET_BEND", d.wet_bend),
             tiles_all: num("TILES_ALL", d.tiles_all),
@@ -508,6 +530,36 @@ impl Numbers {
         (self.coh * self.pull * sp * sp / (cell * cell * cell)).max(0.0)
     }
 
+    /// The softening of a correction for steps of `dt` seconds: `eps`, grown by `(soft_step / dt)²`
+    /// for a step shorter than `soft_step` (and never for a longer one, so frames of up to 32 steps
+    /// are as they were).
+    pub fn soft_at(&self, dt: f32) -> f32 {
+        let eps = self.eps.max(0.0);
+        let step = self.soft_step;
+        if step > 0.0 && dt > 0.0 && dt < step {
+            let r = step / dt;
+            eps * r * r
+        } else {
+            eps
+        }
+    }
+
+    /// The pressure's sweeps a step of `dt` seconds takes: `iters` for a step at least `soft_step`
+    /// long, else as many fewer as keep the sweeps a second the same, rounded up (so a frame never
+    /// takes fewer sweeps than a frame of 32 steps; at least one a step). With the softening
+    /// ([`Numbers::soft_at`]) this keeps the pressure as stiff a second at any step count.
+    pub fn iters_at(&self, dt: f32) -> u32 {
+        let iters = self.iters.clamp(1, 16);
+        let step = self.soft_step;
+        if step > 0.0 && dt > 0.0 && dt < step {
+            // (Less a hair, so a step of exactly a half or a quarter of `soft_step` takes a half
+            // or a quarter of the sweeps, whichever way the division rounds.)
+            ((iters as f32 * dt / step - 1e-3).ceil().max(1.0) as u32).min(iters)
+        } else {
+            iters
+        }
+    }
+
     /// The deep water's reach on `cell`-pixel cells, in cells: (no push within this of a cell that
     /// is not full, all of it this much further in, how far the depth is looked for). Each of the
     /// first two is at least two cells, and the third covers both and one more.
@@ -624,12 +676,13 @@ impl Numbers {
         let n_speed = (fastest / per_second / (self.move_most.max(0.05) * spacing)).ceil().min(1e6) as u32;
         let skin = feels.iter().map(|f| self.skin(f, cell)).fold(0.0f32, f32::max);
         let n_skin = ((skin / self.pull_cfl.max(1e-9)).sqrt() / per_second).ceil().min(1e6) as u32;
-        self.floor.max(n_speed).max(n_skin).clamp(1, self.most_steps.max(1))
+        let n = self.floor.max(n_speed).min(self.most_steps.max(1));
+        n.max(n_skin.min(self.skin_most)).max(1)
     }
 
     /// `feel` on the card, for steps of `dt` seconds on `cell`-pixel cells under a gravity of
     /// `gravity` cells a second squared. The skin is capped (so it stays stable) only when `capped`:
-    /// a frame at `most_steps` that the skin wanted more for.
+    /// a frame at `skin_most` that the skin wanted more for.
     pub fn feel_gpu(&self, feel: &Feel, cell: f32, gravity: f32, dt: f32, capped: bool) -> FeelGpu {
         let mut skin = self.skin(feel, cell);
         if capped {
@@ -784,9 +837,36 @@ mod tests {
         assert!(near(at(1.0, 1.5), 115), "{}", at(1.0, 1.5));
         assert_eq!(at(0.5, 6.0), 16);
         assert_eq!(at(0.0, 1.5), 32, "no skin, no steps for it");
-        // (...and with it: the skin is capped instead.)
+        // (The default ceiling covers the whole slider at every Final detail...)
         let feel = Feel { surface_pull: 1.0, ..Feel::default() };
-        assert_eq!(Numbers::for_cell(1.5).steps_for(0.0, &[feel], 1.5), 32);
+        assert!(near(Numbers::for_cell(1.5).steps_for(0.0, &[feel], 1.5), 115));
+        // (...and a skin typed past it is capped instead.)
+        let feel = Feel { surface_pull: 3.0, ..Feel::default() };
+        assert_eq!(Numbers::for_cell(1.5).steps_for(0.0, &[feel], 1.5), 128);
+        // (Fast water's ceiling stays 32 under a strong skin's.)
+        let feel = Feel { surface_pull: 0.5, ..Feel::default() };
+        assert!(near(Numbers::for_cell(2.0).steps_for(1e7, &[feel], 2.0), 37));
+    }
+
+    #[test]
+    fn the_pressure_is_as_stiff_a_second_at_any_step() {
+        let n = Numbers::default();
+        // (At 32 steps a frame and fewer, as it was.)
+        for steps in [1.0f32, 8.0, 16.0, 32.0] {
+            assert_eq!(n.soft_at(FRAME / steps), n.eps, "{steps}");
+            assert_eq!(n.iters_at(FRAME / steps), n.iters, "{steps}");
+        }
+        // (Shorter steps: softer by the steps' share squared, and the sweeps a frame kept, rounded up.)
+        let near = |a: f32, b: f32| (a / b - 1.0).abs() < 1e-5;
+        assert!(near(n.soft_at(FRAME / 64.0), 4.0 * n.eps));
+        assert!(near(n.soft_at(FRAME / 128.0), 16.0 * n.eps));
+        for (steps, sweeps) in [(33.0f32, 4), (42.0, 4), (43.0, 3), (64.0, 2), (65.0, 2), (128.0, 1), (500.0, 1)] {
+            assert_eq!(n.iters_at(FRAME / steps), sweeps, "{steps}");
+        }
+        // (0: never.)
+        let never = Numbers { soft_step: 0.0, ..n };
+        assert_eq!(never.soft_at(FRAME / 128.0), n.eps);
+        assert_eq!(never.iters_at(FRAME / 128.0), n.iters);
     }
 
     #[test]

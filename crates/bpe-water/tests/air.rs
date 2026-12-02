@@ -156,6 +156,33 @@ fn open_water_gets_no_air() {
     }
 }
 
+/// A hole far wider than the look round a cell reaches (240 px across against `air_reach`'s 48)
+/// fills with air all through, not only round its rim: room closed in by water is trapped air however
+/// big (part R4). (`air_repeats` plays it twice and from a copy.)
+#[test]
+fn a_wide_hole_in_a_pool_fills_with_air() {
+    let Some(gpu) = card() else { return };
+    let mut scene = scenes::pool_with_hole(12.0, false);
+    let (centre, radius) = (scenes::HOLE.0, 120.0);
+    scene.holes[0].radius = radius;
+    let numbers = Numbers::for_cell(12.0);
+    let in_middle = |numbers: Numbers| {
+        let mut run = scene.start(&gpu, numbers);
+        for _ in 0..4 {
+            run.frame();
+        }
+        let layout = run.water.layout();
+        let air = air_at(&run.water.read(), &layout);
+        // (The middle half of the hole, which no cell's look reaches across.)
+        air.iter().filter(|p| p.distance(centre) < 0.5 * radius).count()
+    };
+    let wide = in_middle(numbers);
+    let near = in_middle(Numbers { air_enclosed: 0, ..numbers });
+    eprintln!("air in the hole's middle: {wide} (only round the rim: {near})");
+    assert!(wide > 100, "the hole's middle fills with air: {wide}");
+    assert!(near * 4 < wide, "which the look round a cell alone does not reach: {near}");
+}
+
 /// With trapped air off, a hole is left a hole.
 #[test]
 fn trapped_air_off_leaves_the_hole() {
@@ -168,25 +195,30 @@ fn trapped_air_off_leaves_the_hole() {
 }
 
 /// Air found and born repeats: twice from the start, and from a copy made while its births' reports
-/// are still on their way.
+/// are still on their way; in a hole the look round a cell reaches across, and in one only the
+/// pieces of closed-in room find (part R4).
 #[test]
 fn air_repeats() {
     let Some(gpu) = card() else { return };
-    let scene = scenes::pool_with_hole(12.0, false);
-    let numbers = Numbers::for_cell(12.0);
-    let mut a = scene.start(&gpu, numbers);
-    a.run_to(0.75);
-    let mut b = scene.start(&gpu, numbers);
-    for _ in 0..3 {
-        b.frame();
+    // (The wide hole closes sooner: its air is gone by 0.75 s.)
+    for (radius, until) in [(scenes::HOLE.1, 0.75), (120.0, 0.2)] {
+        let mut scene = scenes::pool_with_hole(12.0, false);
+        scene.holes[0].radius = radius;
+        let numbers = Numbers::for_cell(12.0);
+        let mut a = scene.start(&gpu, numbers);
+        a.run_to(until);
+        let mut b = scene.start(&gpu, numbers);
+        for _ in 0..3 {
+            b.frame();
+        }
+        let mut c = b.copy();
+        b.run_to(until);
+        c.run_to(until);
+        let first = a.water.read();
+        assert!(!probe::air(&first).is_empty(), "{radius}: there is air to repeat");
+        assert_eq!(probe::print_of(&first), probe::print_of(&b.water.read()), "{radius}: twice from the start");
+        assert_eq!(probe::print_of(&first), probe::print_of(&c.water.read()), "{radius}: from a copy at frame 3");
     }
-    let mut c = b.copy();
-    b.run_to(0.75);
-    c.run_to(0.75);
-    let first = a.water.read();
-    assert!(!probe::air(&first).is_empty(), "there is air to repeat");
-    assert_eq!(probe::print_of(&first), probe::print_of(&b.water.read()), "twice from the start");
-    assert_eq!(probe::print_of(&first), probe::print_of(&c.water.read()), "from a copy at frame 3");
 }
 
 /// Air held deep under a solid stays: a bell over the hole (a lid with short sides) keeps its air,

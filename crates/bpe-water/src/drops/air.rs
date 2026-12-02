@@ -13,6 +13,10 @@ pub(super) struct Air {
     /// Per block of cells (two a live tile), its running sum; then every spot found. Cleared each
     /// frame.
     pub(super) blocks: wgpu::Buffer,
+    /// Per cell (in its tile's slot), the cells that are neither full nor solid joined into pieces:
+    /// the cell its piece hangs from (its root at the end), and the root's top bit when the piece
+    /// reaches the open air (part R4). Worked out afresh each frame that looks for trapped air.
+    pub(super) links: wgpu::Buffer,
 }
 
 impl Air {
@@ -21,9 +25,14 @@ impl Air {
         Air {
             cells: storage(device, "water air cells", cells * 16),
             blocks: storage(device, "water air blocks", (2 * u64::from(room) + 1) * 4),
+            links: storage(device, "water air links", cells * 4),
         }
     }
 }
+
+/// The passes that hang each cell of a piece of open room from the one two up before the pieces are
+/// flattened (part R4): after them a way to a root is at most a 256th as long.
+pub(super) const JUMPS: u32 = 8;
 
 /// The slots a frame keeps for air drops after its drops, when the report two frames back found
 /// `found` spots of trapped air and `deep` cells deep: as many and a quarter more, and room for the

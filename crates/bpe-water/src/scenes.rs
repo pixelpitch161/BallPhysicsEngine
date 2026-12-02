@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use bpe_core::maths::Maths;
 use glam::Vec2;
 
 use crate::drop::{AIR, Pour, STOPS, fill_stacked};
@@ -435,6 +436,81 @@ pub fn blobs(cell: f32, wetting: f32) -> Scene {
     Scene { name: "blobs", wetting, ..beads(cell) }
 }
 
+/// The December review's tall cavern (part R4): a stadium 600 wide carved in rock, its round ends'
+/// middles at y = -600 and 600 (so open from -900 to 900), on a whole screen.
+pub const CAVERN: (f32, f32) = (300.0, 600.0);
+
+/// The review's pours (part R4): one Pour as the editor adds it (Width `width` at Rate 1, 300 px a
+/// second, straight down) at y = -780 in [`CAVERN`], with the engine's own water (Surface pull 0.5).
+pub fn review_pour(cell: f32, width: f32) -> Scene {
+    let (r, mid) = CAVERN;
+    // (The outline sits half the wall out, so the face is the cavern's.)
+    let wall = 60.0;
+    let out = r + 0.5 * wall;
+    let mut points = Vec::new();
+    for k in 0..=32 {
+        let a = std::f32::consts::PI * k as f32 / 32.0;
+        let (sin, cos) = a.det_sin_cos();
+        points.push(Vec2::new(out * cos, mid + out * sin));
+    }
+    for k in 0..=32 {
+        let a = std::f32::consts::PI * (1.0 + k as f32 / 32.0);
+        let (sin, cos) = a.det_sin_cos();
+        points.push(Vec2::new(out * cos, -mid + out * sin));
+    }
+    let half = Vec2::new(540.0, 960.0);
+    Scene {
+        name: "review pour",
+        layout: Layout::cover(-half, half, cell),
+        solids: vec![Solid::Polygon { points, filled: false, thickness: wall }],
+        gravity: GRAVITY,
+        feels: vec![Feel::default()],
+        fills: Vec::new(),
+        holes: Vec::new(),
+        wetting: DEFAULT_WETTING,
+        pours: vec![Pour { place: Vec2::new(0.0, -780.0), width, speed: 300.0, until: 600.0, ..Pour::default() }],
+    }
+}
+
+/// [`review_pour`]'s stream alone (part R4): the same spout over a column 240 px wide with no solids,
+/// whose edges the caller opens (`Water::set_edges_shut(false)`), so the stream falls out of the
+/// bottom and never makes a pool: its break-up measured quickly at the finest details.
+pub fn review_stream(cell: f32, width: f32) -> Scene {
+    let half = Vec2::new(120.0, 960.0);
+    Scene {
+        name: "review stream",
+        layout: Layout::cover(-half, half, cell),
+        solids: Vec::new(),
+        ..review_pour(cell, width)
+    }
+}
+
+/// The review's draining pool (part R4): a chamber 1032 x 1872, a floor 60 thick across its
+/// middle with a 12 px opening round x = -200 and a 24 px one round x = 200, and the chamber's top
+/// half filled to the floor (1032 x 540).
+pub fn review_gap(cell: f32) -> Scene {
+    let half = Vec2::new(540.0, 960.0);
+    let room = Vec2::new(516.0, 936.0);
+    let wall = 48.0;
+    let slab = |x0: f32, x1: f32| Solid::rect(Vec2::new(x0, -30.0), Vec2::new(x1, 30.0), true, 0.0);
+    Scene {
+        name: "review gap",
+        layout: Layout::cover(-half, half, cell),
+        solids: vec![
+            Solid::rect(-room - Vec2::splat(0.5 * wall), room + Vec2::splat(0.5 * wall), false, wall),
+            slab(-560.0, -206.0),
+            slab(-194.0, 188.0),
+            slab(212.0, 560.0),
+        ],
+        gravity: GRAVITY,
+        feels: vec![Feel::default()],
+        fills: vec![(Vec2::new(-516.0, -570.0), Vec2::new(516.0, -30.0))],
+        holes: Vec::new(),
+        wetting: DEFAULT_WETTING,
+        pours: Vec::new(),
+    }
+}
+
 /// The all-drops trial's shots by name (`docs/superpowers/plans/water-mode/all-drops-trial.md`):
 /// `slope`, `ledge`, `pool`, `course`, `beads`, `weird`, `deep` (the deep pool at rest), `thin` (a
 /// two-cell pour down a whole screen), and part C2's `narrow` ([`deep_narrow`]), `fill` ([`fill_pool`]).
@@ -451,6 +527,9 @@ pub fn shot(name: &str, cell: f32) -> Option<Scene> {
         "fill" => fill_pool(cell),
         "box" => still_box(cell, 0.3),
         "thin" => thin_pour(cell, 2.0),
+        "tap" => review_pour(cell, 40.0),
+        "tapwide" => review_pour(cell, 120.0),
+        "gap" => review_gap(cell),
         _ => return None,
     })
 }

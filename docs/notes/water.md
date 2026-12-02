@@ -2308,3 +2308,60 @@ exported. The video side is in `docs/notes/video.md` ("Water clips"). The old Li
   water to be worked out.
 - **Making a final from Video mode** happens only through the Export window (Make finals and export); the kept
   scene's inspector says whether its final is made, and Edit scene opens it in Build mode to make it there.
+
+## Water review fixes R4: truer water (as built)
+
+Plan: `docs/superpowers/plans/water-fixes/r4-truer-water.md` (its "As built and measured" has every number). Spec:
+`docs/superpowers/specs/2026-12-01-water-review-fixes-design.md` ("R4: truer water"). Only `bpe-water` changed.
+
+### Surface pull across the whole slider (`drops/numbers.rs`, `drops/mod.rs`)
+
+- **Why frames stopped at 32 steps**: the pressure is a position-based solve whose correction is `C / (sum |grad C|^2
+  + eps)`; like any such solve it holds the drops apart as a spring as stiff as `1 / (eps dt^2)`, and stiffer again
+  with every extra sweep a second. A frame of more, shorter steps held them ever stiffer, and from about 40 steps a
+  frame the skin's bend and that stiffness threw a pour's newest drops back out of its spout (1,000 to 2,400 px/s,
+  43 px up). It was not the bend alone: with the bend off, a 16 times softer pressure or one sweep a step, 64 steps
+  were calm.
+- **`Numbers::soft_at(dt)`**: the softening is `eps` for a step of a 32nd of a frame or longer and `eps * (soft_step /
+  dt)^2` for a shorter one (`soft_step` = `FRAME / 32`; 0 never). **`Numbers::iters_at(dt)`**: below `soft_step` a
+  step takes `ceil(iters * dt / soft_step)` sweeps (at least 1): the same sweeps a second, never fewer a frame than
+  at 32 steps. Together the pressure is as stiff a second at any step count: pours are calm from 40 to 256 steps a
+  frame, and a still box keeps its height at 64 and 128. Every frame of up to 32 steps is as it was, to the bit.
+- **Two ceilings**: `most_steps` (32) is still the most steps fast water asks for (the moving parts' too-fast note
+  reads it); `skin_most` (128) is the most the skin asks for, which covers Surface pull 0 to 1 at every Final detail
+  (1.0 wants 41 steps at 3 px, 75 at 2 px, 115 at 1.5 px). `steps_for` = `max(floor, speed steps)` up to
+  `most_steps`, then at least the skin's steps up to `skin_most`. The skin is capped (`feel_gpu`'s `capped`) only in
+  a frame at `skin_most`: a value typed past 1.
+- **What it changes**: the default liquid (0.5) now takes 37 steps a frame at 2 px with its full skin (it was 32
+  with the skin at 75 %) and 58 at 1.5 px (it was 32 at 30 %); 3 px and every draft are unchanged. Finals at 0.2, 0.5
+  and 1.0 are three different pours at 2 and 1.5 px: a long stream, a shorter one that beads lower down, and a tap
+  that drips (as the draft does at 1.0). Before, everything above 0.43 at 2 px and 0.28 at 1.5 px was the same pour.
+
+### Air closed in by water, however big (`drops/air.rs`, `shaders/air.wgsl`)
+
+- **Why big pockets held**: `air_trapped` looks `air_reach` (48 px) up, down and to each side of a cell, so a pocket
+  wider or taller than about twice that got no air drops (only round its rim). An empty hole in still water closes by
+  itself (a 200 px hole in the still box is gone in a quarter to half a second), but in a big pour's churning pool
+  the empty holes were held open for seconds.
+- **The pieces of open room**: on the same frames (the last step of a frame that measures the deep cells), the cells
+  that are neither full nor solid are joined into pieces (`cs_air_open_init`, `cs_air_open_join`: a union of each
+  cell with the one to its right and the one under it, each piece's root its lowest slot, the same pieces whatever
+  order the card's threads run in; `cs_air_open_jump` 8 times, then `cs_air_open_flat`), and a piece that reaches the
+  open air is marked (`cs_air_open_seed`): one with a cell beside a cell in no live tile or past the course's open
+  edge that is neither, or under a solid (air under rock is the course's, as `air_trapped` holds). A cell of a piece
+  that is not marked is trapped air (`air_closed_in`), as well as what `air_trapped` finds. Binding 37 (`links`,
+  per cell) holds it; the frame's `air2.x` turns it on (`Numbers::air_enclosed`, 1; 0 is part 2c's look alone).
+- **Not in the loop**: a write while walking to a root (path halving) takes down the software card's compiler, so the
+  ways are shortened by the jump passes instead.
+
+### Tests
+
+- `bpe-water --lib numbers`: `the_skin_gets_its_steps` (115 steps at 1.5 px and Surface pull 1, the cap only past
+  128, fast water still stops at 32), `the_pressure_is_as_stiff_a_second_at_any_step`.
+- `bpe-water --test engine`: `a_pour_stays_calm_at_any_steps_a_frame` (2 px, Surface pull 1, at the 75 steps the skin
+  asks for and forced to 128).
+- `bpe-water --test air`: `a_wide_hole_in_a_pool_fills_with_air` (a 240 px hole at 12 px: its middle fills, which
+  the look round a cell alone never reaches); `air_repeats` also plays that hole twice and from a copy.
+- `bpe-water --test truer` (all ignored, measures by hand): `streams`, `drains`, `pockets`, `calm`, `rest`, `keeps`,
+  `hole`; `scenes::review_pour`, `review_stream`, `review_gap` (shots `tap`, `tapwide`, `gap`) rebuild the review's
+  scenes.

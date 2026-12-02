@@ -129,6 +129,7 @@ struct FrameGpu {
     forces_n: [u32; 4],
     forces: [ForceGpu; MOST_FORCES],
     follow: [u32; 4],
+    air2: [u32; 4],
 }
 
 /// Where the deep water's pressure passes' numbers start among the step numbers' slots (after
@@ -544,6 +545,7 @@ impl Water {
                     26 => self.deep.rest.as_entire_binding(),
                     27 => self.air.cells.as_entire_binding(),
                     28 => self.air.blocks.as_entire_binding(),
+                    37 => self.air.links.as_entire_binding(),
                     30 => self.by.mixb.as_entire_binding(),
                     31 => self.deep.mass.as_entire_binding(),
                     32 => self.still_buf.as_entire_binding(),
@@ -793,7 +795,7 @@ impl Water {
             grid: [self.layout.cols, self.layout.rows, self.pours.len() as u32, u32::from(self.edges_shut)],
             cells: [self.cells.0, self.cells.1, self.cells.0 * self.cells.1, self.bins().div_ceil(BLOCK)],
             time: [dt, g.x, g.y, n.most_move / dt],
-            k: [n.reach, rho0, n.eps.max(0.0) * stiff, n.relax],
+            k: [n.reach, rho0, n.soft_at(dt) * stiff, n.relax],
             w: [n.wet_drag.clamp(0.0, 1.0), n.wall_off, n.sub_move, n.wall_share.max(0.0)],
             s: [cell, n.drag_reach.max(n.wall_off + 0.01), n.most_fix, n.drag.max(0.0)],
             feels,
@@ -832,6 +834,7 @@ impl Water {
             forces_n: [self.forces.len().min(MOST_FORCES) as u32, 0, 0, 0],
             forces,
             follow: [self.follow_grid.across, self.follow_grid.down, 0, 0],
+            air2: [n.air_enclosed.min(1), 0, 0, 0],
         }
     }
 
@@ -1076,7 +1079,7 @@ impl Water {
     /// see [`capture`]).
     fn play_frame(&mut self, n: u32, mut keep: Option<(&mut capture::Capture, u32)>) {
         let dt = FRAME / n as f32;
-        let capped = n >= self.numbers.most_steps.min(MOST_STEPS);
+        let capped = n >= self.numbers.skin_most.min(MOST_STEPS);
         let k = self.frames;
         let (born, records) = self.births(n);
         let end = records.last().map_or(self.count, |r| r[0]);
@@ -1096,6 +1099,7 @@ impl Water {
         // head of the drops that left, into room kept after the frame's drops (as many slots as the
         // report two frames back found, and some): the body still ends in drops that left.
         let air_on = self.numbers.air != 0 && deep_on;
+        let enclosed = self.numbers.air_enclosed != 0;
         let found = self.clock.get_mut().expect("the clock").air;
         let slots =
             if air_on { air::slots_for(found, reported_deep, MOST_DROPS - end, self.numbers.air_most) } else { 0 };
@@ -1131,7 +1135,7 @@ impl Water {
             let by_bin = self.bins().div_ceil(WORKGROUP);
             let by_block = self.bins().div_ceil(BLOCK);
             let by_cell = (live * TILE_CELLS).div_ceil(WORKGROUP);
-            let iters = self.numbers.iters.clamp(1, 16) as usize;
+            let iters = self.numbers.iters_at(dt) as usize;
             // (While parts move, each step lays them over the still field before its drops fall, so
             // a step's fall is never joined with the last one's end.)
             let moved = self.moving.as_ref().and_then(Moving::moved_box);
@@ -1232,6 +1236,17 @@ impl Water {
                         go!(P::DeepColumn, now, y, j, by_cell);
                         // (From the cells' sums, before the across pass empties them.)
                         if air_on && j + 1 == n {
+                            // (The pieces of open room and which reach the open air, for air
+                            // closed in by water wider than the look round a cell reaches.)
+                            if enclosed {
+                                go!(P::AirOpenInit, now, y, j, by_cell);
+                                go!(P::AirOpenJoin, now, y, j, by_cell);
+                                for _ in 0..air::JUMPS {
+                                    go!(P::AirOpenJump, now, y, j, by_cell);
+                                }
+                                go!(P::AirOpenFlat, now, y, j, by_cell);
+                                go!(P::AirOpenSeed, now, y, j, by_cell);
+                            }
                             go!(P::AirFind, now, y, j, by_cell);
                             go!(P::AirSumA, now, y, j, by_air_block);
                             go!(P::AirSumB, now, y, j, 1);
