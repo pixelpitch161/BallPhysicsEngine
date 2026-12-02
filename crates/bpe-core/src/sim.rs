@@ -1,5 +1,5 @@
-//! What a scene simulates: bouncing balls, water running through a course, or an army's squads
-//! fighting on a field. Each kind of scene has its own things, cards, editor and physics; no two
+//! What a scene simulates: bouncing balls, water running through a course, an army's squads
+//! fighting on a field, or sand pouring through a course. Each kind of scene has its own things, cards, editor and physics; no two
 //! share a scene.
 
 use serde::{Deserialize, Serialize};
@@ -13,10 +13,12 @@ pub enum SimKind {
     Water,
     /// Squads of fighters on a grass field that fight on their own (Army mode).
     Army,
+    /// Real grains of sand, from extremely fine sand to rocks, poured through a course (Sand mode).
+    Sand,
 }
 
 impl SimKind {
-    pub const ALL: [SimKind; 3] = [SimKind::Balls, SimKind::Water, SimKind::Army];
+    pub const ALL: [SimKind; 4] = [SimKind::Balls, SimKind::Water, SimKind::Army, SimKind::Sand];
 
     /// The name shown in the editor ("Water").
     pub fn name(self) -> &'static str {
@@ -24,6 +26,7 @@ impl SimKind {
             SimKind::Balls => "Balls",
             SimKind::Water => "Water",
             SimKind::Army => "Army",
+            SimKind::Sand => "Sand",
         }
     }
 
@@ -33,6 +36,7 @@ impl SimKind {
             SimKind::Balls => "a Balls scene",
             SimKind::Water => "a Water scene",
             SimKind::Army => "an Army scene",
+            SimKind::Sand => "a Sand scene",
         }
     }
 }
@@ -44,7 +48,10 @@ mod tests {
     #[test]
     fn a_scene_is_balls_unless_it_says_water() {
         assert_eq!(SimKind::default(), SimKind::Balls);
-        assert_eq!(SimKind::ALL.map(SimKind::name), ["Balls", "Water", "Army"]);
-        assert_eq!(SimKind::ALL.map(SimKind::a_scene), ["a Balls scene", "a Water scene", "an Army scene"]);
+        assert_eq!(SimKind::ALL.map(SimKind::name), ["Balls", "Water", "Army", "Sand"]);
+        assert_eq!(
+            SimKind::ALL.map(SimKind::a_scene),
+            ["a Balls scene", "a Water scene", "an Army scene", "a Sand scene"]
+        );
     }
 }

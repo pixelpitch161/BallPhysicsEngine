@@ -210,6 +210,9 @@ pub fn root_cards(sim: SimKind) -> &'static [&'static str] {
         SimKind::Water => &["Video", "Picture"],
         // (The Battle card shows with the scene's cards: `SlotId::shown_in`.)
         SimKind::Army => &["Video", "Picture"],
+        // Bloom and exposure do nothing to the sand's drawing, so a Sand scene shows only its
+        // video's size, rate and length (the Sand world card shows with the scene's cards).
+        SimKind::Sand => &["Video"],
     }
 }
 
