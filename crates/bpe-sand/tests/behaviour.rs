@@ -91,11 +91,10 @@ fn the_same_knobs_stand_alike_at_any_size() {
     assert!(hi - lo < 4.0, "Beach knobs at 4, 8 and 16 px stand at {slopes:?}");
 }
 
-#[test]
-fn a_mixed_pour_sends_big_grains_to_the_foot() {
-    let Some(gpu) = card() else { return };
-    let kind = SandKind { size: 18.4, mix: 4.8, seed: 3, ..SandKind::preset(Preset::BeachSand) };
-    let grains = rested(&gpu, &kind, 0.5, 3.0);
+/// A mixed heap's surface grains: the mean size at its foot over the mean size at its top.
+fn foot_over_top(gpu: &Arc<SandGpu>, seed: u32) -> f32 {
+    let kind = SandKind { size: 18.4, mix: 4.8, seed, ..SandKind::preset(Preset::BeachSand) };
+    let grains = rested(gpu, &kind, 0.5, 3.0);
     let resting: Vec<&GrainOut> = grains.iter().filter(|g| g.alive && g.at.y < 905.0).collect();
     let tops = column_tops(&grains, -540.0, 18.4, 59, 900.0, 36.0);
     let (peak_c, peak_top) = tops
@@ -117,9 +116,22 @@ fn a_mixed_pour_sends_big_grains_to_the_foot() {
     let top: Vec<&&GrainOut> = resting.iter().filter(surface).filter(|g| g.at.y < peak_top + 0.25 * height).collect();
     let (foot_n, top_n) = (foot.len(), top.len());
     let (at_foot, at_top) = (mean(foot), mean(top));
-    eprintln!("mixed heap: {foot_n} grains at the foot, mean {at_foot:.1} px; {top_n} at the top, mean {at_top:.1} px");
-    assert!(foot_n >= 10 && top_n >= 10, "{foot_n} at the foot, {top_n} at the top");
-    assert!(at_foot > 1.15 * at_top, "the foot's grains are {at_foot:.1} px, the top's {at_top:.1} px");
+    eprintln!(
+        "mixed heap, seed {seed}: {foot_n} grains at the foot, mean {at_foot:.1} px; {top_n} at the top, mean {at_top:.1} px"
+    );
+    assert!(foot_n >= 10 && top_n >= 10, "seed {seed}: {foot_n} at the foot, {top_n} at the top");
+    at_foot / at_top
+}
+
+/// Big grains roll on to the foot. The sketch's own heap, measured this way (six seeds), reads 0.99 to 1.16, a
+/// mean of 1.08: a heap this small sorts its sizes only a little, and unevenly from seed to seed.
+#[test]
+fn a_mixed_pour_sends_big_grains_to_the_foot() {
+    let Some(gpu) = card() else { return };
+    let ratios: Vec<f32> = SEEDS.iter().map(|&seed| foot_over_top(&gpu, seed)).collect();
+    let mean = ratios.iter().sum::<f32>() / ratios.len() as f32;
+    eprintln!("mixed heaps: the foot's grains over the top's {ratios:?}, mean {mean:.3}");
+    assert!(mean > 1.04, "the foot's grains are {mean:.3} times the top's: {ratios:?}");
 }
 
 #[test]

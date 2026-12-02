@@ -68,6 +68,32 @@ fn a_spout_pours_its_rate() {
     assert_eq!(sand.report().dropped, 0);
 }
 
+/// A spout's stream is one even fall: every grain in it is as fast as its fall from the mouth makes it
+/// (grains all born at a frame's start fall together, and the gaps between frames' batches widen as
+/// they speed up).
+#[test]
+fn a_spouts_stream_is_one_even_fall() {
+    let Some(gpu) = card() else { return };
+    let kinds = [beach8()];
+    let f = course(&kinds, Vec2::new(-300.0, -700.0), Vec2::new(300.0, 300.0), &[]);
+    let mut sand = Sand::new(gpu, &f, GRAVITY, &kinds);
+    let (mouth, speed) = (Vec2::new(0.0, -600.0), 300.0);
+    sand.set_spouts(&[Spout { at: mouth, width: 40.0, rate: 8_000.0, speed, ..Spout::default() }]);
+    for _ in 0..30 {
+        sand.frame();
+    }
+    sand.wait();
+    let grains: Vec<GrainOut> = sand.read().into_iter().filter(|g| g.alive).collect();
+    assert!(grains.len() > 50, "{} grains", grains.len());
+    let g = GRAVITY.y;
+    // Its fall from the mouth within a pixel (v² = v0² + 2 g s).
+    let off = grains
+        .iter()
+        .filter(|q| (q.vel.y * q.vel.y - (speed * speed + 2.0 * g * (q.at.y - mouth.y))).abs() > 2.0 * g)
+        .count();
+    assert!(off * 100 <= grains.len(), "{off} of {} grains are not where their fall puts them", grains.len());
+}
+
 /// Grains are born clear of every other grain.
 #[test]
 fn born_grains_never_overlap() {

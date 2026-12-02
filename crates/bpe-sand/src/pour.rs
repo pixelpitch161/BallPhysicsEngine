@@ -172,17 +172,23 @@ pub fn candidates(
             if state.owed < area {
                 break;
             }
-            let length = spout.speed.max(0.0) * span + size;
-            let along = h(0x33) * length;
+            // When it left the mouth: a moment before the frame, so it has been falling since and is
+            // as far out and as fast as that makes it. A frame's grains then join the last frame's in
+            // one even stream (grains all born at the frame's start fall together, and the gaps
+            // between frames' batches widen as they speed up). Up to a frame ago, plus the time its
+            // own size takes to come out, so a grain bigger than a frame's stream still fits.
+            let speed = spout.speed.max(0.0);
+            let slack = size / speed.max((gravity.length() * size).sqrt()).max(1.0);
+            let ago = h(0x33) * (span + slack);
             let across = (h(0x44) - 0.5) * (width - size).max(0.0);
-            let at = spout.at - aim * along + side * across;
+            let at = spout.at + aim * (speed * ago) + 0.5 * gravity * ago * ago + side * across;
             let r = s.reach * size;
             if !discs.free(at, r) {
                 continue;
             }
             let g = Grain {
                 at,
-                vel: aim * spout.speed + side * (h(0x55) - 0.5) * 8.0 * 3.0,
+                vel: aim * speed + gravity * ago + side * (h(0x55) - 0.5) * 8.0 * 3.0,
                 angle: h(0x66) * std::f32::consts::TAU,
                 spin: 0.0,
                 size,
