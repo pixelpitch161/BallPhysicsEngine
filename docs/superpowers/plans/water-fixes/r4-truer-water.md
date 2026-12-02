@@ -238,3 +238,31 @@ Step 1 narrowed the spread at 3, 2 and 1.5 px from 0.57 of the fall to 0.37; the
 
 Nothing clearly narrows the spread, so the engine stays as step 1 left it: the finer details keep a longer joined
 stream than the drafts, closest to what the skin alone would do at 1.5 px.
+
+### Step 3: as built and measured
+
+Found (systematic debugging, `hole`, `pockets`): `air_trapped` looks `air_reach` (48 px) each way from a cell, so in a
+pocket wider or taller than about 96 px only the rim got air; the middle stayed an empty hole. An empty hole in
+still water closes by itself (a 200 px hole in the still box is gone in a quarter to half a second); in the wide
+pour's churning pool the water keeps opening new ones and holds them open, so the pool is a froth of ragged empty
+holes. Built: the pieces of closed-in room (union-find on the card) with a cap of 400 px (the review: a slab of
+water that spans a chamber must not rest on a cushion of air), the tiles' one exception written down.
+
+`pockets` on the review's wide pour (120 px at 300 px/s into the cavern; 4 px squares under y = -600 that the open
+air at the cavern's top does not reach, seal 1; "empty" = no air drop in the square), 3 px, cloud card:
+
+| t | empty holes, before | empty holes, as built | oldest empty hole, before | as built |
+| --- | --- | --- | --- | --- |
+| 3.0 s | 179,840 px² | 390,320 px² | 0.6 s | 1.0 s |
+| 4.0 s | 72,832 px² | 121,504 px² | 0.9 s | 0.7 s |
+| 4.5 s | 39,184 px² | 52,560 px² | 1.4 s | 1.2 s |
+| 5.0 s | 62,768 px² | 48 px² | 0.7 s | 0.1 s |
+| 5.5 s | 4,816 px² | 576 px² | 0.2 s | 0.1 s |
+| 6.0 s | 69,648 px² | 64 px² | 0.6 s | 0.2 s |
+
+Until about 4.5 s both are a splash (the pour climbs the walls and arches over, room far wider than 400 px); once the
+pool has formed the empty holes are gone as built (under 600 px² against 5,000 to 70,000), their room taken by air
+that rises in round bubbles and bursts at the top. The pictures at 6 s: before, a pool with holes of 200 to 300 px;
+as built, a whole pool with bubbles. No empty hole lasts more than about a second at any time (1.2 s at most, in
+the splash). (The first runs of this measure counted only rows near the pool's top and seeded the open air there,
+which missed the froth over it, and counted the room along every water face as a hole; both fixed.)

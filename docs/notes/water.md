@@ -2427,8 +2427,9 @@ Plan: `docs/superpowers/plans/water-fixes/r4-truer-water.md` (its "As built and 
 
 - **Why big pockets held**: `air_trapped` looks `air_reach` (48 px) up, down and to each side of a cell, so a pocket
   wider or taller than about twice that got no air drops (only round its rim). An empty hole in still water closes by
-  itself (a 200 px hole in the still box is gone in a quarter to half a second), but in a big pour's churning pool
-  the empty holes were held open for seconds.
+  itself (a 200 px hole in the still box is gone in a quarter to half a second), but a big pour's churning pool keeps
+  opening new ones, so it stayed a froth of ragged empty holes (the review's wide pour at 6 s: 70,000 px² of them
+  at 3 px; as built under 600 px², the room taken by bubbles that rise and burst).
 - **The pieces of open room**: on the same frames (the last step of a frame that measures the deep cells), the cells
   that are neither full nor solid are joined into pieces (`cs_air_open_init`, `cs_air_open_join`: a union of each
   cell with the one to its right and the one under it, each piece's root its lowest slot, the same pieces whatever
