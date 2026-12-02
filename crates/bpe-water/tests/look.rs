@@ -1262,7 +1262,7 @@ fn a_sun_comes_in_through_the_roof() {
     assert!(under_piece < 0.1 * open, "the piece shadows the floor under it: {under_piece} against {open}");
     // (Slanted from the upper right: below and right of the piece's shadow its light comes in through
     // the room's right wall, and is the same all over.)
-    let slanted = Lamp { aim: 120.0, ..sun };
+    let slanted = Lamp { aim: 120.0, ..sun.clone() };
     d.draw(View::screen(0.25), &dark(vec![slanted.clone()], Quality::Good));
     let even: Vec<f32> = [300.0, 400.0, 500.0]
         .iter()
@@ -1271,6 +1271,12 @@ fn a_sun_comes_in_through_the_roof() {
         .collect();
     let (least, most) = even.iter().fold((f32::MAX, 0.0f32), |(a, b), &v| (a.min(v), b.max(v)));
     assert!(least > 0.9 * most && most > 0.5 * open, "even light through the side wall: {even:?}");
+    // (Steeper, the light past the room's top right corner: no line down from the corner where the
+    // rays through it meet the wall beside them.)
+    d.draw(View::screen(0.25), &dark(vec![Lamp { aim: 105.0, ..sun }], Quality::Good));
+    let row: Vec<f32> = (0..=12).map(|k| lit(&d, Vec2::new(230.0 + 10.0 * k as f32, 300.0))).collect();
+    let (least, most) = row.iter().fold((f32::MAX, 0.0f32), |(a, b), &v| (a.min(v), b.max(v)));
+    assert!(least > 0.9 * most, "no line down from the corner: {row:?}");
     // (A course wider than the shot: past the shot's side the Sun comes from the course's edge, so
     // the piece there still shadows the floor under it, and the open floor beside that is lit.)
     let mut narrow = dark(vec![slanted], Quality::Good);
@@ -1452,4 +1458,20 @@ fn a_riding_lamp_goes_with_its_part() {
     d.draw(View::screen(0.25), &dark(vec![lamp], Quality::Good));
     let (now_lit, then_lit) = (lit(&d, Vec2::new(-200.0, -300.0)), lit(&d, Vec2::new(0.0, 100.0)));
     assert!(now_lit > 0.1 && then_lit < 0.02 * now_lit, "it lights where it went: {now_lit} against {then_lit}");
+}
+
+/// Test 34: A slanted Sun over an open tank lights the air past the top of its wall evenly: the rock
+/// its light comes in through casts no soft edge, so there is no faint line down from the wall's end
+/// between the light that came through the wall and the light that came over it.
+#[test]
+fn a_suns_light_past_a_walls_end_is_even() {
+    let Some(gpu) = card() else { return };
+    let field = sets::open_top(8.0);
+    let sun = Lamp { kind: LampKind::Sun, aim: 80.0, colour: [1.0; 3], softness: 0.3, ..Lamp::default() };
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    d.draw(View::screen(0.25), &dark(vec![sun], Quality::Good));
+    // (The rays through the left wall's top end cross y -200 near x -366.)
+    let row: Vec<f32> = (0..=18).map(|k| lit(&d, Vec2::new(-460.0 + 10.0 * k as f32, -200.0))).collect();
+    let (least, most) = row.iter().fold((f32::MAX, 0.0f32), |(a, b), &v| (a.min(v), b.max(v)));
+    assert!(most > 0.3 && least > 0.95 * most, "even past the wall's end: {row:?}");
 }

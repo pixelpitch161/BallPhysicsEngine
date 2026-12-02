@@ -358,7 +358,7 @@ pub struct LampCard {
     #[setting(label = "Rides on", group = "Its motion")]
     pub rides: Target,
     /// How much it flickers: 0 steady.
-    #[setting(label = "Flicker", range(0, 1), span(0, 1), keyframe, group = "Flicker")]
+    #[setting(label = "Flicker", range(0, 1), span(0, 1), keyframe, group = "Its flicker")]
     pub flicker: f32,
     /// How fast it flickers.
     #[setting(
@@ -368,11 +368,11 @@ pub struct LampCard {
         span(0.1, 30),
         unit = "Hz",
         keyframe,
-        group = "Flicker"
+        group = "Its flicker"
     )]
     pub flicker_speed: f32,
     /// Picks another flicker.
-    #[setting(label = "Flicker seed", when = "flicker", span(0, 100), group = "Flicker")]
+    #[setting(label = "Flicker seed", when = "flicker", span(0, 100), group = "Its flicker")]
     pub flicker_seed: u32,
     /// Put by a look where the course had no room yet: moved into the first room carved, once,
     /// unless it has been moved from where the look put it (never shown).

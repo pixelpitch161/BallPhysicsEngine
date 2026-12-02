@@ -180,6 +180,15 @@ const ETA: f32 = 1.33;
 const SHADOW_REACH: f32 = 44.0;
 // The nearest a caustic's focusing reads 1 / |1 - t / f| at: its brightest is 1 over it.
 const CAUSTIC_NEAREST: f32 = 1.0 / 6.0;
+// The curvature (1 / world px) under which a surface counts as straight when the lamp's blur washes
+// its caustic (`caustic_at`'s `kept`): a lens this weak focuses about 1000 px down.
+const KEPT_FLOOR: f32 = 0.004;
+// How much the drops' own grain moves the surface's curve read finely (1 / world px): a finer read
+// that differs from the blurred one by less is no lens of its own (`lens_curve`).
+const GRAIN_CURVE: f32 = 0.004;
+// The coarsest the lens's fine read gets (world px): as fine as the blur down to 12 px, never coarser
+// than this, so a lump keeps its strength as a lens however deep the point under it.
+const LENS_READ: f32 = 24.0;
 // The liquid's surface in the coarse amount (the node fields' level 1).
 const COARSE_LEVEL: f32 = 0.5;
 // How far from a point in the air its lamp's light may go into the liquid and still focus on it
@@ -696,13 +705,13 @@ fn surface_bend(q: vec2<f32>, k: i32) -> vec3<f32> {
     return vec3<f32>(kappa, -vec2<f32>(ax, ay) / sqrt(g2));
 }
 
-// The surface's curvature at `q` (with the ripples on a surface that faces up or down) and its
-// outward way, read from the amount at the level a blur of `blur` world px spans, at least level 1,
-// mixed between the two nearest levels, so the drops' grain and a deep point's wide view of the
-// surface neither speckle it nor step it. (Never finer than 12 world px: the drops' own jagged
-// outline is no lens.)
-fn bend_at(q: vec2<f32>, blur: f32) -> vec3<f32> {
-    let level = clamp(log2(max(blur, 12.0) / u.grid.z), 1.0, 4.0);
+// The surface's curvature at `q` (with the ripples on a surface that faces up or down, seen blurred
+// over `blur` world px) and its outward way, read from the amount at the level a blur of `read` world
+// px spans, at least level 1, mixed between the two nearest levels, so the drops' grain and a deep
+// point's wide view of the surface neither speckle it nor step it. (Never finer than 12 world px: the
+// drops' own jagged outline is no lens.)
+fn bend_at(q: vec2<f32>, read: f32, blur: f32) -> vec3<f32> {
+    let level = clamp(log2(max(read, 12.0) / u.grid.z), 1.0, 4.0);
     var b = vec3<f32>(0.0);
     for (var k = 1; k <= 4; k++) {
         let w = level_share(level, k);
@@ -721,31 +730,46 @@ fn focus_sum(x: f32) -> f32 {
     return sign(x) * select(a, 1.0 + log(a), a > 1.0);
 }
 
+// The lens's curve from the surface's curve read finely (`fine`) and as the lamp's blur sees it
+// (`wide`): the blurred one, moved toward the fine one by as much as they differ past the drops' grain.
+fn lens_curve(fine: f32, wide: f32) -> f32 {
+    let d = fine - wide;
+    return wide + sign(d) * max(abs(d) - GRAIN_CURVE, 0.0);
+}
+
 // How much the surface crossed at `q` focuses light `t` px under it, seen blurred over `blur` px,
 // the light coming in along `towards` reversed, as the light texel of `texel` world px sees it.
 fn caustic_at(q: vec2<f32>, t: f32, blur: f32, towards: vec2<f32>, texel: f32) -> f32 {
-    // The lens is the surface's own curve, read as finely as the lens reads (12 world px): read
-    // blurred wider, a small lump is a weaker lens with a longer focus, and every depth under it found
-    // itself near a focus (a bright curtain down to the floor). The lamp's size, seen over `blur`,
-    // washes the caustic out by the share of the curve that survives the blur: a wave wider than the
-    // blur keeps it; a lump focuses just under itself and fades past its focus.
-    let here = bend_at(q, 12.0);
-    let n = here.yz;
+    // The lens is the surface's own curve read finely (as the blur, 12 to 24 world px), moved toward
+    // the curve the lamp's blur sees where the two differ by less than the drops' own grain. Read only
+    // as blurred, a small lump is a weaker lens with a longer focus, and every depth under it found
+    // itself near a focus (a bright curtain down to the floor); read at 12 px at every depth, the
+    // grain beaded the deep lines under a wave, whose focus a small change of curve moves far. The
+    // lamp's size, seen over `blur`, also washes the caustic out by the share of the curve that
+    // survives the blur: a wave wider than the blur keeps it; a lump focuses just under itself and
+    // fades past its focus.
+    let read = clamp(blur, 12.0, LENS_READ);
+    let fine = bend_at(q, read, blur);
+    let wide = bend_at(q, blur, blur).x;
+    let n = fine.yz;
+    let here = lens_curve(fine.x, wide);
     // A curved surface focuses as a lens: 1 / |1 - t / f|, f = η / ((η - 1) κ). Its bright lines are
     // much thinner than a light texel where they come to a focus, so the texel takes the focusing
     // over all of itself (from the curvature a texel along the surface, and its own depth across
     // it), not at its middle alone: a line read at texel middles only beads where it slants across
     // them.
-    let along = bend_at(q + vec2<f32>(-n.y, n.x) * texel, 12.0).x;
+    let next = q + vec2<f32>(-n.y, n.x) * texel;
+    let along = lens_curve(bend_at(next, read, blur).x, bend_at(next, blur, blur).x);
     let lens = (ETA - 1.0) / ETA;
-    let x = 1.0 - t * here.x * lens;
-    let spans = lens * (texel * abs(here.x) + t * abs(along - here.x));
+    let x = 1.0 - t * here * lens;
+    let spans = lens * (texel * abs(here) + t * abs(along - here));
     var c = 1.0 / max(abs(x), CAUSTIC_NEAREST);
     if spans > 1e-4 {
         c = (focus_sum(x + 0.5 * spans) - focus_sum(x - 0.5 * spans)) / spans;
     }
-    let wide = bend_at(q, blur).x;
-    let kept = select(1.0, clamp(wide / here.x, 0.0, 1.0), abs(here.x) > 1e-6);
+    // (Of the two curves' sizes, evened out where the surface is nearly straight: there the two reads
+    // cross zero at slightly different places, and their bare ratio flickered from texel to texel.)
+    let kept = clamp((abs(wide) + KEPT_FLOOR) / (abs(here) + KEPT_FLOOR), 0.0, 1.0);
     // Light grazing the surface is mostly thrown off it, and what gets in isn't focused. Within the
     // blur of a solid the amount's edge is the solid's (its coarse levels count it empty), not the
     // water's curve: no lens.
@@ -831,6 +855,23 @@ fn sun_way_in(p: vec2<f32>, towards: vec2<f32>, dist: f32, texel: f32) -> f32 {
     return max(dist - back, 0.0);
 }
 
+// How far toward the Sun from the face of the rock nearest a point the rock must go on for its light
+// to come through it (world px): a ledge thinner than this still casts a soft edge.
+const SUN_THROUGH: f32 = 64.0;
+
+// Whether the solid nearest `q` (`d` from it) is the course's rock that a Sun's light comes in
+// through (`sun_way_in`): rock that goes on toward the Sun (`towards`). Such rock, beside the ray or
+// the face it came out of, casts no soft edge: the light just beside the ray comes through it too.
+// (A Piece, a Wall or a thin ledge of rock in the open still does.)
+fn sun_comes_through(q: vec2<f32>, d: f32, towards: vec2<f32>) -> bool {
+    let face = q - field_normal(q) * d;
+    if owner_at(face) != 0u {
+        return false;
+    }
+    let on = face + towards * SUN_THROUGH;
+    return field_at(on) < 0.0 && owner_at(on) == 0u;
+}
+
 // What one ray from a point to a lamp meets: what the solids leave of the light (`vis`), glass's
 // tint, how deep the liquid is for the light (`tau`) and the caustic of the surface it came into the
 // liquid through.
@@ -843,10 +884,9 @@ struct Ray {
 
 // The march from `p` along `towards` (unit) for `dist` world px (its least step `texel`): shadows
 // soft by `k_soft` (when `shadows`), the liquid's light taken away, and the caustic of the surface
-// it came in through, seen blurred by the lamp's size `seen` (radians). `face` (0 to 1, -1 for none):
-// the ray ends at the face of the rock a Sun's light came in through, met this square on, which is no
-// shadow.
-fn march(p: vec2<f32>, towards: vec2<f32>, dist: f32, texel: f32, shadows: bool, k_soft: f32, seen: f32, face: f32) -> Ray {
+// it came in through, seen blurred by the lamp's size `seen` (radians). `sun`: a Sun's light, which the
+// course's rock it comes through casts no soft edge on (`sun_comes_through`).
+fn march(p: vec2<f32>, towards: vec2<f32>, dist: f32, texel: f32, shadows: bool, k_soft: f32, seen: f32, sun: bool) -> Ray {
     var vis = 1.0;
     var tau = vec3<f32>(0.0);
     var tint = vec3<f32>(1.0);
@@ -883,10 +923,7 @@ fn march(p: vec2<f32>, towards: vec2<f32>, dist: f32, texel: f32, shadows: bool,
                 // "far", and a penumbra cut off there would end in a hard edge. Glass, which the light
                 // goes through, casts no soft edge; nor does the rock a Sun's light came out of.)
                 let soft = max(k_soft * d / t, d / SHADOW_REACH);
-                // (Nothing nearer than that face's plane: the nearest solid is the face itself, however
-                // slant the light met it.)
-                let own_face = face >= 0.0 && (dist - t) * face <= 1.5 * d;
-                if soft < vis && !glass_at(q) && !own_face {
+                if soft < vis && !glass_at(q) && !(sun && sun_comes_through(q, d, towards)) {
                     vis = soft;
                 }
                 stride = max(d, texel);
@@ -1004,15 +1041,8 @@ fn lamp_light(n: u32, p: vec2<f32>, texel: f32) -> LampLight {
         return out;
     }
     let shadows = lamp.place.w > 0.5;
-    // (A Sun's light that came in through rock: how square on it met the face it came out of, which
-    // is then no shadow; -1 for any other light.)
-    var face = -1.0;
     if kind == 2u && shadows {
-        let edge = dist;
         dist = sun_way_in(p, towards, dist, texel);
-        if dist < edge - 1e-3 {
-            face = abs(dot(towards, field_normal(p + towards * dist)));
-        }
     }
     // How wide the lamp looks from a point (radians): a deep point sees the surface's caustics blurred
     // over this times its depth.
@@ -1031,7 +1061,7 @@ fn lamp_light(n: u32, p: vec2<f32>, texel: f32) -> LampLight {
             to = select(-aim, d / max(far, 1e-6), far > 1e-3);
             k = min(k_soft, far / max(quarter, 1e-3));
         }
-        let ray = march(p, to, far, texel, shadows, k, seen, face);
+        let ray = march(p, to, far, texel, shadows, k, seen, kind == 2u);
         // In its shadow its light takes its Shadow colour, by its Shadow strength.
         let shade = mix(vec3<f32>(1.0), lamp.shade.rgb, (1.0 - ray.vis) * lamp.more.w);
         let free = lit * ray.tint * shade;

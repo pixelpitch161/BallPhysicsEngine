@@ -2409,16 +2409,19 @@ Design: `specs/2026-12-01-water-review-fixes-design.md` (R3). Plan, with the cau
 - `lamp_light` is the lamp's geometry, then one `march` per ray (`Ray { vis, tint, tau, caustic }`). A **Sun**
   starts at its box's edge (`to_box` with `lu.sun`; a point outside the box, past the shot, from the course's edge
   instead) and, with Shadows on, walks in through the course's rock (`sun_way_in`: owner 0 only, sphere-stepped) to
-  where it first comes out; the soft term skips the face it came out of (only when it did come through rock, and
-  while nothing is nearer than that face's plane, so a slanted Sun through a side wall is even, not streaked). Rock further in and every Piece and Wall still shadow. A **Strip** marches four rays to its quarters'
-  middles, each as soft as its quarter is wide from the point (`k = far / quarter`), so its penumbra is one even
-  ramp as wide as the strip.
+  where it first comes out; no rock its light comes in through casts a soft edge (`sun_comes_through`: the solid
+  nearest a march step is course rock that goes on 64 px toward the Sun from its face), so a slanted Sun through a
+  side wall, or past a wall's end, is even. Rock further in and every Piece and Wall still shadow. A **Strip**
+  marches four rays to its quarters' middles, each as soft as its quarter is wide from the point (`k = far /
+  quarter`), so its penumbra is one even ramp as wide as the strip.
 - **Lone drops** take only what they cover: a march step adds `a x mix((1 - e^(-σ lump)) / lump, σ, smoothstep(0.25,
   0.75, a))` (lump half a cell), and the level it reads grows with `t / k_soft` as a solid's penumbra does. Two paint
   drops under a soft Sun throw a faint shadow that fades (it was a black line down the course); a body of paint
   still shades fully.
-- **Caustics** read the lens at 12 px (`bend_at(q, 12)`), wash it out by the share of the curve that survives the
-  lamp's blur (`kept`), fade it near solids (`wall`), and fade it where the surface churns (`calm`: `churn_at` over
+- **Caustics** read the lens finely (`bend_at(q, read, blur)`, `read` the blur kept to 12 to 24 px; the ripples
+  still blurred by the blur), move it to the blurred curve where the two differ by less than the drops' grain
+  (`lens_curve`, 0.004 / px), wash it out by the share of the curve that survives the lamp's blur (`kept`, evened
+  out where the surface is nearly straight), fade it near solids (`wall`), and fade it where the surface churns (`calm`: `churn_at` over
   60 px, from 30 to 60 px/s of spread). The churn fade is what removed the review's pale curtain under a film
   running into a pool (the light pass now binds the motion field, binding 35); a steady lump's focus stays.
 - **Fizz** is drawn only as much as its birth point (below it by its rise) churns or holds trapped air
@@ -2431,7 +2434,7 @@ Design: `specs/2026-12-01-water-review-fixes-design.md` (R3). Plan, with the cau
 
 - `LampCard`: Cone edge (Spot), Reach and Falloff (Spot, Strip, Point), Shadow colour and strength (with Shadows;
   section "Its shadows"), Position (`offset`, keyframable) and Rides on (a Target; section "Its motion"), Flicker
-  (Amount, Speed, Seed; section "Flicker"), and two hidden settings, Waits for room and Put at. The three sections
+  (Amount, Speed, Seed; section "Its flicker"), and two hidden settings, Waits for room and Put at. The three sections
   are new in `bpe-core` `SECTION_ORDER`, after Lamp, so the card reads Lamp first. `WaterLightCard` gains Ambient colour. Every new number is keyframable; none changes the physics print.
 - `look_of`: a lamp's place is its place plus Position at `time`; Rides on gives the owner number (its place among
   the enabled Pieces and Walls, from 1); Flicker multiplies Brightness with the Balls' Candle flicker (pure in time);
@@ -2467,8 +2470,9 @@ Design: `specs/2026-12-01-water-review-fixes-design.md` (R3). Plan, with the cau
 
 ### Tests
 
-- `bpe-water --test look`: tests 23 to 33 (Point lamp, Reach and Falloff, Cone edge, shadow colour and strength,
-  ambient colour, Sun through the roof, Strip penumbra, lone paint drops, no curtain under a lump (still and
+- `bpe-water --test look`: tests 23 to 34 (Point lamp, Reach and Falloff, Cone edge, shadow colour and strength,
+  ambient colour, Sun through the roof (slanted through a side wall, past a corner, and past a narrow shot's side),
+  a Sun's light past a wall's end, Strip penumbra, lone paint drops, no curtain under a lump (still and
   churned), fizz only where churned, a riding lamp); test 21 rewritten (a lone drop's shadow is deepest under it
   and fades smoothly, no dashes); the old test 15 (fizz in still water) is gone.
 - `bpe-kit`: `the_lamps_essentials_reach_the_look`, `flicker_is_pure_in_time`, `a_lamp_rides_on_the_part_it_names`,

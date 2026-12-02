@@ -300,6 +300,12 @@ differs from the plan:
   that holds still in the drawing but not in real water. `caustic_at` now also fades the lens where the surface
   churns (`churn_at` over 60 px, spread 30 to 60 px/s), which needed the motion field bound in the light pass. With
   it the streaks are gone and a steady lump keeps its focus (test 31 checks both).
+- **The lens's fine read**: decision 11's 12 px read at every depth beaded the deep caustic lines under a wave into
+  chains of dots at full size (the drops' grain at that level moves a weak lens's far focus a long way; main's
+  lines were whole). The fine read now follows the blur from 12 px up to 24 px (`LENS_READ`), a fine curve within
+  0.004 / px of the blurred one counts as the blurred one (`lens_curve`), the ripples stay blurred by the blur as
+  before, and `kept` compares the two curves' sizes with a floor (0.004 / px), as their bare ratio flickered where
+  the surface is nearly straight. Test 31 still passes; the full-size caustics match main's whole lines.
 - **Strip penumbra**: each quarter's ray is as soft as its quarter is wide (`far / quarter`, not half that), or the
   four penumbras left flat steps between them (test 29 checks the ramp is even).
 - **Test 21** keeps "no dashes" and "deepest just under the drop" (below 0.7 of the open light over the first 40 px,
@@ -307,14 +313,18 @@ differs from the plan:
   says, where the old rule made any drop black.
 - **Held light** also counts a piece or wall being moved or moulded and a stroke being carved as changing the
   course (`moulding`, `painting`), not only the preview's count, so it holds where the stage draws no preview.
-- **Sections**: the Lamp card's new groups are "Its shadows", "Its motion" and "Flicker", added to `bpe-core`
+- **Sections**: the Lamp card's new groups are "Its shadows", "Its motion" and "Its flicker" (the Arcs layer
+  already groups under "Flicker", and a Water section must be no ball group's name), added to `bpe-core`
   `SECTION_ORDER` after Lamp (the inspector refuses a card group that is not a section, and sorts by that order,
   so a name used by other cards, like Motion, would have put Position above the lamp's Kind).
 - The Sun box is not clipped to the course box (the walk through the rock covers the band of rock inside the
   shot's edge). A point outside the shot's box (a course wider than the shot) takes its Sun from the course's edge,
-  and only a ray that did come in through rock skips the face it came out of, while nothing is nearer than that
-  face's plane (`(dist - t) x |towards . normal| <= 1.5 d`): the plan's `dist - t <= 1.5 d` never held for a Sun
-  slanted more than about 40 degrees off the face, and streaked the light that came through a side wall.
+  and the plan's soft-term skip (`dist - t <= 1.5 d`, the last stretch before the face it came out of) became
+  "no course rock the Sun's light comes in through casts a soft edge" (`sun_comes_through`: the solid nearest the
+  step is rock, and rock goes on 64 px toward the Sun from its face). The plan's rule never held for a Sun slanted
+  more than about 40 degrees off the face, so the full-size pictures showed a dark wedge off a side wall and a line
+  down from a wall's end (the light beside those rays comes through the rock too). A Piece, a Wall or a thin ledge
+  in the open still casts its soft edge.
 - Test 28 builds its rock as a course's carving does (distances only to the band, 48 px): with exact distances
   far from the rock a march could step over a moving part's band, a test-only line of light.
 - **From the review**: `lamp_in_rock` judges a riding lamp where its Keyframed part has taken it

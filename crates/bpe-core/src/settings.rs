@@ -163,7 +163,7 @@ pub const SECTION_ORDER: &[&str] = &[
     // A Water Lamp's own sections after its Lamp rows (Water review fixes R3).
     "Its shadows",
     "Its motion",
-    "Flicker",
+    "Its flicker",
 ];
 
 /// The sections that stay folded until opened.
