@@ -45,6 +45,7 @@ jobs:
       fork: ${{ steps.where.outputs.fork }}
       goldens_sound: ${{ steps.pick.outputs.goldens_sound }}
       goldens_army: ${{ steps.pick.outputs.goldens_army }}
+      sand: ${{ steps.pick.outputs.sand }}
       windows: ${{ steps.pick.outputs.windows }}
       runner: ${{ steps.where.outputs.runner }}
       shards: ${{ steps.where.outputs.shards }}
@@ -294,6 +295,23 @@ jobs:
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Army speed on the owner's PC"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
           $out | Where-Object { "$_" -match 'army speed:' } | ForEach-Object { "$_" } |
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+      # Sand mode's engine on the card: how fast each grain size is made (physics and take), a short run of each.
+      - name: Sand speed on the owner's card
+        if: needs.changes.outputs.sand == 'true' && !cancelled()
+        continue-on-error: true
+        env:
+          SAND_PACE_SECONDS: "2"
+          SAND_PACE_WALL: "30"
+        run: |
+          $env:SAND_OUT = Join-Path $env:RUNNER_TEMP 'sand-pace'
+          # Through cmd, so anything printed to stderr joins the output without PowerShell treating it as an error.
+          $out = cmd /c "cargo test --release -p bpe-sand --features test-scenes --test shots -- --ignored --nocapture --test-threads=1 pace 2>&1"
+          $out
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Sand speed on the owner's card"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+          $out | Where-Object { "$_" -match 'sand pace:' } | ForEach-Object { "$_" } |
             Add-Content -Path $env:GITHUB_STEP_SUMMARY
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
 

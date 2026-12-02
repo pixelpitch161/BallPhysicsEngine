@@ -1,0 +1,92 @@
+# Sand on the owner's card: how fast each grain size is made there (`pace`), or the review clips (`clips`), from a
+# branch. Start it from Actions ("Sand on the owner's card", "Run workflow"), naming the branch and what to run; the
+# pace table or the mp4s come back as the run's artifact. See docs/notes/sand.md.
+name: Sand on the owner's card
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: The branch to measure
+        type: string
+        required: true
+      what:
+        description: pace (how fast each size is made) or clips (the review videos)
+        type: choice
+        options: [pace, clips]
+        default: pace
+      settings:
+        description: Extra settings for the run, as NAME=value pairs separated by spaces (for example SAND_SIZES=10,30)
+        type: string
+        required: false
+        default: ""
+
+concurrency:
+  group: sand-card-${{ inputs.branch }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
+jobs:
+  sand:
+    name: Sand ${{ inputs.what }} on the owner's graphics card
+    runs-on: [self-hosted, Windows, bpe-gpu]
+    timeout-minutes: 120
+    defaults:
+      run:
+        # Windows PowerShell with the script policy lifted for this step only (the runner account's default policy
+        # refuses the step scripts the runner writes).
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.branch }}
+          persist-credentials: false
+      - name: Rust (the version in rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Build files folder
+        run: |
+          if (-not $env:BPE_GPU_TARGET) { throw "BPE_GPU_TARGET is missing from the runner's .env" }
+          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_DIR=$env:BPE_GPU_TARGET\sand-card"
+          $out = Join-Path $env:RUNNER_TEMP 'sand-out'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Add-Content -Path $env:GITHUB_ENV -Value "SAND_OUT=$out"
+      - name: Which card
+        run: vulkaninfo --summary | Select-String -Pattern 'deviceName|driverName|driverInfo'
+      - name: Run
+        env:
+          WHAT: ${{ inputs.what }}
+          SETTINGS: ${{ inputs.settings }}
+        run: |
+          # The runner's own ffmpeg (on its PATH) makes the clips.
+          $env:SAND_FFMPEG = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
+          if ($env:WHAT -eq 'clips' -and -not $env:SAND_FFMPEG) { throw "ffmpeg is not on the runner's PATH" }
+          foreach ($pair in ($env:SETTINGS -split '\s+' | Where-Object { $_ -match '^SAND_[A-Z_]+=' })) {
+            $name, $value = $pair -split '=', 2
+            Set-Item -Path "env:$name" -Value $value
+          }
+          if ($env:WHAT -ne 'pace' -and $env:WHAT -ne 'clips') { throw "what: pace or clips" }
+          # Through cmd, so anything printed to stderr joins the output without PowerShell treating it as an error.
+          $out = cmd /c "cargo test --release -p bpe-sand --features test-scenes --test shots -- --ignored --nocapture --test-threads=1 $env:WHAT 2>&1"
+          $code = $LASTEXITCODE
+          $out
+          $out | Where-Object { "$_" -match 'sand (pace|clip):' } | ForEach-Object { "$_" } |
+            Set-Content -Path (Join-Path $env:SAND_OUT "sand-$env:WHAT.txt")
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Sand $env:WHAT on the owner's card"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+          $out | Where-Object { "$_" -match 'sand (pace|clip):' } | ForEach-Object { "$_" } |
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+          if ($code -ne 0) { exit $code }
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: sand-${{ inputs.what }}
+          path: ${{ env.SAND_OUT }}
+          retention-days: 7
