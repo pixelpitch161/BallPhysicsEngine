@@ -436,8 +436,9 @@ pub fn blobs(cell: f32, wetting: f32) -> Scene {
     Scene { name: "blobs", wetting, ..beads(cell) }
 }
 
-/// The December review's tall cavern (part R4): a stadium 600 wide carved in rock, its round ends'
-/// middles at y = -600 and 600 (so open from -900 to 900), on a whole screen.
+/// The December review's tall cavern (part R4): a stadium 600 wide, its outline a wall 60 px thick
+/// (open room outside it), its round ends' middles at y = -600 and 600 (so open from -900 to 900),
+/// on a whole screen.
 pub const CAVERN: (f32, f32) = (300.0, 600.0);
 
 /// The review's pours (part R4): one Pour as the editor adds it (Width `width` at Rate 1, 300 px a
@@ -513,7 +514,8 @@ pub fn review_gap(cell: f32) -> Scene {
 
 /// The all-drops trial's shots by name (`docs/superpowers/plans/water-mode/all-drops-trial.md`):
 /// `slope`, `ledge`, `pool`, `course`, `beads`, `weird`, `deep` (the deep pool at rest), `thin` (a
-/// two-cell pour down a whole screen), and part C2's `narrow` ([`deep_narrow`]), `fill` ([`fill_pool`]).
+/// two-cell pour down a whole screen), part C2's `narrow` ([`deep_narrow`]), `fill` ([`fill_pool`]),
+/// and part R4's `tap` ([`review_pour`], 40 px), `tapwide` (120 px) and `gap` ([`review_gap`]).
 pub fn shot(name: &str, cell: f32) -> Option<Scene> {
     Some(match name {
         "slope" => slope(cell),

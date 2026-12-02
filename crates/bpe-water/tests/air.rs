@@ -157,8 +157,9 @@ fn open_water_gets_no_air() {
 }
 
 /// A hole far wider than the look round a cell reaches (240 px across against `air_reach`'s 48)
-/// fills with air all through, not only round its rim: room closed in by water is trapped air however
-/// big (part R4). (`air_repeats` plays it twice and from a copy.)
+/// fills with air all through, not only round its rim: room closed in by water is trapped air up to
+/// `air_enclosed_most` (part R4); past that it is open room, and only its rim fills, as before.
+/// (`air_repeats` plays it twice and from a copy.)
 #[test]
 fn a_wide_hole_in_a_pool_fills_with_air() {
     let Some(gpu) = card() else { return };
@@ -178,9 +179,12 @@ fn a_wide_hole_in_a_pool_fills_with_air() {
     };
     let wide = in_middle(numbers);
     let near = in_middle(Numbers { air_enclosed: 0, ..numbers });
-    eprintln!("air in the hole's middle: {wide} (only round the rim: {near})");
+    // (A cap of 19 cells, 228 px, under the hole's 240 px; the default, 400 px, is over it.)
+    let too_big = in_middle(Numbers { air_enclosed_most: 228.0, ..numbers });
+    eprintln!("air in the hole's middle: {wide} (only round the rim: {near}; with a cap under it: {too_big})");
     assert!(wide > 100, "the hole's middle fills with air: {wide}");
     assert!(near * 4 < wide, "which the look round a cell alone does not reach: {near}");
+    assert_eq!(too_big, near, "a piece wider than the cap is open room, as before part R4");
 }
 
 /// With trapped air off, a hole is left a hole.

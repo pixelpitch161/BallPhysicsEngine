@@ -297,9 +297,11 @@ fn timing() {
     }
 }
 
-/// The review's wide pour: the pool's holes (4 px squares in the cavern that no liquid drop reaches, which
-/// the open air over the pool does not reach through other such squares) and the air in it, every
-/// tenth of a second, and how much of the holes has been a hole for over a second.
+/// The review's wide pour: the pool's holes (4 px squares in the cavern under `WATER_HOLES_FROM` (y,
+/// -600: under the tap's mouth) that no liquid drop reaches, which the open air at the cavern's top
+/// does not reach through other such squares) and the air in it, every tenth of a second, and how
+/// much of the holes has been a hole for over a second; the same for the empty holes (squares with no
+/// air drop either: the ragged black holes the review saw).
 #[test]
 #[ignore = "a measuring run: by hand"]
 fn pockets() {
@@ -308,7 +310,11 @@ fn pockets() {
     let width: f32 = num("WATER_WIDTH", 120.0);
     let px = 4.0f32;
     let (cols, rows) = ((1080.0 / px) as usize, (1920.0 / px) as usize);
-    println!("# cell\tt\tholes px2\tover 1 s px2\toldest s\tair drops\tpool top\tsteps\tholes with air px2");
+    println!(
+        "# cell\tt\tholes px2\tover 1 s px2\toldest s\tair drops\tpool top\tsteps\tholes with air px2\t\
+         empty px2\tempty over 1 s px2\toldest empty s"
+    );
+    let from: f32 = num("WATER_HOLES_FROM", -600.0);
     for cell in list::<f32>("WATER_CELLS", "3") {
         let scene = with_pull(scenes::review_pour(cell, width));
         let mut run: Running = scene.start(&gpu, Numbers::from_env_for(cell));
@@ -328,6 +334,7 @@ fn pockets() {
             })
             .collect();
         let mut age = vec![0u32; cols * rows];
+        let mut empty_age = vec![0u32; cols * rows];
         // (Squares that held air drops this tenth of a second.)
         let mut aired = vec![false; cols * rows];
         let at = Instant::now();
@@ -379,12 +386,13 @@ fn pockets() {
             } else {
                 full.clone()
             };
-            // The open air: every empty square joined to the empty squares 100 px over the pool.
+            // The open air: every empty square joined to the empty squares over `from` (the cavern's top,
+            // which the pool never reaches).
             let mut reached = vec![false; cols * rows];
             let mut queue = VecDeque::new();
             for (i, r) in reached.iter_mut().enumerate() {
                 let y = (i / cols) as f32 * px - 960.0;
-                if open[i] && !walled[i] && y < top - 100.0 {
+                if open[i] && !walled[i] && y < from {
                     *r = true;
                     queue.push_back(i);
                 }
@@ -412,18 +420,27 @@ fn pockets() {
                 }
             }
             let (mut holes, mut old, mut oldest, mut with_air) = (0usize, 0usize, 0u32, 0usize);
-            // (Only in the pool: from 40 px over its top down. The tap's mouth keeps holes of its
-            // own, a thin film's, which part R4 leaves.)
-            let pool_from = (((top - 40.0 + 960.0) / px).max(0.0) as usize).min(rows);
+            let (mut empty, mut empty_old, mut empty_oldest) = (0usize, 0usize, 0u32);
+            // (Only under `from`: the tap's mouth keeps holes of its own, a thin film's, which part R4
+            // leaves.)
+            let pool_from = (((from + 960.0) / px).max(0.0) as usize).min(rows);
             for i in 0..cols * rows {
                 let hole = i / cols >= pool_from && inner[i] && !full[i] && !reached[i];
                 age[i] = if hole { age[i] + 1 } else { 0 };
+                empty_age[i] = if hole && !aired[i] { empty_age[i] + 1 } else { 0 };
                 if hole {
                     holes += 1;
                     with_air += usize::from(aired[i]);
                     oldest = oldest.max(age[i]);
                     if age[i] > 10 {
                         old += 1;
+                    }
+                }
+                if empty_age[i] > 0 {
+                    empty += 1;
+                    empty_oldest = empty_oldest.max(empty_age[i]);
+                    if empty_age[i] > 10 {
+                        empty_old += 1;
                     }
                 }
             }
@@ -433,13 +450,18 @@ fn pockets() {
                 let (pixels, w, h) = bpe_water::probe::picture(&drops, &run.field, num("WATER_DOTS_SCALE", 1.0));
                 let path = std::path::Path::new(&out).join(format!("pockets-c{cell}-t{k}.png"));
                 bpe_water::probe::save_png(&path, &pixels, w, h).expect("the dots");
-                // (And the holes by age: red a second and older, orange younger; liquid blue.)
+                // (And the holes by age: empty red a second and older, orange younger; with air, purple
+                // a second and older, lilac younger; liquid blue.)
                 let map: Vec<u8> = (0..cols * rows)
                     .flat_map(|i| {
-                        if age[i] > 10 {
+                        if empty_age[i] > 10 {
                             [230, 40, 40, 255]
-                        } else if age[i] > 0 {
+                        } else if empty_age[i] > 0 {
                             [240, 160, 40, 255]
+                        } else if age[i] > 10 {
+                            [140, 60, 200, 255]
+                        } else if age[i] > 0 {
+                            [200, 160, 240, 255]
                         } else if full[i] {
                             [60, 110, 200, 255]
                         } else if open[i] {
@@ -454,12 +476,15 @@ fn pockets() {
             }
             if k.is_multiple_of(5) {
                 println!(
-                    "{cell}\t{t:.1}\t{:.0}\t{:.0}\t{:.1}\t{air}\t{top:.0}\t{}\t{:.0}",
+                    "{cell}\t{t:.1}\t{:.0}\t{:.0}\t{:.1}\t{air}\t{top:.0}\t{}\t{:.0}\t{:.0}\t{:.0}\t{:.1}",
                     holes as f32 * px * px,
                     old as f32 * px * px,
                     oldest as f32 * 0.1,
                     run.water.steps_last_frame(),
-                    with_air as f32 * px * px
+                    with_air as f32 * px * px,
+                    empty as f32 * px * px,
+                    empty_old as f32 * px * px,
+                    empty_oldest as f32 * 0.1
                 );
             }
             k += 1;

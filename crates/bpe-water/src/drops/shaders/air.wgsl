@@ -141,15 +141,26 @@ fn air_trapped(x: i32, y: i32) -> bool {
 // and the one under it (`cs_air_open_join`: a union of pieces by their lowest slot, the same pieces
 // whatever order the threads run in), and a piece that reaches the open air is marked
 // (`cs_air_open_seed`): one with a cell beside a cell in no live tile or past the course's open edge
-// that is neither (the tiles reach further round the drops than any water does), or under a solid
-// (air under rock is the course's, as `air_trapped` holds). Every cell of a piece that is not marked
-// is closed in by water and solids: trapped air, however big.
+// that is neither, or under a solid (air under rock is the course's, as `air_trapped` holds), or one
+// that spans more than `fr.air2.y` cells across or down (`Numbers::air_enclosed_most`, the same
+// pixels at every detail: room that big under water, as under a slab that spans a chamber, is the
+// world's open room, as air goes round water there). Every cell of a piece that is not marked is
+// closed in by water and solids: trapped air.
+//
+// (A cell in no live tile is open: the tiles reach round the drops further than the air's own look
+// does. A piece reaches one only when it holds a tile and the tiles' ring round it with no drop in
+// them, at least about two tiles of room (128 px at 2 px in still water): such a piece is open with
+// sparse tiles and closed in with every tile live, the one way the tiles change the water.)
 
 // Per cell (in its tile's slot): NONE when it is full or solid, else the cell its piece hangs from
 // (itself at a root); after the flattening every cell's root, and a root's `OPEN` bit when its piece
 // reaches the open air.
 @group(0) @binding(37) var<storage, read_write> links: array<atomic<u32>>;
 const OPEN: u32 = 0x80000000u;
+// Per cell (in its tile's slot), four numbers: at a piece's root after the flattening, the lowest
+// column, the lowest row, the highest column and the highest row of its cells. A piece wider or
+// taller than `fr.air2.y` cells is open room (`Numbers::air_enclosed_most`).
+@group(0) @binding(38) var<storage, read_write> boxes: array<atomic<u32>>;
 
 // The root of the piece cell `k` (one that is neither) is in.
 fn link_root(k: u32) -> u32 {
@@ -202,6 +213,12 @@ fn cs_air_open_init(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let room = is_cell(h.x, h.y) && air_side(h.x, h.y) == 0u;
     atomicStore(&links[h.at], select(NONE, h.at, room));
+    if room {
+        atomicStore(&boxes[4u * h.at], u32(h.x));
+        atomicStore(&boxes[4u * h.at + 1u], u32(h.y));
+        atomicStore(&boxes[4u * h.at + 2u], u32(h.x));
+        atomicStore(&boxes[4u * h.at + 3u], u32(h.y));
+    }
 }
 
 @compute @workgroup_size(256)
@@ -250,7 +267,15 @@ fn cs_air_open_flat(@builtin(global_invocation_id) gid: vec3<u32>) {
     if !h.ok || atomicLoad(&links[h.at]) == NONE {
         return;
     }
-    atomicStore(&links[h.at], link_root(h.at));
+    let r = link_root(h.at);
+    atomicStore(&links[h.at], r);
+    // (The root's own box starts at its own cell.)
+    if r != h.at {
+        atomicMin(&boxes[4u * r], u32(h.x));
+        atomicMin(&boxes[4u * r + 1u], u32(h.y));
+        atomicMax(&boxes[4u * r + 2u], u32(h.x));
+        atomicMax(&boxes[4u * r + 3u], u32(h.y));
+    }
 }
 
 @compute @workgroup_size(256)
@@ -265,8 +290,14 @@ fn cs_air_open_seed(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let x = h.x;
     let y = h.y;
-    let open = open_beyond(x - 1, y) || open_beyond(x + 1, y) || open_beyond(x, y - 1) || open_beyond(x, y + 1)
+    var open = open_beyond(x - 1, y) || open_beyond(x + 1, y) || open_beyond(x, y - 1) || open_beyond(x, y + 1)
         || air_side(x, y - 1) == 1u;
+    // (A piece too big to be closed in, looked at once, at its root.)
+    if (r & ~OPEN) == h.at {
+        let across = atomicLoad(&boxes[4u * h.at + 2u]) - atomicLoad(&boxes[4u * h.at]) + 1u;
+        let down = atomicLoad(&boxes[4u * h.at + 3u]) - atomicLoad(&boxes[4u * h.at + 1u]) + 1u;
+        open = open || across > fr.air2.y || down > fr.air2.y;
+    }
     if open {
         atomicOr(&links[r & ~OPEN], OPEN);
     }

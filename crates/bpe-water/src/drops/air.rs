@@ -17,6 +17,9 @@ pub(super) struct Air {
     /// the cell its piece hangs from (its root at the end), and the root's top bit when the piece
     /// reaches the open air (part R4). Worked out afresh each frame that looks for trapped air.
     pub(super) links: wgpu::Buffer,
+    /// Per cell, four numbers: at a piece's root, the lowest and highest column and row of its cells
+    /// (part R4), so a piece too big to be closed in is open room.
+    pub(super) boxes: wgpu::Buffer,
 }
 
 impl Air {
@@ -26,6 +29,7 @@ impl Air {
             cells: storage(device, "water air cells", cells * 16),
             blocks: storage(device, "water air blocks", (2 * u64::from(room) + 1) * 4),
             links: storage(device, "water air links", cells * 4),
+            boxes: storage(device, "water air boxes", cells * 16),
         }
     }
 }

@@ -546,6 +546,7 @@ impl Water {
                     27 => self.air.cells.as_entire_binding(),
                     28 => self.air.blocks.as_entire_binding(),
                     37 => self.air.links.as_entire_binding(),
+                    38 => self.air.boxes.as_entire_binding(),
                     30 => self.by.mixb.as_entire_binding(),
                     31 => self.deep.mass.as_entire_binding(),
                     32 => self.still_buf.as_entire_binding(),
@@ -834,7 +835,7 @@ impl Water {
             forces_n: [self.forces.len().min(MOST_FORCES) as u32, 0, 0, 0],
             forces,
             follow: [self.follow_grid.across, self.follow_grid.down, 0, 0],
-            air2: [n.air_enclosed.min(1), 0, 0, 0],
+            air2: [n.air_enclosed.min(1), n.enclosed_cells(cell), 0, 0],
         }
     }
 
@@ -930,7 +931,7 @@ impl Water {
     /// About how much of the card a copy of this body takes (bytes): its drops' buffers (as roomy as
     /// the body's), its solid field and its deep water's tiles.
     pub fn card_bytes(&self) -> u64 {
-        let per_slot = u64::from(TILE_CELLS) * (32 + 16 + 4 + 4 + 8 + 16) + u64::from(tiles::SLOT_CELLS) * 32;
+        let per_slot = u64::from(TILE_CELLS) * (32 + 16 + 4 + 4 + 8 + 16 + 4 + 16) + u64::from(tiles::SLOT_CELLS) * 32;
         u64::from(self.room.max(self.count)) * 128
             + self.layout.nodes() as u64 * 16
             + u64::from(self.deep.room) * per_slot

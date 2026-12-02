@@ -90,8 +90,10 @@ meeting's evening, more drag.
 4. **The skin is capped only past its ceiling.** `capped` (drops/mod.rs, `play_frame`) becomes
    `n >= skin_most.min(MOST_STEPS)`; `feel_gpu` keeps `skin.min(pull_cfl / dt^2)` for that case only (a value typed
    past 1, e.g. Mercury's 1.0 at 1 px or 3 at 1.5 px).
-5. **Nothing else follows the step.** Every other per-step number already scales with `dt` (meeting, evening, thick
-   stages, deep part, air); the step buffers already allow `MOST_STEPS` (1024) steps.
+5. **Nothing else follows the step.** The meeting, the evening, the thick stages and the air already scale with
+   `dt`; the step buffers already allow `MOST_STEPS` (1024) steps. (As built, the review found the deep part's
+   `push_out`, `most_out`, `fill_rate` and `deep_most` are shares a step, so a deep pool's excess goes out about 2 to
+   4 times faster a second at 58 to 128 steps: the still box keeps its height at 64 and 128 steps, so it is left.)
 
 ### Edge cases
 

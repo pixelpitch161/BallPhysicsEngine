@@ -116,7 +116,8 @@ pub struct Numbers {
     pub skin_most: u32,
     /// The furthest the fastest drop moves in a step, in drop spacings (half a cell).
     pub move_most: f32,
-    /// Sweeps of the pressure a step.
+    /// Sweeps of the pressure a step at least `soft_step` long (a shorter one takes fewer,
+    /// [`Numbers::iters_at`]).
     pub iters: u32,
     /// How far a drop feels its neighbours, in cells (drops at rest are half a cell apart).
     pub reach: f32,
@@ -157,7 +158,7 @@ pub struct Numbers {
     /// The skin's pull along the surface's bend, as a share of the pull between drops.
     pub curv: f32,
     /// The furthest the skin's pull may move a drop in a step from rest, in cells: the frame takes
-    /// the steps for this, and only at `most_steps` is the pull capped.
+    /// the steps for this, and only at `skin_most` is the pull capped.
     pub pull_cfl: f32,
     /// The pull toward a near face at Stickiness 1, in gravities.
     pub adh: f32,
@@ -241,6 +242,11 @@ pub struct Numbers {
     /// 0: only within `air_reach` round a cell (part 2c's look), so a hole wider than twice that
     /// stays a hole.
     pub air_enclosed: u32,
+    /// The widest and the tallest (pixels) a piece of room closed in by water may be to be trapped
+    /// air (`air_enclosed`): a bigger one is the course's open room, as the room under a slab of water
+    /// that spans a chamber, or a jar's whole inside under a neck that water fills, would be in the
+    /// world (air goes round water there). The same pixels at every detail.
+    pub air_enclosed_most: f32,
     /// The share of the drag along a face every liquid has that a waxy face (Wetting 0) keeps; a
     /// soaked one (Wetting 1) keeps it all.
     pub wet_drag: f32,
@@ -316,6 +322,7 @@ impl Default for Numbers {
             air_drag: 0.2,
             air_most: 65_536,
             air_enclosed: 1,
+            air_enclosed_most: 400.0,
             wet_drag: 1.0,
             wet_bend: 1.0,
             tiles_all: 0,
@@ -403,6 +410,7 @@ impl Numbers {
             air_drag: num("AIR_DRAG", d.air_drag),
             air_most: num("AIR_MOST", d.air_most),
             air_enclosed: num("AIR_ENCLOSED", d.air_enclosed),
+            air_enclosed_most: num("AIR_ENCLOSED_MOST", d.air_enclosed_most),
             wet_drag: num("WET_DRAG", d.wet_drag),
             wet_bend: num("WET_BEND", d.wet_bend),
             tiles_all: num("TILES_ALL", d.tiles_all),
@@ -546,8 +554,9 @@ impl Numbers {
 
     /// The pressure's sweeps a step of `dt` seconds takes: `iters` for a step at least `soft_step`
     /// long, else as many fewer as keep the sweeps a second the same, rounded up (so a frame never
-    /// takes fewer sweeps than a frame of 32 steps; at least one a step). With the softening
-    /// ([`Numbers::soft_at`]) this keeps the pressure as stiff a second at any step count.
+    /// takes fewer sweeps than a frame of 32 steps; at least one a step, so a frame of 128 takes up
+    /// to twice the sweeps of one of 32). With the softening ([`Numbers::soft_at`]) this keeps the
+    /// pressure about as stiff a second at any step count, and never softer than at 32.
     pub fn iters_at(&self, dt: f32) -> u32 {
         let iters = self.iters.clamp(1, 16);
         let step = self.soft_step;
@@ -557,6 +566,19 @@ impl Numbers {
             ((iters as f32 * dt / step - 1e-3).ceil().max(1.0) as u32).min(iters)
         } else {
             iters
+        }
+    }
+
+    /// The most cells across and down a piece of room closed in by water may span on `cell`-pixel
+    /// cells to be trapped air ([`Numbers::air_enclosed_most`]; `u32::MAX` when it has no end).
+    pub fn enclosed_cells(&self, cell: f32) -> u32 {
+        let most = self.air_enclosed_most / cell.max(1e-3);
+        if most.is_nan() || most <= 0.0 {
+            0
+        } else if most >= u32::MAX as f32 {
+            u32::MAX
+        } else {
+            most.floor() as u32
         }
     }
 
@@ -878,6 +900,18 @@ mod tests {
         assert_eq!(n.steps_for(f32::INFINITY, &feels, 6.0), 32);
         assert_eq!(n.steps_for(f32::NAN, &feels, 6.0), 32);
         assert_eq!(n.steps_for(0.0, &[], 6.0), 16);
+    }
+
+    #[test]
+    fn closed_in_room_is_air_up_to_the_same_pixels_at_every_detail() {
+        let n = Numbers::default();
+        assert_eq!(n.air_enclosed_most, 400.0);
+        assert_eq!(n.enclosed_cells(2.0), 200);
+        assert_eq!(n.enclosed_cells(1.5), 266, "a piece 267 cells across is 400.5 px");
+        assert_eq!(n.enclosed_cells(12.0), 33);
+        assert_eq!(Numbers { air_enclosed_most: f32::INFINITY, ..n }.enclosed_cells(3.0), u32::MAX);
+        assert_eq!(Numbers { air_enclosed_most: f32::NAN, ..n }.enclosed_cells(3.0), 0);
+        assert_eq!(Numbers { air_enclosed_most: -1.0, ..n }.enclosed_cells(3.0), 0);
     }
 
     #[test]
