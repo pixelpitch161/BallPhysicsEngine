@@ -101,7 +101,7 @@ pub fn batch_roots(width: u32, height: u32) -> u32 {
 }
 /// Records one batch's tracing may write (a strip's fill of up to 16 sub-lines, a line, a point); a batch that writes
 /// more is sent again in halves. Words a record takes and the words before the first (`trace/deposit.wgsl`).
-pub const RECORD_CAP: u32 = 1 << 19;
+pub const RECORD_CAP: u32 = 1 << 22;
 const REC_WORDS: u32 = 20;
 /// Where the tracing pass stops counting records (`REC_COUNT_MOST` in `trace/deposit.wgsl`), far past the room.
 const REC_COUNT_MOST: u32 = 1 << 30;
@@ -176,6 +176,10 @@ fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 
 impl LightEngine {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        // As many records as one storage binding of the device holds, up to `RECORD_CAP`.
+        let limits = device.limits();
+        let binding = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
+        let room = (binding / (u64::from(REC_WORDS) * 4)).min(u64::from(RECORD_CAP)) as u32;
         let trace_src = include_str!(concat!(env!("OUT_DIR"), "/light.wgsl"));
         let resolve_src = include_str!(concat!(env!("OUT_DIR"), "/resolve.wgsl"));
         let trace_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -271,7 +275,7 @@ impl LightEngine {
             fill: None,
             records: None,
             counters,
-            room: RECORD_CAP,
+            room,
         }
     }
 
@@ -516,12 +520,17 @@ impl LightEngine {
                 }
                 let profile = std::env::var("BPE_LIGHT_PROFILE").unwrap_or_default();
                 let trace_ms = t.elapsed().as_secs_f64() * 1000.0;
-                if (profile == "1" || profile == "4") && skip == 0 {
+                if profile != "2" && !profile.is_empty() && skip == 0 {
                     let head: Vec<u32> = bytemuck::cast_slice(&self.read(&self.counters, 16)).to_vec();
                     eprint!(
                         "BATCH roots {n} trace {trace_ms:.2} ms records {written} work most {} total {} replay {}",
                         head[1], head[2], head[3]
                     );
+                }
+                if let Ok(path) = std::env::var("BPE_LIGHT_DUMP") {
+                    let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                    let words = self.read(&records, u64::from(written.min(cap)) * u64::from(REC_WORDS) * 4);
+                    let _ = std::fs::write(path, words);
                 }
                 if profile == "2" && skip == 0 && written <= cap {
                     let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
@@ -562,7 +571,7 @@ impl LightEngine {
                     self.queue.submit([encoder.finish()]);
                     // One batch at a time on the card: the next waits until this one is done.
                     let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-                    if profile == "1" && skip == 0 {
+                    if profile != "2" && !profile.is_empty() && skip == 0 {
                         let fill_ms = t.elapsed().as_secs_f64() * 1000.0 - trace_ms;
                         let head: Vec<u32> = bytemuck::cast_slice(&self.read(&self.counters, 16)).to_vec();
                         eprintln!(" fill {fill_ms:.2} ms pixel writes {}", head[3]);

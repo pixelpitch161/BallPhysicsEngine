@@ -19,6 +19,8 @@ const LANE_BUDGET: u32 = 256u;
 const SPREAD_LINES: u32 = 8u;
 
 var<private> g_lane_tasks: vec4<u32>;
+var<private> g_slice: u32;
+var<private> g_sample_seed: u32;
 
 // The most tasks any lane of `mask` has run, plus `extra`, within the budget.
 fn budget_room(mask: u32, extra: u32) -> bool {
@@ -36,6 +38,20 @@ struct Emit { pos: vec2<f32>, dir: vec2<f32>, weight: f32 }
 fn sample_of(li: u32, s: u32) -> Sample {
     let fs = f32(s);
     let key = li * 7919u + s;
+    if ((P.pad4 & 8u) != 0u) {
+        return Sample(fract(fs * 0.7548776662 + rand3(P.pass_seed, li, 11u)), 0.5, vec2<f32>(0.3, 0.2), 0.25);
+    }
+    if ((P.pad4 & 2u) != 0u) {
+        // The four numbers spread evenly together (a Kronecker sequence on the generalised golden ratio of four
+        // dimensions), so the lamp's disc points are spread over the disc instead of along circles at random.
+        return Sample(
+            fract(fs * 0.8566748838545 + rand3(P.pass_seed, li, 11u)),
+            fract(fs * 0.7338918566 + rand3(P.pass_seed, li, 12u)),
+            vec2<f32>(fract(fs * 0.6287067210378 + rand3(P.pass_seed, li, 13u)),
+                      fract(fs * 0.5385972572236 + rand3(P.pass_seed, li, 14u))),
+            rand3(P.pass_seed, key, 15u),
+        );
+    }
     return Sample(
         fract(fs * 0.7548776662 + rand3(P.pass_seed, li, 11u)),
         fract(fs * 0.5698402910 + rand3(P.pass_seed, li, 12u)),
@@ -91,7 +107,9 @@ fn init_path(l: Light, u: f32, smp: Sample, lanes: vec4<f32>, mask: u32, scale: 
     p.events = 0u;
     p.scatters = 0u;
     p.seed = seed;
-    p.start = total(p);
+    // The light the path started with, as its lanes' count times one lane's (exact, so a strip that keeps one lane
+    // of four has exactly the start a one-lane strip traced from the light has).
+    p.start = dens * 0.25 * f32(countOneBits(mask));
     return p;
 }
 
@@ -308,7 +326,82 @@ fn lane_reflectance(p: Path, s: Surf) -> vec4<f32> {
 // A strip to follow. `sp` marks the glass events (by number) where the strip branched and `ch` which way this one
 // went there; events before `n` replay the parent (no new branches there). `draw_from` counts half-steps: step `k`'s
 // segment is drawn when `2k >= draw_from` and its surface when `2k + 1 >= draw_from`.
-struct Task { a: f32, b: f32, ch: vec2<u32>, sp: vec2<u32>, n: u32, draw_from: u32, mask: u32, depth: u32 }
+struct Task { a: f32, b: f32, ch: vec2<u32>, sp: vec2<u32>, n: u32, draw_from: u32, mask: u32, depth: u32, slot: u32 }
+
+// Saved strips. A reflected strip that branched off at glass would otherwise be traced again from the light to the
+// glass (four in ten of a Lighthouse root's work); instead its three paths, already reflected, are saved here when it
+// is made and it goes on from them. They are the same numbers the trace from the light would reach, so the picture is
+// the same either way. A strip made while every slot is taken is traced from the light as before.
+const CP_SLOTS: u32 = 8u;
+// Three float vectors a path (position and direction; light; fs, time, start) and one of whole numbers (medium,
+// events, scatters), three paths, and the step the strip had reached. Whole numbers are kept apart from floats: a
+// whole number carried as a float's bits can be flushed to zero on the way.
+const CP_VECS: u32 = 9u;
+const NO_SLOT: u32 = 0xffffffffu;
+var<private> g_cp: array<vec4<f32>, 72>;
+var<private> g_cpu: array<vec4<u32>, 32>;
+var<private> g_cp_free: u32;
+
+fn cp_take() -> u32 {
+    if (g_cp_free == 0u || (P.pad4 & 16u) == 0u) { return NO_SLOT; }
+    let s = firstTrailingBit(g_cp_free);
+    g_cp_free = g_cp_free & ~(1u << s);
+    return s;
+}
+
+fn cp_free(slot: u32) {
+    if (slot != NO_SLOT) { g_cp_free = g_cp_free | (1u << slot); }
+}
+
+fn cp_put(slot: u32, j: u32, p: Path) {
+    let at = slot * CP_VECS + 3u * j;
+    g_cp[at] = vec4<f32>(p.pos, p.dir);
+    g_cp[at + 1u] = p.energy;
+    g_cp[at + 2u] = vec4<f32>(p.fs, p.time, p.start, 0.0);
+    let v = g_cpu[slot * 4u + j];
+    g_cpu[slot * 4u + j] = vec4<u32>(bitcast<u32>(p.medium), p.events, p.scatters, v.w);
+}
+
+fn cp_get(slot: u32, j: u32, lanes: vec4<f32>, mask: u32, moment: f32, seed: u32) -> Path {
+    let at = slot * CP_VECS + 3u * j;
+    var p: Path;
+    let v0 = g_cp[at];
+    let v2 = g_cp[at + 2u];
+    let w = g_cpu[slot * 4u + j];
+    p.pos = v0.xy;
+    p.dir = v0.zw;
+    p.energy = g_cp[at + 1u];
+    p.lanes = lanes;
+    p.mask = mask;
+    p.fs = v2.x;
+    p.time = v2.y;
+    p.start = v2.z;
+    p.medium = bitcast<i32>(w.x);
+    p.events = w.y;
+    p.scatters = w.z;
+    p.moment = moment;
+    p.seed = seed;
+    return p;
+}
+
+// Saves the strip `e` reflected at clear glass (`sf` prepared for it; `every_lane`: each lane keeps its own share)
+// for a reflected branch made at step `k`; the slot, or `NO_SLOT` when none is free.
+fn save_reflected(e: ptr<function, array<Path, 3>>, sf: ptr<function, array<Surf, 3>>, every_lane: bool, k: u32) -> u32 {
+    if (every_lane && (P.pad4 & 32u) != 0u) { return NO_SLOT; }
+    if (!every_lane && (P.pad4 & 64u) != 0u) { return NO_SLOT; }
+    let slot = cp_take();
+    if (slot == NO_SLOT) { return slot; }
+    for (var j = 0u; j < 3u; j = j + 1u) {
+        var pe = (*e)[j];
+        let s = (*sf)[j];
+        if (every_lane) { pe.energy = pe.energy * lane_reflectance(pe, s); } else { pe.energy = pe.energy * s.r; }
+        glass_apply(&pe, s, s.facing, s.rs, s.r, true);
+        pe.events = pe.events + 1u;
+        cp_put(slot, j, pe);
+    }
+    g_cpu[slot * 4u + 3u] = vec4<u32>(k, 0u, 0u, 0u);
+    return slot;
+}
 
 fn bit_of(v: vec2<u32>, i: u32) -> bool {
     let j = min(i, 63u);
@@ -336,7 +429,12 @@ fn strip_roulette(e: ptr<function, array<Path, 3>>, root_seed: u32) -> bool {
     if ((P.pad4 & 1u) != 0u) { floor_e = 0.0; }
     if (now >= floor_e || now <= 0.0) { return now > 0.0; }
     let q = now / floor_e;
-    if (rand3(root_seed, (*e)[2].events, SALT_ROULETTE) >= q) { return false; }
+    var u = rand3(root_seed, (*e)[2].events, SALT_ROULETTE);
+    if ((P.pad4 & 4u) != 0u) {
+        // Neighbouring slices of one sample draw evenly spread numbers, so the strips that survive are spread out.
+        u = fract(f32(g_slice) * 0.6180339887 + rand3(g_sample_seed, (*e)[2].events, SALT_ROULETTE));
+    }
+    if (u >= q) { return false; }
     for (var k = 0u; k < 3u; k = k + 1u) { (*e)[k].energy = (*e)[k].energy / q; }
     return true;
 }
@@ -345,10 +443,14 @@ fn push(stack: ptr<function, array<Task, 32>>, top: ptr<function, u32>, t: Task)
     if (*top < STACK) {
         (*stack)[*top] = t;
         *top = *top + 1u;
+    } else {
+        cp_free(t.slot);
     }
 }
 
 fn set_mask(p: ptr<function, Path>, mask: u32) {
+    // The light it started with, for the lanes it keeps (so its roulette floor is that of a strip of those lanes).
+    (*p).start = (*p).start * f32(countOneBits(mask)) / f32(max(countOneBits((*p).mask), 1u));
     (*p).mask = mask;
     for (var k = 0u; k < 4u; k = k + 1u) {
         if (((mask >> k) & 1u) == 0u) { (*p).energy[k] = 0.0; }
@@ -373,11 +475,19 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
     var sf: array<Surf, 3>;
     var end: array<vec2<f32>, 3>;
     var us = vec3<f32>(t.a, t.b, um);
-    for (var i = 0u; i < 3u; i = i + 1u) { e[i] = init_path(l, us[i], smp, lanes, t.mask, 1.0, root_seed); }
+    var k = 0u;
+    if (t.slot != NO_SLOT) {
+        // A reflected strip saved when it branched off: go on from just past the glass.
+        for (var i = 0u; i < 3u; i = i + 1u) { e[i] = cp_get(t.slot, i, lanes, t.mask, smp.moment, root_seed); }
+        k = g_cpu[t.slot * 4u + 3u].x + 1u;
+        cp_free(t.slot);
+        if (!strip_roulette(&e, root_seed)) { return; }
+    } else {
+        for (var i = 0u; i < 3u; i = i + 1u) { e[i] = init_path(l, us[i], smp, lanes, t.mask, 1.0, root_seed); }
+    }
     var ch = t.ch;
     var sp = t.sp;
     var mask = t.mask;
-    var k = 0u;
     let guard = 4u * P.max_events + 64u;
     loop {
         if (k > guard || e[0].events >= P.max_events || !work_left()) { break; }
@@ -413,8 +523,8 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
         // While replaying, the parent matched here: a half that parts from it only shows once it draws.
         if (!matched && drawing) {
             if (splittable) {
-                push(stack, top, Task(t.a, um, ch, sp, known, from_here, mask, t.depth + 1u));
-                push(stack, top, Task(um, t.b, ch, sp, known, from_here, mask, t.depth + 1u));
+                push(stack, top, Task(t.a, um, ch, sp, known, from_here, mask, t.depth + 1u, NO_SLOT));
+                push(stack, top, Task(um, t.b, ch, sp, known, from_here, mask, t.depth + 1u, NO_SLOT));
             } else if (drawing) {
                 spread_lines(e[0], e[1], wu, root_seed);
             }
@@ -424,7 +534,7 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
         if (density > 0.0 && drawing && P.scatter_budget > 0u) {
             if (g_job_count + 3u > JOBS && *top < STACK) {
                 // The lone paths waiting fill the queue: go on later as a task that draws from this segment.
-                push(stack, top, Task(t.a, t.b, ch, sp, known, 2u * k, mask, t.depth));
+                push(stack, top, Task(t.a, t.b, ch, sp, known, 2u * k, mask, t.depth, NO_SLOT));
                 break;
             }
             spawn_smoke(e[0], e[1], hit[0].t, hit[1].t, density, wu, root_seed);
@@ -442,8 +552,8 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
         if (what != sf[1].what || what != sf[2].what) {
             if (splittable) {
                 // The halves draw this surface (its glow, its scattered light) but not the segment drawn above.
-                push(stack, top, Task(t.a, um, ch, sp, known, from_surf, mask, t.depth + 1u));
-                push(stack, top, Task(um, t.b, ch, sp, known, from_surf, mask, t.depth + 1u));
+                push(stack, top, Task(t.a, um, ch, sp, known, from_surf, mask, t.depth + 1u, NO_SLOT));
+                push(stack, top, Task(um, t.b, ch, sp, known, from_surf, mask, t.depth + 1u, NO_SLOT));
             } else if (drawing_surf) {
                 lines_from_surface(e[0], hit[0], wu * 0.5, 1u);
                 lines_from_surface(e[1], hit[1], wu * 0.5, 2u);
@@ -517,7 +627,8 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
                 var lane_n = known;
                 if (branch_here) {
                     sp = with_bit(sp, ev);
-                    push(stack, top, Task(t.a, t.b, with_bit(ch, ev), sp, ev + 1u, next_from, mask, t.depth));
+                    let slot = save_reflected(&e, &sf, true, k);
+                    push(stack, top, Task(t.a, t.b, with_bit(ch, ev), sp, ev + 1u, next_from, mask, t.depth, slot));
                 }
                 if (branch_here || replay) {
                     split = true;
@@ -526,7 +637,7 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
                 let h = hero(e[2]);
                 for (var l2 = 0u; l2 < 4u; l2 = l2 + 1u) {
                     if (l2 != h && ((mask >> l2) & 1u) == 1u) {
-                        push(stack, top, Task(t.a, t.b, ch, sp, lane_n, next_from, 1u << l2, t.depth));
+                        push(stack, top, Task(t.a, t.b, ch, sp, lane_n, next_from, 1u << l2, t.depth, NO_SLOT));
                     }
                 }
                 mask = 1u << h;
@@ -554,7 +665,8 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
             } else if (ev >= t.n && ev < SPLIT_EVENTS && p >= BRANCH_LO && p <= 1.0 - BRANCH_LO && *top < STACK && room) {
                 split = true;
                 sp = with_bit(sp, ev);
-                push(stack, top, Task(t.a, t.b, with_bit(ch, ev), sp, ev + 1u, next_from, mask, t.depth));
+                let slot = save_reflected(&e, &sf, false, k);
+                push(stack, top, Task(t.a, t.b, with_bit(ch, ev), sp, ev + 1u, next_from, mask, t.depth, slot));
             } else {
                 reflect = rand3(root_seed, ev, SALT_CHOICE) < p;
             }
@@ -599,6 +711,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         spectrum_at(l, (3.0 + smp.offset) * 0.25),
     );
     let root_seed = pcg(P.pass_seed ^ pcg(root * 2654435769u + 17u));
+    g_slice = j;
+    g_sample_seed = pcg(P.pass_seed ^ pcg(li * 7919u + s + 0x9e3779b9u));
     g_dither = pcg(root_seed ^ 1540483477u);
     let a0 = f32(j) / f32(l.slices);
     let b0 = f32(j + 1u) / f32(l.slices);
@@ -609,7 +723,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     g_work = 0u;
     // Lines: the root's one task only queues its paths (they are followed below, like a strip's lone paths). Queued
     // here instead, before the loop, the software card's compiler made a program that crashed.
-    push(&stack, &top, Task(a0, b0, vec2<u32>(0u), vec2<u32>(0u), 0u, 0u, 15u, 0u));
+    g_cp_free = (1u << CP_SLOTS) - 1u;
+    push(&stack, &top, Task(a0, b0, vec2<u32>(0u), vec2<u32>(0u), 0u, 0u, 15u, 0u, NO_SLOT));
     // Lone paths first, then the next task; the one place lone paths are followed.
     loop {
         for (var job = 0u; job < g_job_count; job = job + 1u) {

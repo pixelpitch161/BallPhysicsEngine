@@ -1,2 +1,2 @@
 profile
-# run 2
+# run 3: record room from the device, saved strips

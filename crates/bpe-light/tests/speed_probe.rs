@@ -15,6 +15,7 @@ fn speed_probe() {
     let mut f = FrameDesc::new(&scene, w, h, samples);
     f.draw = Draw::Strips;
     f.scatter_samples = 8;
+    f.slices = std::env::var("SP_SLICES").ok().map_or(0, |s| s.parse().unwrap());
     for _ in 0..2 {
         let t = std::time::Instant::now();
         let st = engine.draw(&scene, &f);
@@ -59,4 +60,46 @@ fn grain_probe() {
             .collect();
         common::save_png(std::path::Path::new(&format!("{out}-diff.png")), w, h, &d);
     }
+}
+
+#[test]
+#[ignore = "probe"]
+fn saved_strips_match() {
+    let mut engine = common::engine();
+    for scene in [scenes::prism(), scenes::lighthouse(0.03, 0.0), scenes::rgb_lasers()] {
+        let mut f = FrameDesc::new(&scene, 270, 480, 8);
+        f.scatter_samples = 4;
+        unsafe { std::env::set_var("BPE_LIGHT_VARIANT", "0") };
+        engine.draw(&scene, &f);
+        let a = engine.raw_sums();
+        unsafe { std::env::set_var("BPE_LIGHT_VARIANT", std::env::var("SP_V").unwrap_or("16".into())) };
+        engine.draw(&scene, &f);
+        let b = engine.raw_sums();
+        let diff = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+        let to =
+            |w: &[u32]| w.chunks_exact(2).map(|c| f64::from(c[1]) * 4294967296.0 + f64::from(c[0])).collect::<Vec<_>>();
+        let (va, vb) = (to(&a), to(&b));
+        let top = va.iter().cloned().fold(0.0, f64::max);
+        let mut gaps: Vec<f64> = va.iter().zip(&vb).map(|(x, y)| (x - y).abs()).collect();
+        gaps.sort_by(|x, y| y.total_cmp(x));
+        eprintln!("SAVED top {top}, largest gaps {:?}", &gaps[..8]);
+        engine.draw(&scene, &f);
+        let c = engine.raw_sums();
+        let again = b.iter().zip(&c).filter(|(x, y)| x != y).count();
+        let ta: f64 = engine.sums().iter().map(|v| v[1]).sum();
+        unsafe { std::env::set_var("BPE_LIGHT_VARIANT", "0") };
+        engine.draw(&scene, &f);
+        let tb: f64 = engine.sums().iter().map(|v| v[1]).sum();
+        eprintln!("SAVED differing words {diff} of {}, saved twice differs {again}; totals {ta} vs {tb}", a.len());
+    }
+}
+
+#[test]
+#[ignore = "probe"]
+fn dump_prism() {
+    let mut engine = common::engine();
+    let scene = scenes::prism();
+    let mut f = FrameDesc::new(&scene, 270, 480, 1);
+    f.slices = std::env::var("SP_SLICES").ok().map_or(1, |s| s.parse().unwrap());
+    engine.draw(&scene, &f);
 }
