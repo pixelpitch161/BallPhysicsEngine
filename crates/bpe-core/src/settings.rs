@@ -170,10 +170,10 @@ pub const SECTION_ORDER: &[&str] = &[
     // A Sand scene's cards (Sand S2).
     "Sand",
     "Draft",
-    "Look",
+    "Back and rock",
     "Grains",
     "Feel",
-    "Colour",
+    "Sand colours",
     "Spout",
 ];
 

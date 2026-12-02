@@ -68,10 +68,10 @@ pub struct SandWorldCard {
     #[setting(label = "Draft grains", simple, group = "Draft")]
     pub draft: DraftGrains,
     /// What shows behind the sand.
-    #[setting(label = "Back", group = "Look")]
+    #[setting(label = "Back", group = "Back and rock")]
     pub back: Color,
     /// The course's colour.
-    #[setting(label = "Rock", group = "Look")]
+    #[setting(label = "Rock", group = "Back and rock")]
     pub rock: Color,
 }
 
@@ -229,7 +229,7 @@ impl SandColours {
 /// A Sand's Colour card.
 #[derive(Clone, Debug, PartialEq, Settings)]
 pub struct ColourCard {
-    #[setting(label = "Colours", simple, group = "Colour")]
+    #[setting(label = "Colours", simple, group = "Sand colours")]
     pub colours: SandColours,
     /// How fast the pour's colour moves along the palette (levels a second; 64 go round it once), so a
     /// pile builds up in bands. A Fill's bands are this many levels each 100 px up.
@@ -240,7 +240,7 @@ pub struct ColourCard {
         span(0, 30),
         unit = "/s",
         simple,
-        group = "Colour"
+        group = "Sand colours"
     )]
     pub drift: f32,
 }

@@ -112,10 +112,13 @@ draws exactly as the body did. Natural colours: sand tones under 10 px, stone to
   at full size as a measuring run (`*_full_size`, ignored; `sand-card.yml` what `checks`, or the `sand-card-checks`
   label). Quick: the 28.4 px heaps poured 6 s and left 2 s from two seeds, held within 4 degrees of what they measured
   on the software card (Beach 20.4, Rocky 24.7: a smaller heap stands lower, rocks the most) and Rocky at least 2
-  degrees steeper (4.3 apart); the same knobs at 5 and 10 px within 6 degrees (23.4 and 26.1); the mixed pour from
+  degrees steeper (4.3 apart); the same knobs at 5 and 10 px within 8 degrees (23.4 and 26.1 on the software card, 27.2 and 21.1 on the owner's:
+  two seeds read far apart in heaps this small); the mixed pour from
   one seed, left still 1 s (1.10); the thin wall dropped from 600 px for 60 frames; the knobs at their ends for 60
   frames with three times the rates and speeds. In release on lavapipe the quick `behaviour` took 13 minutes and
-  `contact` 4 (two at a time). The full-size ones keep the S1 numbers below.
+  `contact` 4 (two at a time); in the card job each quick check takes 4 to 6 minutes (from 11 to 23), and the job's
+  test step went from about 30 minutes to 23 (with Light part 1's checks added). The full-size ones keep the S1
+  numbers below.
 - `draw_pinned` against `tests/golden-sand-draw.txt`, made on the owner's card by "Refresh GPU pictures" only.
 - `look` (ignored): the full-size look check, 1080 x 1920 pictures of the heaps and the hourglass with their 1:1
   quarters and a still heap's two frames and their difference.
