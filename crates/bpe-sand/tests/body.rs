@@ -55,7 +55,8 @@ fn a_grain_falls_as_gravity_says() {
 #[test]
 fn grains_come_back_as_they_were_born() {
     let Some(gpu) = card() else { return };
-    let kinds = [SandKind::preset(Preset::BeachSand), SandKind::preset(Preset::CoarseSand), SandKind::preset(Preset::Gravel)];
+    let kinds =
+        [SandKind::preset(Preset::BeachSand), SandKind::preset(Preset::CoarseSand), SandKind::preset(Preset::Gravel)];
     let field = empty(&kinds, Vec2::new(-540.0, -960.0), Vec2::new(540.0, 960.0));
     let mut sand = Sand::new(gpu, &field, GRAVITY, &kinds);
     let born: Vec<Grain> = (0..1000u32)

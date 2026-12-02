@@ -144,7 +144,16 @@ fn a_big_grain_does_not_make_every_grain_search_far() {
     let with_big = {
         let mut sand = body(gpu.clone(), &[one, big], half);
         let mut born = sand_alone.clone();
-        born.push(Grain { at: Vec2::ZERO, vel: Vec2::ZERO, angle: 0.0, spin: 0.0, size: 10.0, kind: 1, shape: 0, level: 0 });
+        born.push(Grain {
+            at: Vec2::ZERO,
+            vel: Vec2::ZERO,
+            angle: 0.0,
+            spin: 0.0,
+            size: 10.0,
+            kind: 1,
+            shape: 0,
+            level: 0,
+        });
         sand.add(&born);
         mean(&mut sand, 6000)
     };

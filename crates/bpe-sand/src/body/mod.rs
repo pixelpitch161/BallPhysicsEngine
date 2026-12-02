@@ -12,6 +12,7 @@ pub mod buffers;
 pub mod grid;
 pub(crate) mod passes;
 pub mod report;
+pub mod state;
 
 use std::sync::{Arc, Mutex};
 
@@ -25,6 +26,7 @@ pub use grid::Levels;
 use passes::{ENTRIES, P, Pipelines};
 pub use report::Report;
 use report::{Clock, REPORT_WORDS};
+pub use state::SandState;
 
 use crate::grain::{Grain, GrainGpu, GrainOut};
 use crate::kind::SandKind;
@@ -33,12 +35,15 @@ use crate::numbers::{
     field_cell, step_for,
 };
 use crate::pour::{Fill, Pouring, Spout};
-use crate::shape::{Shapes, ROUND};
+use crate::shape::{ROUND, Shapes};
 
 /// The least room a body's buffers have (grains).
 const LEAST_ROOM: u32 = 4096;
 /// Threads a workgroup of the per-grain passes (`WG` in common.wgsl).
 const WG: u32 = 64;
+/// The passes a fill is packed in (each tops the settled grains up), and the frames each may settle.
+const FILL_PASSES: u32 = 3;
+const FILL_SETTLE: u32 = 240;
 
 /// A frame's numbers on the card. Matches `Fr` in common.wgsl.
 #[repr(C)]
@@ -94,6 +99,11 @@ pub fn clock_for(kinds: &[SandKind], shapes: &[Shapes]) -> (u32, f32) {
     (steps, (1.0 / 60.0) / steps as f32)
 }
 
+/// The engine's shader, for the take's print.
+pub fn engine_source() -> &'static str {
+    passes::SOURCE
+}
+
 /// The lightest grain a kind can make.
 pub fn lightest(kind: &SandKind, shapes: &Shapes) -> f32 {
     let s = kind.smallest();
@@ -124,10 +134,12 @@ pub struct Sand {
     frames: u32,
     played: u32,
     steps_done: u64,
-    /// Serials handed to the card at most (the count may be less: births dropped).
-    upper: u32,
-    /// The count when last known exactly.
-    known: u32,
+    /// The count last known exactly, after which frame sent; the births handed to the card in each
+    /// frame sent since (the count is at most the two together); births refused on the processor
+    /// because the body was full.
+    known_at: (u32, u32),
+    handed: Vec<(u32, u32)>,
+    refused: u32,
     /// The still table's bins the still grid was made with.
     still_bins: u32,
     still_dirty: bool,
@@ -154,7 +166,7 @@ pub struct Sand {
 
 impl std::fmt::Debug for Sand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Sand({} grains at most, {} frames, {} steps a frame)", self.upper, self.frames, self.steps)
+        write!(f, "Sand({} grains at most, {} frames, {} steps a frame)", self.upper(), self.frames, self.steps)
     }
 }
 
@@ -232,8 +244,9 @@ impl Sand {
             frames: 0,
             played: 0,
             steps_done: 0,
-            upper: 0,
-            known: 0,
+            known_at: (0, 0),
+            handed: Vec::new(),
+            refused: 0,
             still_bins: LEAST_TABLE,
             still_dirty: true,
             relist: false,
@@ -334,6 +347,18 @@ impl Sand {
         self.bind();
     }
 
+    /// The count as last known exactly, and after which frame sent.
+    fn known(&self) -> (u32, u32) {
+        let latest = self.clock.lock().expect("the clock").latest;
+        if latest.frame > self.known_at.0 { (latest.frame, latest.count) } else { self.known_at }
+    }
+
+    /// The most grains the card can hold now: the count last known and every birth handed since.
+    fn upper(&self) -> u32 {
+        let (frame, count) = self.known();
+        count + self.handed.iter().filter(|h| h.0 > frame).map(|h| h.1).sum::<u32>()
+    }
+
     fn frame_gpu(&self, moving_bins: u32, births: u32) -> FrameGpu {
         let s = &self.grown.sec;
         let mut kinds = [[0.0f32; 4]; MOST_KINDS];
@@ -343,7 +368,7 @@ impl Sand {
         }
         let c = &self.levels.cells;
         FrameGpu {
-            n: [self.upper, moving_bins, self.still_bins, self.levels.used],
+            n: [self.upper(), moving_bins, self.still_bins, self.levels.used],
             time: [self.dt, self.gravity.x, self.gravity.y, SPEED_CAP],
             k: [STIFFNESS, STIFFNESS * TANGENT, 0.5 * TANGENT.sqrt(), SLEEP_SPEED * self.gravity.length().sqrt()],
             lay: [self.layout.origin.x, self.layout.origin.y, self.layout.cell, self.col_w],
@@ -417,15 +442,18 @@ impl Sand {
     /// Grains born so far, the gone included (as last known: a frame's births are known two frames
     /// later, or at once after [`Sand::wait`]).
     pub fn count(&self) -> u32 {
-        let latest = self.clock.lock().expect("the clock").latest;
-        if latest.frame >= self.played { latest.count.max(self.known) } else { self.known.max(latest.count) }
+        self.clock.lock().expect("the clock").collect(&self.gpu.device, false);
+        self.known().1
     }
 
-    /// The latest report back (two frames late).
+    /// The latest report back (two frames late). Its births dropped include those the body was too
+    /// full to take.
     pub fn report(&self) -> Report {
         let mut clock = self.clock.lock().expect("the clock");
         clock.collect(&self.gpu.device, false);
-        clock.latest
+        let mut r = clock.latest;
+        r.dropped += self.refused;
+        r
     }
 
     /// The spouts (each births its grains from the next frame on).
@@ -475,18 +503,18 @@ impl Sand {
         let queue = &self.gpu.queue;
         queue.write_buffer(&self.grown.grains, u64::from(count) * GRAIN_BYTES, bytemuck::cast_slice(&grains));
         queue.write_buffer(&self.grown.atoms, 5 * 4, bytemuck::bytes_of(&(count + n)));
-        self.upper = count + n;
-        self.known = count + n;
+        self.known_at = (self.played, count + n);
+        self.handed.clear();
         self.relist = true;
         n
     }
 
     /// Waits for the card and reads how many grains have been born.
     fn sync_count(&mut self) -> u32 {
-        let head = self.read_words(&self.grown.atoms, 0, HEAD as u64);
-        self.known = head[5];
-        self.upper = self.upper.max(self.known);
-        self.known
+        let count = self.read_words(&self.grown.atoms, 5, 1)[0];
+        self.known_at = (self.played, count);
+        self.handed.clear();
+        count
     }
 
     /// One frame (1/60 s).
@@ -510,30 +538,36 @@ impl Sand {
             self.gravity,
             &mut self.pouring,
         );
-        let room = self.most.saturating_sub(self.upper) as usize;
-        let born: Vec<GrainGpu> = born.iter().take(room.max(born.len().min(64))).map(|g| self.gpu_grain(g)).collect();
+        self.clock.lock().expect("the clock").collect(&self.gpu.device, false);
+        let room = self.most.saturating_sub(self.upper()) as usize;
+        self.refused += born.len().saturating_sub(room) as u32;
+        let born: Vec<GrainGpu> = born.iter().take(room).map(|g| self.gpu_grain(g)).collect();
         self.play(steps, &born);
         self.frames += 1;
     }
 
     /// Plays `steps` steps with `born` checked and placed at the first.
     fn play(&mut self, steps: u32, born: &[GrainGpu]) {
-        let need = (self.upper + born.len() as u32).min(self.most.max(self.upper));
-        self.room_for(need.max(self.upper + born.len() as u32).min(MOST_GRAINS.max(self.upper)));
+        // (Births never pass the most grains: frame_scaled hands no more than the room.)
+        let upper = self.upper() + born.len() as u32;
+        self.room_for(upper);
         self.births_room(born.len() as u32);
         let table = self.grown.sec.table;
-        let still = (2 * (self.upper + born.len() as u32)).next_power_of_two().clamp(LEAST_TABLE, table);
+        let still = (2 * upper).next_power_of_two().clamp(LEAST_TABLE, table);
         if still != self.still_bins {
             self.still_bins = still;
             self.still_dirty = true;
         }
         let awake = {
             let clock = self.clock.lock().expect("the clock");
-            if clock.latest.frame > 0 { clock.latest.awake } else { self.upper }
+            if clock.latest.frame > 0 { clock.latest.awake } else { upper }
         };
         let moving = (2 * (awake + born.len() as u32 + 64)).next_power_of_two().clamp(LEAST_TABLE, table);
-        let upper = self.upper + born.len() as u32;
-        self.upper = upper;
+        let known = self.known().0;
+        self.handed.retain(|h| h.0 > known);
+        if !born.is_empty() {
+            self.handed.push((self.played + 1, born.len() as u32));
+        }
         let fr = self.frame_gpu(moving, born.len() as u32);
         let queue = &self.gpu.queue;
         queue.write_buffer(&self.frame_uniform, 0, bytemuck::bytes_of(&fr));
@@ -549,7 +583,8 @@ impl Sand {
         let device = &self.gpu.device;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sand frame") });
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sand"), timestamp_writes: None });
+            let mut pass = encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sand"), timestamp_writes: None });
             let per_grain = upper.div_ceil(WG);
             if self.wake_all {
                 self.dispatch(&mut pass, P::WakeAll, per_grain);
@@ -662,6 +697,30 @@ impl Sand {
         self.read_gpu().iter().map(GrainGpu::out).collect()
     }
 
+    /// Grains born so far, read from the card (waits for it).
+    pub fn exact_count(&self) -> u32 {
+        self.read_words(&self.grown.atoms, 5, 1)[0]
+    }
+
+    /// The grains of serials `from` up to `to`, as the card holds them (waits for it).
+    pub fn read_range(&self, from: u32, to: u32) -> Vec<GrainGpu> {
+        let n = u64::from(to.saturating_sub(from));
+        bytemuck::pod_collect_to_vec(&self.read_bytes(
+            &self.grown.grains,
+            u64::from(from) * GRAIN_BYTES,
+            n * GRAIN_BYTES,
+        ))
+    }
+
+    /// Each grain's flags and slow frames (`info[1]`) and its last touches (`force.w`), for tests.
+    #[cfg(feature = "test-scenes")]
+    pub fn flags(&self) -> Vec<(u32, u32)> {
+        let grains = self.read_gpu();
+        let force: Vec<[u32; 4]> =
+            bytemuck::pod_collect_to_vec(&self.read_bytes(&self.grown.force, 0, grains.len() as u64 * 16));
+        grains.iter().zip(&force).map(|(g, f)| (g.info[1], f[3])).collect()
+    }
+
     pub(crate) fn read_gpu(&self) -> Vec<GrainGpu> {
         let count = self.read_words(&self.grown.atoms, 5, 1)[0];
         bytemuck::pod_collect_to_vec(&self.read_bytes(&self.grown.grains, 0, u64::from(count) * GRAIN_BYTES))
@@ -669,7 +728,7 @@ impl Sand {
 
     /// The grains' buffer, for the drawing.
     pub fn buffers(&self) -> GrainBuffers<'_> {
-        GrainBuffers { grains: &self.grown.grains, count: self.upper }
+        GrainBuffers { grains: &self.grown.grains, count: self.upper() }
     }
 
     /// The most grains this body may hold (tests: a small limit).
@@ -679,7 +738,8 @@ impl Sand {
 
     /// Fills, before the first frame: each packed in its outline and settled there (the outlines
     /// are walls while they settle, for up to 4 s of physics or until nothing moves faster than
-    /// 1 px a second); then the outlines go, and frame 0 is the settled fills.
+    /// 1 px a second), then topped up with grains in the room left and settled again, up to three
+    /// passes; then the outlines go, and frame 0 is the settled fills.
     pub fn fill(&mut self, fills: &[Fill]) {
         if fills.is_empty() {
             return;
@@ -693,20 +753,45 @@ impl Sand {
                 walled.add_part(&bpe_water::Part { solids: vec![wall], cut: vec![], wetting: 1.0 }, 1, least);
             }
         }
-        let mut born = Vec::new();
-        for (k, f) in fills.iter().enumerate() {
-            let kind = (f.kind as usize).min(self.kinds.len() - 1);
-            born.extend(crate::pour::pack(f, &self.kinds[kind], &self.shapes[kind], &walled, 0.5 * least + 0.5, k as u32));
-        }
         self.put_field(&walled);
-        self.add(&born);
-        let settle = 240;
-        for f in 0..settle {
-            self.play(self.steps, &[]);
-            if f % 15 == 14 {
-                self.wait();
-                if self.report().fastest < 1.0 {
-                    break;
+        // Packed grains settle lower than they were packed (rows of the largest grain close up), so
+        // a settled fill is topped up with grains in the room left, up to three times.
+        let largest = self.kinds.iter().map(|k| k.largest()).fold(1.0f32, f32::max);
+        for pass in 0..FILL_PASSES {
+            let mut taken = crate::pour::Discs::new(largest);
+            let mut held = 0usize;
+            if pass > 0 {
+                for g in self.read().iter().filter(|g| g.alive) {
+                    let shapes = &self.shapes[(g.kind as usize).min(self.shapes.len() - 1)];
+                    taken.add(g.at, shapes.get(g.shape, g.size).reach * g.size);
+                    held += 1;
+                }
+            }
+            let mut born = Vec::new();
+            for (k, f) in fills.iter().enumerate() {
+                let kind = (f.kind as usize).min(self.kinds.len() - 1);
+                born.extend(crate::pour::pack(
+                    f,
+                    &self.kinds[kind],
+                    &self.shapes[kind],
+                    &walled,
+                    0.5 * least + 0.5,
+                    k as u32,
+                    pass,
+                    &mut taken,
+                ));
+            }
+            if born.is_empty() || (pass > 0 && born.len() * 50 < held) {
+                break;
+            }
+            self.add(&born);
+            for f in 0..FILL_SETTLE {
+                self.play(self.steps, &[]);
+                if f % 15 == 14 {
+                    self.wait();
+                    if self.report().fastest < 1.0 {
+                        break;
+                    }
                 }
             }
         }
@@ -724,7 +809,8 @@ impl Sand {
         const MOST: usize = 256;
         let count = self.sync_count();
         let device = &self.gpu.device;
-        let out = storage(device, "sand candidates", u64::from(count.max(1)) * MOST as u64 * 4, wgpu::BufferUsages::empty());
+        let out =
+            storage(device, "sand candidates", u64::from(count.max(1)) * MOST as u64 * 4, wgpu::BufferUsages::empty());
         let entries: Vec<wgpu::BindGroupEntry> = ENTRIES[P::Cands as usize]
             .1
             .iter()
@@ -755,7 +841,8 @@ impl Sand {
         }
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sand cands") });
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });
+            let mut pass =
+                encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });
             let per_grain = count.div_ceil(WG);
             if self.relist {
                 self.dispatch(&mut pass, P::ListReset, 1);
@@ -800,10 +887,69 @@ impl Sand {
         self.still_dirty = true;
     }
 
+    /// The body's restart point (waits for the card).
+    pub fn state(&self) -> SandState {
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let grains = self.read_gpu();
+        let n = grains.len() as u64 * u64::from(crate::numbers::HISTORY);
+        let springs = [0, 1].map(|k| {
+            let words = self.read_words(&self.grown.hist[k], 0, 2 * n);
+            words.chunks_exact(2).map(|w| [w[0], w[1]]).collect::<Vec<[u32; 2]>>()
+        });
+        let head = self.read_words(&self.grown.atoms, 0, u64::from(HEAD));
+        SandState {
+            kinds: self.kinds.clone(),
+            gravity: self.gravity,
+            field: self.field.clone(),
+            grains,
+            springs,
+            parity: self.parity as u8,
+            left: head[6],
+            dropped: head[7],
+            refused: self.refused,
+            born: head[14],
+            frames: self.frames,
+            played: self.played,
+            steps_done: self.steps_done,
+            spouts: self.spouts.clone(),
+            pouring: self.pouring.clone(),
+            most: self.most,
+        }
+    }
+
+    /// A body that plays on exactly as the one `state` was taken from.
+    pub fn from_state(gpu: Arc<SandGpu>, state: &SandState) -> Sand {
+        let mut sand = Sand::new(gpu, &state.field, state.gravity, &state.kinds);
+        let count = state.grains.len() as u32;
+        sand.room_for(count);
+        let queue = &sand.gpu.queue;
+        queue.write_buffer(&sand.grown.grains, 0, bytemuck::cast_slice(&state.grains));
+        for k in 0..2 {
+            let words: Vec<u32> = state.springs[k].iter().flatten().copied().collect();
+            if !words.is_empty() {
+                queue.write_buffer(&sand.grown.hist[k], 0, bytemuck::cast_slice(&words));
+            }
+        }
+        let head = [count, state.left, state.dropped];
+        queue.write_buffer(&sand.grown.atoms, 5 * 4, bytemuck::cast_slice(&head));
+        queue.write_buffer(&sand.grown.atoms, 14 * 4, bytemuck::bytes_of(&state.born));
+        sand.parity = usize::from(state.parity & 1);
+        sand.refused = state.refused;
+        sand.frames = state.frames;
+        sand.played = state.played;
+        sand.steps_done = state.steps_done;
+        sand.spouts = state.spouts.clone();
+        sand.pouring = state.pouring.clone();
+        sand.most = state.most;
+        sand.known_at = (state.played, count);
+        sand.relist = true;
+        sand.still_dirty = true;
+        sand
+    }
+
     /// The card's bytes this body holds.
     pub fn card_bytes(&self) -> u64 {
         let g = &self.grown;
         g.grains.size() + g.force.size() + g.hist[0].size() + g.hist[1].size() + g.grid.size() + g.atoms.size()
     }
-
 }

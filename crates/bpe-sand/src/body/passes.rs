@@ -63,7 +63,7 @@ pub(crate) const ENTRIES: &[(&str, &[u32])] = &[
     ("cs_order_s", &[0, 1, 7]),
     ("cs_still_args", &[0, 8, 11]),
     ("cs_contact", &[0, 1, 2, 3, 4, 5, 6, 7, 8]),
-    ("cs_move", &[0, 1, 2, 3, 7, 8]),
+    ("cs_move", &[0, 1, 2, 3, 6, 7, 8]),
     ("cs_tops_clear", &[0, 8]),
     ("cs_touch", &[0, 1, 2, 3, 6, 7, 8]),
     ("cs_sleep", &[0, 1, 2, 3, 7, 8]),

@@ -10,16 +10,21 @@
 //! [`SolidField`](bpe_water::SolidField).
 //!
 //! [`kind`] and [`shape`] are the kinds of sand and their grains' shapes, [`numbers`] the engine's
-//! numbers, [`grain`] a grain as born and read back.
+//! numbers, [`grain`] a grain as born and read back, [`pour`] spouts and fills, [`take`] a final's
+//! moments on disk.
 
 pub mod body;
 pub mod grain;
 pub mod kind;
 pub mod numbers;
 pub mod pour;
+pub mod probe;
+#[cfg(feature = "test-scenes")]
+pub mod scenes;
 pub mod shape;
+pub mod take;
 
-pub use body::{GrainBuffers, Report, Sand, SandGpu};
+pub use body::{GrainBuffers, Report, Sand, SandGpu, SandState};
 pub use grain::{Grain, GrainOut};
 pub use kind::{Preset, SandKind, SketchFeel};
 pub use pour::{Fill, Spout};

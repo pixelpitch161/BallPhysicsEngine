@@ -83,13 +83,13 @@ pub fn level_at(start: f32, drift: f32, t: f32) -> u16 {
 }
 
 /// A small hash grid of discs, to keep candidates apart.
-struct Discs {
+pub(crate) struct Discs {
     cell: f32,
     map: std::collections::HashMap<(i32, i32), Vec<(Vec2, f32)>>,
 }
 
 impl Discs {
-    fn new(cell: f32) -> Discs {
+    pub(crate) fn new(cell: f32) -> Discs {
         Discs { cell: cell.max(0.5), map: std::collections::HashMap::new() }
     }
 
@@ -97,7 +97,7 @@ impl Discs {
         ((p.x / self.cell).floor() as i32, (p.y / self.cell).floor() as i32)
     }
 
-    fn free(&self, p: Vec2, r: f32) -> bool {
+    pub(crate) fn free(&self, p: Vec2, r: f32) -> bool {
         let (x, y) = self.key(p);
         let reach = (r / self.cell).ceil() as i32 + 1;
         for cy in y - reach..=y + reach {
@@ -114,7 +114,7 @@ impl Discs {
         true
     }
 
-    fn add(&mut self, p: Vec2, r: f32) {
+    pub(crate) fn add(&mut self, p: Vec2, r: f32) {
         let k = self.key(p);
         self.map.entry(k).or_default().push((p, r));
     }
@@ -193,7 +193,10 @@ pub fn candidates(
             state.recent.push((g, frame));
             out.push(g);
         }
-        state.owed = state.owed.min(4.0 * spout.rate / 60.0);
+        // At most four frames' worth is carried (the sketch's), or the biggest grain's, so a rock
+        // bigger than four frames' worth still comes.
+        let biggest = std::f32::consts::PI * (shapes_k.most_reach(kind.largest()) * kind.largest()).powi(2);
+        state.owed = state.owed.min((4.0 * spout.rate / 60.0).max(biggest));
     }
     out
 }
@@ -202,38 +205,54 @@ fn reach_scale(shapes: &[Shapes], g: &Grain) -> f32 {
     shapes.get(g.kind as usize).map_or(1.0, |s| 2.0 * s.get(g.shape, g.size).reach)
 }
 
-/// A fill's grains: rows a largest grain apart (its reach across), jittered, sizes picked, inside
-/// the outline less half a grain and `margin`, out of `field`'s solids, up to `fullness` of the
-/// outline's height from its bottom.
-pub fn pack(fill: &Fill, kind: &SandKind, shapes: &Shapes, field: &SolidField, margin: f32, k: u32) -> Vec<Grain> {
+/// A fill's grains: rows of the mix's largest grain, each row shifted half a grain from the last
+/// (so the rows nest), jittered, sizes picked, inside the outline less half a grain and `margin`,
+/// out of `field`'s solids and clear of the discs in `taken` (which the new grains join), up to
+/// `fullness` of the outline's height from its bottom. `pass` changes the jitter and sizes, for the
+/// passes that top a settled fill up.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pack(
+    fill: &Fill,
+    kind: &SandKind,
+    shapes: &Shapes,
+    field: &SolidField,
+    margin: f32,
+    k: u32,
+    pass: u32,
+    taken: &mut Discs,
+) -> Vec<Grain> {
     let mut out = Vec::new();
     if fill.outline.len() < 3 || !fill.outline.iter().all(|p| p.is_finite()) {
         return out;
     }
     let shape = Solid::Polygon { points: fill.outline.clone(), filled: true, thickness: 0.0 };
-    let (lo, hi) = fill.outline.iter().fold((Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)), |(a, b), p| {
-        (a.min(*p), b.max(*p))
-    });
+    let (lo, hi) = fill
+        .outline
+        .iter()
+        .fold((Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)), |(a, b), p| (a.min(*p), b.max(*p)));
     let height = hi.y - lo.y;
     let full = if fill.fullness.is_finite() { fill.fullness.clamp(0.0, 1.0) } else { 1.0 };
     let top = hi.y - full * height;
     let big = 2.0 * shapes.most_reach(kind.largest()) * kind.largest();
-    let (dx, dy) = (big * 1.02, big * 0.98);
+    let (dx, dy) = (big * 1.02, big * 1.02 * 0.866);
+    let k = k.wrapping_add(pass.wrapping_mul(0x9e37));
     let mut row = 0u32;
     let mut y = hi.y - 0.55 * big;
     while y > top {
-        let mut x = lo.x + 0.55 * big + unit(hash4(kind.seed, k, row, 0x77)) * 0.1 * big;
+        let shift = if row % 2 == 1 { 0.5 * dx } else { 0.0 };
+        let mut x = lo.x + 0.55 * big + shift + unit(hash4(kind.seed, k, row, 0x77)) * 0.1 * big;
         let mut col = 0u32;
         while x < hi.x - 0.5 * big {
             let h = |salt: u32| unit(hash4(kind.seed ^ salt, k, row, col));
-            let size = (kind.pick_size(h(0x11)) * 0.92).min(kind.largest() * 0.92);
+            let size = kind.pick_size(h(0x11)).min(kind.largest());
             let index = shapes.pick(size, h(0x22));
             let reach = shapes.get(index, size).reach * size;
             let slack = 0.2 * (big - 2.0 * reach).max(0.0);
             let at = Vec2::new(x + (h(0x33) - 0.5) * slack, y + (h(0x44) - 0.5) * slack);
             let inside = shape.distance(at, 0.0) < -(reach + margin);
             let clear = field.at(at) > reach + 0.02 * size;
-            if inside && clear {
+            if inside && clear && taken.free(at, reach + 0.01 * size) {
+                taken.add(at, reach);
                 let level = level_at(fill.level, fill.bands / 100.0, hi.y - at.y);
                 out.push(Grain {
                     at,

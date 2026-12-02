@@ -45,7 +45,7 @@ pub struct GrainGpu {
     pub pose: [f32; 4],
     /// vx, vy, spin, 0.
     pub vel: [f32; 4],
-    /// kind | shape << 8 | colour level << 16; flags; its grid level; 0.
+    /// kind | shape << 8 | colour level << 16; flags; its grid level; its contacts in its last step.
     pub info: [u32; 4],
 }
 

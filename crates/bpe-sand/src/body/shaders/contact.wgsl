@@ -2,7 +2,11 @@
 //
 // The sketch's `contact` (dem.js): a spring on the overlap with damping set from Bounce, never a
 // pull; a sideways spring kept from step to step that holds until it slips (Grip times the push);
-// rolling resistance never more than stops the roll in the step. Each awake grain gathers the
+// rolling resistance never more than stops the roll in the step: each contact stops at most half
+// of it (the sketch's share), or one share among the grain's contacts of the step before when it
+// had more than two (half each overshoots with four contacts or more, and buried grains then rattle
+// round for ever, never slow enough to sleep). Each grain takes its own share on its own side, so
+// the pushes stay equal and opposite. Each awake grain gathers the
 // forces of all its contacts itself, so every pair is worked out twice, each time as its owner
 // sees it (the owner's circle to the other's), and the other grain takes the exact negative. The
 // owner is the awake one when one sleeps, else the smaller, ties to the smaller serial; a wall's
@@ -35,6 +39,7 @@ fn pair(
     xi0: f32,
     grip: f32,
     roll: f32,
+    share: f32,
     zeta: f32,
 ) -> PairOut {
     let h = fr.time.x;
@@ -85,7 +90,7 @@ fn pair(
             reff = ra * rb / (ra + rb);
         }
         let most = roll * reff * fn_;
-        let stop = 0.5 * wr / (ii * h);
+        let stop = share * wr / (ii * h);
         mr = clamp(stop, -most, most);
     }
     let ta = -(r_a.x * f.y - r_a.y * f.x) + mr;
@@ -142,6 +147,9 @@ fn cs_contact(@builtin(global_invocation_id) gid: vec3<u32>) {
     let reach_i = reach_of(gi, hi);
     let ki = fr.kinds[kind_of(gi)].a;
     let roll_i = rolling_of(gi);
+    // This grain's share of stopping a roll: half, or one among its contacts of the step before.
+    let share = min(0.5, 1.0 / max(f32(gi.info.w), 1.0));
+    var touching = 0u;
     var f = vec2<f32>(0.0);
     var tq = 0.0;
     var slot = 0u;
@@ -179,6 +187,7 @@ fn cs_contact(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let d = sqrt(d2);
                 let n = dv / d;
                 let dlt = rs - d;
+                touching = touching + 1u;
                 if sj {
                     let pc = ca.xy + n * (ca.z - 0.5 * dlt);
                     let ra = pc - gi.pose.xy;
@@ -222,7 +231,7 @@ fn cs_contact(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if prev.x == 0.0 {
                     prev = find(sr, ((so << 8u) | (cq << 4u) | co) + 1u);
                 }
-                let out = pair(go, ho, gq, hq, sq, false, po, ro, rq, no, dlt, prev.y, grip, roll, zeta);
+                let out = pair(go, ho, gq, hq, sq, false, po, ro, rq, no, dlt, prev.y, grip, roll, share, zeta);
                 if mine {
                     f = f - out.f;
                     tq = tq + out.ta;
@@ -252,9 +261,10 @@ fn cs_contact(@builtin(global_invocation_id) gid: vec3<u32>) {
             continue;
         }
         let n = -s / l;
+        touching = touching + 1u;
         let key = (WALL << 8u) | (a << 4u);
         let prev = find(i, key + 1u);
-        let out = pair(gi, hi, gi, hi, false, true, ca.xy, ca.z, 0.0, n, ca.z - d, prev.y, ki.x, roll_i, ki.w);
+        let out = pair(gi, hi, gi, hi, false, true, ca.xy, ca.z, 0.0, n, ca.z - d, prev.y, ki.x, roll_i, share, ki.w);
         f = f - out.f;
         tq = tq + out.ta;
         if slot < HISTORY {
@@ -267,5 +277,6 @@ fn cs_contact(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var s = slot; s < HISTORY; s = s + 1u) {
         hn[i * HISTORY + s] = vec2<u32>(0u);
     }
-    force[i] = vec4<f32>(f, tq, 0.0);
+    // The contacts counted, for the move pass to keep with the grain (its next step's share).
+    force[i] = vec4<f32>(f, tq, bitcast<f32>(touching));
 }

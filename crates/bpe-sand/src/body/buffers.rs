@@ -23,7 +23,7 @@ pub(crate) struct Sections {
     pub(crate) gs: [u32; 4],
     pub(crate) list: u32,
     pub(crate) grid_words: u32,
-    /// In the counts: the wake flags, the moving counts, the still counts, the tops.
+    /// In the counts: the wake flags, the moving counts, the still counts, the tops and flows.
     pub(crate) wake: u32,
     pub(crate) mcount: u32,
     pub(crate) scount: u32,
@@ -54,7 +54,8 @@ impl Sections {
         let wake = take(cap);
         let mcount = take(table);
         let scount = take(table);
-        let tops = take(cols);
+        // Each column's top, then the lowest of its grains moving faster than their sleep speed.
+        let tops = take(2 * cols);
         Sections { cap, table, cols, gm, gs, list, grid_words, wake, mcount, scount, tops, atom_words: at }
     }
 }
@@ -63,10 +64,7 @@ pub(crate) fn storage(device: &wgpu::Device, label: &str, bytes: u64, extra: wgp
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: bytes.max(16),
-        usage: wgpu::BufferUsages::STORAGE
-            | wgpu::BufferUsages::COPY_DST
-            | wgpu::BufferUsages::COPY_SRC
-            | extra,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | extra,
         mapped_at_creation: false,
     })
 }
