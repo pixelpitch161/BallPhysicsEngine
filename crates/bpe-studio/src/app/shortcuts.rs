@@ -45,7 +45,9 @@ impl Studio {
         let space_down = ctx.input(|i| {
             i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Space, pressed: true, repeat: false, .. }))
         });
-        let pans = (self.water() && self.water_stage.over_course) || (self.army() && self.army_stage.over_field);
+        let pans = (self.water() && self.water_stage.over_course)
+            || (self.army() && self.army_stage.over_field)
+            || (self.sand() && self.sand_stage.over_course);
         if space_down && pans {
             self.water_stage.space_hold = Some(false);
         } else if ctx.input(|i| i.key_pressed(Key::Space)) && self.water_stage.space_hold.is_none() {

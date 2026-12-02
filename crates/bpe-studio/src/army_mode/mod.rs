@@ -129,12 +129,21 @@ impl Studio {
         next
     }
 
-    /// Keeps an Army scene out of Grade mode (the D key, or an Army scene opened while grading).
+    /// Keeps an Army or Sand scene out of Grade mode (the D key, or such a scene opened while
+    /// grading).
     pub(crate) fn keep_out_of_grade(&mut self) {
-        if self.army() && self.mode == crate::grade_mode::EditorMode::Grade {
-            self.mode = crate::grade_mode::EditorMode::Build;
-            self.status = NO_ARMY_GRADE.into();
+        if self.mode != crate::grade_mode::EditorMode::Grade {
+            return;
         }
+        let why = if self.army() {
+            NO_ARMY_GRADE
+        } else if self.sand() {
+            crate::sand_mode::NO_SAND_GRADE
+        } else {
+            return;
+        };
+        self.mode = crate::grade_mode::EditorMode::Build;
+        self.status = why.into();
     }
 
     /// Follows the scene's setup: when it changed, the battle starts over from it and, unless the

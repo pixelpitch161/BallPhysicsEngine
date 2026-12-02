@@ -46,6 +46,8 @@ mod panels;
 mod playing;
 mod problems;
 mod runs;
+#[cfg(test)]
+mod sand_tests;
 mod shortcuts;
 #[cfg(test)]
 mod tests;
@@ -129,6 +131,7 @@ pub(crate) enum Centre {
     Video,
     Water,
     Army,
+    Sand,
     Preview,
 }
 
@@ -253,6 +256,8 @@ pub struct Studio {
     pub army_stage: crate::army_mode::ArmyStage,
     /// An Army scene's battle: its setup and the thread working it out.
     pub army_run: crate::army_mode::run::ArmyRun,
+    /// A Sand scene's stage (Sand S2).
+    pub sand_stage: crate::sand_mode::SandStage,
     pub panels: Panels,
     /// The editor's grid over the preview and whether drags snap to it.
     pub grid: Grid,
@@ -478,6 +483,14 @@ impl Studio {
         Self::with_scene(kit, scene)
     }
 
+    /// The state without a window for tests, open on a new Sand scene.
+    #[cfg(test)]
+    pub fn headless_sand() -> Self {
+        let kit = Arc::new(bpe_sound::kit());
+        let scene = bpe_kit::things::sand::new_sand_scene(&kit.registry, "");
+        Self::with_scene(kit, scene)
+    }
+
     /// The state without a window for tests: the test scene with an arena and a ball.
     #[cfg(test)]
     pub fn headless() -> Self {
@@ -539,6 +552,7 @@ impl Studio {
             water_final: crate::water_mode::final_job::WaterFinal::new(finals_folder()),
             army_stage: Default::default(),
             army_run,
+            sand_stage: Default::default(),
             panels: Panels::default(),
             grid: Grid::default(),
             preview_mode: Default::default(),
@@ -625,6 +639,8 @@ impl Studio {
             Centre::Water
         } else if self.army() {
             Centre::Army
+        } else if self.sand() {
+            Centre::Sand
         } else {
             Centre::Preview
         }
@@ -838,6 +854,10 @@ impl eframe::App for Studio {
                 centre.show(ui, |ui| crate::army_mode::stage(ui, self));
                 preview::Outcome::default()
             }
+            Centre::Sand => {
+                centre.show(ui, |ui| crate::sand_mode::stage(ui, self));
+                preview::Outcome::default()
+            }
             Centre::Preview => centre.show(ui, |ui| preview::show(ui, frame, self)).inner,
         };
         if self.no_dialog() {
@@ -1044,9 +1064,12 @@ impl Studio {
             Some(ToolbarClick::Redo) if self.in_video_mode() => _ = self.video_redo(),
             Some(ToolbarClick::Undo) => _ = self.undo(),
             Some(ToolbarClick::Redo) => _ = self.redo(),
-            // (Ctrl+E too: an Army scene can't be made into a video yet.)
+            // (Ctrl+E too: an Army or Sand scene can't be made into a video yet.)
             Some(ToolbarClick::Export) if self.army() && !self.in_video_mode() => {
                 self.status = bpe_cli::NO_ARMY_EXPORT.into();
+            }
+            Some(ToolbarClick::Export) if self.sand() && !self.in_video_mode() => {
+                self.status = bpe_cli::NO_SAND_EXPORT.into();
             }
             Some(ToolbarClick::Export) => self.panels.export.open = true,
             None => {}

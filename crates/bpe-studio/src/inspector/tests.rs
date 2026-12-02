@@ -2002,3 +2002,42 @@ fn the_inspector_shows_only_what_an_army_scene_has() {
     let scene = &h.state().scene;
     assert!(!mark_for(scene, def, &Address::own(ThingId::ROOT, "bloom")).can_key);
 }
+
+/// The new Sand scene, with what is selected: the root, its Sand or its Spout.
+fn sand_harness(kind: &str) -> Harness<'static, State> {
+    let reg = bpe_kit::registry();
+    let scene = bpe_kit::things::sand::new_sand_scene(&reg, "");
+    let id = scene.order.iter().copied().find(|id| scene.things[id].kind == kind).unwrap_or(ThingId::ROOT);
+    harness_of(scene, Some(id))
+}
+
+#[test]
+fn the_inspector_shows_only_what_a_sand_scene_has() {
+    // The scene: the video and the Sand world, which stays; no picture and no grading yet.
+    let mut h = sand_harness("scene");
+    for card in ["Video", "Sand world", "Gravity", "Slow motion", "Draft"] {
+        assert!(shown(&h, card), "{card} shows");
+    }
+    for card in ["Picture", "Sound", "World", "Background", "Grade", "Open in Grade mode", "Remove Sand world"] {
+        assert!(!shown(&h, card), "{card} is not a Sand scene's");
+    }
+    // Its settings can be keyed (unlike an Army scene's).
+    menu_of(&mut h, "Gravity");
+    assert!(h.query_by_label("Create Keyframe").is_some_and(|n| !n.accesskit_node().is_disabled()));
+    // A Sand: its Grains, Feel and Colour, which stay; it has no place.
+    let h = sand_harness(bpe_kit::things::sand::SAND);
+    for row in ["Grains", "Feel", "Colour", "Grain size"] {
+        assert!(shown(&h, row), "{row} shows");
+    }
+    for row in ["Position", "Remove Grains", "Remove Feel", "Remove Colour", "Look", "Motion"] {
+        assert!(!shown(&h, row), "{row} is not a Sand's");
+    }
+    // A Spout: its place (no turn, no riding) and its Spout card.
+    let h = sand_harness(bpe_kit::things::sand::SPOUT);
+    for row in ["Position", "Spout", "Rate"] {
+        assert!(shown(&h, row), "{row} shows");
+    }
+    for row in ["Rotation", "Attach", "Remove Spout"] {
+        assert!(!shown(&h, row), "{row} is not a Spout's");
+    }
+}

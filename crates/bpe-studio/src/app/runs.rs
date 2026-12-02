@@ -15,7 +15,7 @@ pub(crate) fn ball_side<'a>(
 ) -> (&'a Scene, &'a Resolved) {
     match scene.sim {
         bpe_core::SimKind::Balls => (scene, resolved),
-        bpe_core::SimKind::Water | bpe_core::SimKind::Army => (&none.0, &none.1),
+        bpe_core::SimKind::Water | bpe_core::SimKind::Army | bpe_core::SimKind::Sand => (&none.0, &none.1),
     }
 }
 

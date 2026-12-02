@@ -1,7 +1,8 @@
-//! The New scene chooser: Balls, Water or Army, shown when the app opens and by New. A Water scene
-//! then picks one of the seven looks or Plain (`ReadyLook`) and a room to start carving from
+//! The New scene chooser: Balls, Water, Army or Sand, shown when the app opens and by New. A Water
+//! scene then picks one of the seven looks or Plain (`ReadyLook`) and a room to start carving from
 //! (`StartingRoom`, water fixes R2), and starts in them (`start_water_scene_in`); an Army scene
-//! starts empty (`new_army_scene`).
+//! starts empty (`new_army_scene`); a Sand scene starts with beach sand pouring into an open box
+//! (`new_sand_scene`, Sand S2).
 
 use std::sync::Arc;
 
@@ -47,6 +48,17 @@ impl NewScene {
             look: ReadyLook::Plain,
             room: StartingRoom::AllRock,
             name: bpe_kit::things::army::NEW_NAME.into(),
+        }
+    }
+
+    /// A new Sand scene: beach sand pouring into an open box.
+    #[cfg(test)]
+    pub fn sand() -> Self {
+        Self {
+            sim: SimKind::Sand,
+            look: ReadyLook::Plain,
+            room: StartingRoom::AllRock,
+            name: bpe_kit::things::sand::NEW_NAME.into(),
         }
     }
 }
@@ -115,6 +127,7 @@ fn default_name(sim: SimKind) -> &'static str {
         SimKind::Balls => BALLS_NAME,
         SimKind::Water => NEW_NAME,
         SimKind::Army => bpe_kit::things::army::NEW_NAME,
+        SimKind::Sand => bpe_kit::things::sand::NEW_NAME,
     }
 }
 
@@ -131,7 +144,7 @@ const KIND_TILE: Vec2 = Vec2::new(220.0, 214.0);
 const KIND_PICTURE: f32 = 104.0;
 const LOOK_TILE: Vec2 = Vec2::new(162.0, 150.0);
 const LOOK_PICTURE: f32 = 78.0;
-const WIDTH: f32 = 3.0 * KIND_TILE.x + 2.0 * 12.0;
+const WIDTH: f32 = 4.0 * KIND_TILE.x + 3.0 * 12.0;
 /// The seven rooms in one row across the page.
 const ROOM_TILE: Vec2 = Vec2::new(90.0, 142.0);
 const ROOM_GAP: f32 = (WIDTH - 7.0 * ROOM_TILE.x) / 6.0;
@@ -174,13 +187,21 @@ fn kind_page(ui: &mut Ui, chooser: &mut Chooser) -> Option<ChooserOutcome> {
                      builder, water physics and water lighting.";
         let army = "Squads of spearmen, archers and riders that fight on their own on a grass field. Place \
                     them, press Play and watch.";
-        let kinds = [(SimKind::Balls, "Balls", balls), (SimKind::Water, "Water", water), (SimKind::Army, "Army", army)];
+        let sand = "Real grains, from extremely fine sand to rocks, poured through a course you carve. Every \
+                    grain is its own stone.";
+        let kinds = [
+            (SimKind::Balls, "Balls", balls),
+            (SimKind::Water, "Water", water),
+            (SimKind::Army, "Army", army),
+            (SimKind::Sand, "Sand", sand),
+        ];
         for (sim, title, words) in kinds {
             let on = chooser.sim == sim;
             let tile = tile(ui, KIND_TILE, KIND_PICTURE, title, words, on, |ui, rect| match sim {
                 SimKind::Balls => balls_picture(ui, rect),
                 SimKind::Water => water_picture(ui, rect, ReadyLook::Plain),
                 SimKind::Army => army_picture(ui, rect),
+                SimKind::Sand => sand_picture(ui, rect),
             });
             if tile.clicked() {
                 chooser.pick(sim);
@@ -219,6 +240,12 @@ fn kind_page(ui: &mut Ui, chooser: &mut Chooser) -> Option<ChooserOutcome> {
             }
             SimKind::Army => {
                 if ui.add(style::primary_button("Create Army scene")).clicked() {
+                    outcome = Some(ChooserOutcome::Create(chooser.made()));
+                }
+                cancel(ui, chooser, &mut outcome);
+            }
+            SimKind::Sand => {
+                if ui.add(style::primary_button("Create Sand scene")).clicked() {
                     outcome = Some(ChooserOutcome::Create(chooser.made()));
                 }
                 cancel(ui, chooser, &mut outcome);
@@ -427,6 +454,34 @@ fn army_picture(ui: &Ui, rect: Rect) {
     }
 }
 
+/// A Sand scene in small: a heap of grains under a spout pouring onto it.
+fn sand_picture(ui: &Ui, rect: Rect) {
+    use style::chooser::{SAND_BACK, SAND_GRAINS, SAND_ROCK};
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 0.0, SAND_ROCK);
+    let (w, h) = (rect.width(), rect.height());
+    let at = |x: f32, y: f32| rect.min + Vec2::new(x * w, y * h);
+    painter.rect_filled(Rect::from_min_max(at(0.12, 0.08), at(0.88, 0.88)), 6.0, SAND_BACK);
+    // The spout, and the grains falling from it.
+    let spout = vec![at(0.42, 0.08), at(0.58, 0.08), at(0.53, 0.2), at(0.47, 0.2)];
+    painter.add(egui::Shape::convex_polygon(spout, SAND_ROCK, Stroke::NONE));
+    let r = h * 0.018;
+    for k in 0..9 {
+        let x = 0.5 + if k % 2 == 0 { -0.008 } else { 0.008 };
+        painter.circle_filled(at(x, 0.24 + k as f32 * 0.045), r, SAND_GRAINS[k % SAND_GRAINS.len()]);
+    }
+    // The heap: rows of grains, each narrower than the one under it.
+    for row in 0..7 {
+        let half = 0.36 - row as f32 * 0.045;
+        let y = 0.85 - row as f32 * 0.04;
+        let n = (half * 2.0 / 0.04) as usize;
+        for i in 0..=n {
+            let x = 0.5 - half + i as f32 * (2.0 * half / n.max(1) as f32);
+            painter.circle_filled(at(x, y), r * 1.15, SAND_GRAINS[(i + row) % SAND_GRAINS.len()]);
+        }
+    }
+}
+
 /// A Water scene in small, in `look`'s colours: a course carved into a basin, a stream running
 /// into the pool in it.
 fn water_picture(ui: &Ui, rect: Rect, look: ReadyLook) {
@@ -586,6 +641,19 @@ mod tests {
         assert!(!has(&h, "Create Balls scene") && !has(&h, "Next"));
         click(&mut h, "Create Army scene");
         assert_eq!(h.state().1, Some(ChooserOutcome::Create(NewScene::army())));
+    }
+
+    #[test]
+    fn sand_is_one_click_and_create() {
+        let mut h = harness(Chooser::for_new());
+        for kind in ["Balls", "Water", "Army", "Sand"] {
+            assert!(has(&h, kind), "{kind}'s tile");
+        }
+        click(&mut h, "Sand");
+        assert_eq!(h.state().0.name, "Sand");
+        assert!(!has(&h, "Create Balls scene") && !has(&h, "Next"));
+        click(&mut h, "Create Sand scene");
+        assert_eq!(h.state().1, Some(ChooserOutcome::Create(NewScene::sand())));
     }
 
     #[test]

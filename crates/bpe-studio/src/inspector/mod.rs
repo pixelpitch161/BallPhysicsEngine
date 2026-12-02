@@ -376,10 +376,13 @@ fn take_requests(ui: &Ui, edits: &mut Vec<Edit>) {
     }
 }
 
-/// Whether things of `kind` show a card of their own settings: not a Water or Army scene's things,
-/// which have none (everything is on their cards).
+/// Whether things of `kind` show a card of their own settings: not a Water, Army or Sand scene's
+/// things, which have none (everything is on their cards).
 pub(crate) fn has_own_card(kind: &dyn bpe_core::ThingKind) -> bool {
-    !bpe_kit::things::water::KINDS.contains(&kind.id()) && !bpe_kit::things::army::KINDS.contains(&kind.id())
+    let id = kind.id();
+    !bpe_kit::things::water::KINDS.contains(&id)
+        && !bpe_kit::things::army::KINDS.contains(&id)
+        && !bpe_kit::things::sand::KINDS.contains(&id)
 }
 
 /// Whether things of `kind` show the Placement card: every thing but the root, the camera, lights
@@ -389,11 +392,13 @@ pub(crate) fn has_own_card(kind: &dyn bpe_core::ThingKind) -> bool {
 pub(crate) fn has_placement(kind: &dyn bpe_core::ThingKind) -> bool {
     let id = kind.id();
     let water = bpe_kit::things::water::KINDS.contains(&id);
+    let sand = bpe_kit::things::sand::KINDS.contains(&id);
     id != "scene"
         && id != "camera"
         && id != bpe_kit::things::light::LIGHT
         && id != bpe_kit::things::rig::RIG
         && (!water || bpe_kit::things::water::is_placed(id))
+        && (!sand || bpe_kit::things::sand::is_placed(id))
 }
 
 /// Whether the card in `slot` of a thing of `kind` stays in a scene of kind `sim` (it has no
@@ -407,6 +412,13 @@ pub(crate) fn keeps(sim: bpe_core::SimKind, kind: &dyn bpe_core::ThingKind, slot
             scene || (bpe_kit::things::water::KINDS.contains(&kind.id()) && kind.default_slots().contains(&slot))
         }
         bpe_core::SimKind::Army => matches!(slot, SlotId::Battle | SlotId::Squad),
+        // A Sand scene's Sand world, and the cards its things and its course start with (Sand S2).
+        bpe_core::SimKind::Sand => {
+            let id = kind.id();
+            let scene = id == "scene" && slot == SlotId::SandWorld;
+            let ours = bpe_kit::things::sand::KINDS.contains(&id) || bpe_kit::things::water::KINDS.contains(&id);
+            scene || (ours && kind.default_slots().contains(&slot))
+        }
         bpe_core::SimKind::Balls => false,
     }
 }
