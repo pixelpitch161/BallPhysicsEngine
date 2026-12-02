@@ -1568,10 +1568,12 @@ fn a_glow_lights_a_pieces_face() {
     assert!(lit > unlit + 25.0, "the piece's face 40 px in takes the glow: {lit} against {unlit}");
 }
 
-/// How long a picture of a lit course with rock round its rooms takes at Best (R6's speed, by hand: the
-/// face light marches the rock that takes light too). Prints the time a picture at half size takes.
+/// How long a picture of a lit course with rock round its rooms takes at Best (R6's speed: the face light
+/// marches the rock that takes light too). Prints the time a picture at half size takes, with the rock taking
+/// light and with its Takes light at 0 (no face marches, near what it cost before R6). By hand, and in the card
+/// job's timing step: `cargo test --release -p bpe-water --test look -- --ignored --nocapture look_speed`.
 #[test]
-#[ignore = "a measure: by hand"]
+#[ignore = "a measure: by hand and in the card job's timings"]
 fn look_speed_with_rock() {
     let gpu = card().expect("a graphics device");
     // An upper room with a pool and a block, a lower room under it: rock round both and between them.
@@ -1584,7 +1586,13 @@ fn look_speed_with_rock() {
     let mut look = dark(vec![warm(-200.0, 70.0), warm(200.0, 110.0)], Quality::Best);
     look.light.bounce = 0.4;
     look.light.ambient = 0.12;
+    look.solids = vec![MaterialLook::default()];
     let mut d = Drawn::new(&gpu, &field, &drops);
-    let took = d.look.draw_many(&d.stored.buffers(), &View::screen(0.5), &look, 3);
-    eprintln!("look_speed_with_rock: {:.1} ms a picture at Best ({} drops)", took.as_secs_f64() * 1000.0, drops.len());
+    let took = d.look.draw_many(&d.stored.buffers(), &View::screen(0.5), &look, 10).as_secs_f64() * 1000.0;
+    look.solids[0].takes_light = 0.0;
+    let without = d.look.draw_many(&d.stored.buffers(), &View::screen(0.5), &look, 10).as_secs_f64() * 1000.0;
+    eprintln!(
+        "look_speed_with_rock: {took:.1} ms a picture at Best, {without:.1} ms with Takes light 0 ({} drops)",
+        drops.len()
+    );
 }
