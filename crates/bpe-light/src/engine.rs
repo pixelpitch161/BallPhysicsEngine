@@ -471,6 +471,7 @@ impl LightEngine {
                 }
                 self.queue.submit([encoder.finish()]);
                 let written = u32::from_le_bytes(self.read(&records, 4)[..4].try_into().expect("four bytes"));
+                let tmp_trace_ms = t.elapsed().as_secs_f64() * 1000.0;
                 if written > RECORD_CAP && n > 1 {
                     // Too many records for the room: nothing was added to the picture; send the two halves instead.
                     let half = n / 2;
@@ -502,6 +503,15 @@ impl LightEngine {
                     self.queue.submit([encoder.finish()]);
                     // One batch at a time on the card: the next waits until this one is done.
                     let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                }
+                if let Some(v) = std::env::var_os("TMP_BATCH_LOG") {
+                    let most: f64 = v.to_str().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                    let ms = t.elapsed().as_secs_f64() * 1000.0;
+                    if ms >= most {
+                        eprintln!(
+                            "batch {offset}+{n} skip {skip}: trace {tmp_trace_ms:.0} ms, all {ms:.0} ms, {written} records"
+                        );
+                    }
                 }
                 // One root with more records than the room: again, keeping the next room's worth.
                 skip += RECORD_CAP;
