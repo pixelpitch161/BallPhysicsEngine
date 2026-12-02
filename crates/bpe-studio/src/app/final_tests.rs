@@ -255,9 +255,17 @@ fn slow_motion_moves_the_playhead_at_its_speed() {
     assert!((found.video_seconds - 1.0).abs() < 1e-9, "a quarter second of water plays for a second");
     assert_eq!(found.slow, vec![(0, 15)], "every frame keeps more moments");
     studio.set_playing(true);
-    studio.last_tick = Some(Instant::now() - std::time::Duration::from_millis(200));
+    // A quarter of the time that passed. (The tick reads the clock itself, so a busy machine can add to the
+    // 200 ms, up to the tick's longest step of 0.25 s, but never take from it.)
+    let start = Instant::now() - std::time::Duration::from_millis(200);
+    studio.last_tick = Some(start);
     studio.tick();
-    assert!((studio.time - 0.05).abs() < 0.01, "{}", studio.time);
+    let most = start.elapsed().as_secs_f64().min(0.25);
+    assert!(
+        studio.time >= 0.05 - 1e-6 && studio.time <= most * 0.25 + 1e-6,
+        "{} (at most {most} s passed)",
+        studio.time
+    );
 }
 
 #[test]
