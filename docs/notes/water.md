@@ -1885,10 +1885,10 @@ frame. **Driven** parts are part 5b; buckets are 5c.
 
 ### Known, left for later
 
-- **A fast thin part can let water through.** A frame takes at most 32 steps (more bend the skin and throw pours),
-  so a part whose point moves more than about half its wall a step leaks; the stage says `TOO_FAST` for it. A part
-  swept through the water at Final detail (finer cells, so thinner walls as the water takes them) needs to be
-  thicker than at Draft.
+- **A fast thin part can let water through.** A frame takes at most 32 steps for fast water (`most_steps`; part R4
+  lets the skin ask for more, not a moving part), so a part whose point moves more than about half its wall a step
+  leaks; the stage says `TOO_FAST` for it. A part swept through the water at Final detail (finer cells, so thinner
+  walls as the water takes them) needs to be thicker than at Draft.
 - **Eased keys can dip below the smallest Scale key** (a custom curve can overshoot); `least_scale` reads the keys'
   values, so `TOO_FAST` can miss the dip.
 - **The band round a part shrinks with its Scale**: far from a tiny part the field reads the still field's distance
@@ -2512,3 +2512,80 @@ Vulkan 26.11.2): one screen two thirds full and a tap, Normal final detail (2 px
   second, and kept for that card only.
 - **Grid costs**: the prediction counts drop-steps only, so a scene with few drops in a big course can be predicted
   quicker at a fine rung than it plays; the first play stopped moves it back.
+
+## R4: truer water (as built)
+
+Plan: `docs/superpowers/plans/water-fixes/r4-truer-water.md` (its "As built and measured" has every number). Spec:
+`docs/superpowers/specs/2026-12-01-water-review-fixes-design.md` ("R4: truer water"). Only `bpe-water` changed.
+
+### Surface pull across the whole slider (`drops/numbers.rs`, `drops/mod.rs`)
+
+- **Why frames stopped at 32 steps**: the pressure is a position-based solve whose correction is `C / (sum |grad C|^2
+  + eps)`; like any such solve it holds the drops apart as a spring as stiff as `1 / (eps dt^2)`, and stiffer again
+  with every extra sweep a second. A frame of more, shorter steps held them ever stiffer, and from about 40 steps a
+  frame the skin's bend and that stiffness threw a pour's newest drops back out of its spout (1,000 to 2,400 px/s,
+  43 px up). It was not the bend alone: with the bend off, a 16 times softer pressure or one sweep a step, 64 steps
+  were calm.
+- **`Numbers::soft_at(dt)`**: the softening is `eps` for a step of a 32nd of a frame or longer and `eps * (soft_step /
+  dt)^2` for a shorter one (`soft_step` = `FRAME / 32`; 0 never). **`Numbers::iters_at(dt)`**: below `soft_step` a
+  step takes `ceil(iters * dt / soft_step)` sweeps (at least 1): about the same sweeps a second, never fewer a frame
+  than at 32 steps (rounded up, a frame of 115 or 127 steps takes up to twice the sweeps of one of 32). Together the
+  pressure is about as stiff a second at any step count and never softer than at 32: pours are calm from 40 to 256
+  steps a frame, and a still box keeps its height at 64 and 128. Every frame of up to 32 steps is as it was, to the bit.
+- **Two ceilings**: `most_steps` (32) is still the most steps fast water asks for (the moving parts' too-fast note
+  reads it); `skin_most` (128) is the most the skin asks for, which covers Surface pull 0 to 1 at every Final detail
+  (1.0 wants 41 steps at 3 px, 75 at 2 px, 115 at 1.5 px). `steps_for` = `max(floor, speed steps)` up to
+  `most_steps`, then at least the skin's steps up to `skin_most`. The skin is capped (`feel_gpu`'s `capped`) only in
+  a frame at `skin_most`: a value typed past 1.
+- **What it changes**: the default liquid (0.5) now takes 37 steps a frame at 2 px with its full skin (it was 32
+  with the skin at 75 %) and 58 at 1.5 px (it was 32 at 30 %); 3 px and every draft are unchanged. Finals at 0.2, 0.5
+  and 1.0 are three different pours at 2 and 1.5 px: a long stream, a shorter one that beads lower down, and a tap
+  that drips (as the draft does at 1.0). Before, everything above 0.43 at 2 px and 0.28 at 1.5 px was the same pour.
+- **What it costs** (the owner's card, the review's tap pour): a final second of water takes 1.16 s at 2 px and
+  1.33 s at 1.5 px at 0.2 (32 steps, as every final did before), 1.49 s and 2.68 s at 0.5, 2.60 s and 5.29 s at 1.0.
+
+### Air closed in by water, up to 400 px (`drops/air.rs`, `shaders/air.wgsl`)
+
+- **Why big pockets held**: `air_trapped` looks `air_reach` (48 px) up, down and to each side of a cell, so a pocket
+  wider or taller than about twice that got no air drops (only round its rim). An empty hole in still water closes by
+  itself (a 200 px hole in the still box is gone in a quarter to half a second), but a big pour's churning pool keeps
+  opening new ones, so it stayed a froth of ragged empty holes (the review's wide pour at 6 s: 70,000 px² of them
+  at 3 px; as built under 600 px², the room taken by bubbles that rise and burst). At 2 px on the owner's card the
+  splash lasts a little longer (the pool forms by about 5 s); once it has formed no empty hole is older than half a
+  second.
+- **The pieces of open room**: on the same frames (the last step of a frame that measures the deep cells), the cells
+  that are neither full nor solid are joined into pieces (`cs_air_open_init`, `cs_air_open_join`: a union of each
+  cell with the one to its right and the one under it, each piece's root its lowest slot, the same pieces whatever
+  order the card's threads run in; `cs_air_open_jump` 8 times, then `cs_air_open_flat`), and a piece that reaches the
+  open air is marked (`cs_air_open_seed`): one with a cell beside a cell in no live tile or past the course's open
+  edge that is neither, or under a solid (air under rock is the course's, as `air_trapped` holds), or one wider or
+  taller than `Numbers::air_enclosed_most` (400 px, the same pixels at every detail; `cs_air_open_flat` gathers each
+  piece's box of columns and rows on its root with atomics, binding 38 `boxes`, read once at the root by the seed
+  pass). A cell of a piece that is not marked is trapped air (`air_closed_in`), as well as what `air_trapped` finds.
+  Binding 37 (`links`, per cell) holds the pieces; the frame's `air2` turns it on (`Numbers::air_enclosed`, 1; 0 is
+  part 2c's look alone) and holds the cap in cells (`Numbers::enclosed_cells`).
+- **Why a cap**: room under water bigger than that is what the world would call open: the room under a slab of
+  water that spans a chamber, or a jar's whole inside under a neck that water fills. Filled with air, a falling slab
+  would rest on a cushion of it; in the world the air goes round the water. The review's pool's pockets are far
+  smaller.
+- **The tiles' one exception**: a cell in no live tile counts as open air. A piece reaches one only when it holds a
+  whole tile with no drop in it or in the tiles' ring round it (at least about 128 px of room at 2 px in still water,
+  more at other details and in moving water). Such a piece, if under the cap, is open with sparse tiles and trapped air
+  with every tile live (`tiles.rs`'s module note). Once air drops are in a pocket its tiles are live, so it only
+  matters for a still pool's wide empty pocket.
+- **Not in the loop**: a write while walking to a root (path halving) takes down the software card's compiler, so the
+  ways are shortened by the jump passes instead.
+
+### Tests
+
+- `bpe-water --lib numbers`: `the_skin_gets_its_steps` (115 steps at 1.5 px and Surface pull 1, the cap only past
+  128, fast water still stops at 32), `the_pressure_is_as_stiff_a_second_at_any_step`,
+  `closed_in_room_is_air_up_to_the_same_pixels_at_every_detail`.
+- `bpe-water --test engine`: `a_pour_stays_calm_at_any_steps_a_frame` (2 px, Surface pull 1, at the 75 steps the skin
+  asks for and forced to 128).
+- `bpe-water --test air`: `a_wide_hole_in_a_pool_fills_with_air` (a 240 px hole at 12 px: its middle fills, which
+  the look round a cell alone never reaches, and with a cap of 228 px it is open room as before);
+  `air_repeats` also plays that hole twice and from a copy.
+- `bpe-water --test truer` (all ignored, measures by hand): `streams`, `drains`, `timing`, `pockets`, `calm`,
+  `rest`, `keeps`, `hole`, `wobble`; `scenes::review_pour`, `review_stream`, `review_gap` (shots `tap`, `tapwide`, `gap`) rebuild the review's
+  scenes.
