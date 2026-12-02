@@ -4,6 +4,7 @@
 
 const ROULETTE_BELOW: f32 = 0.05;
 const GRADED_STEP: f32 = 0.001;
+const MOST_STEPS: u32 = 20000u;
 const FROST_SPREAD: f32 = 0.5;
 const SMOKE_LEAN: f32 = 0.3;
 const PROBE_EVENTS: u32 = 32u;
@@ -65,14 +66,14 @@ fn xyz_of(p: Path) -> vec3<f32> {
 fn record(p: Path, kind: u32, id: i32) {
     if (P.mode != MODE_PROBE || g_written >= PROBE_EVENTS) { return; }
     let base = (g_ray * PROBE_EVENTS + g_written) * PROBE_WORDS;
-    atomicStore(&sums[base], bitcast<u32>(p.pos.x));
-    atomicStore(&sums[base + 1u], bitcast<u32>(p.pos.y));
-    atomicStore(&sums[base + 2u], kind);
-    atomicStore(&sums[base + 3u], bitcast<u32>(id));
-    atomicStore(&sums[base + 4u], bitcast<u32>(total(p)));
-    atomicStore(&sums[base + 5u], bitcast<u32>(p.fs));
-    atomicStore(&sums[base + 6u], bitcast<u32>(p.time));
-    atomicStore(&sums[base + 7u], bitcast<u32>(p.medium));
+    atomicStore(&out_words[base], bitcast<u32>(p.pos.x));
+    atomicStore(&out_words[base + 1u], bitcast<u32>(p.pos.y));
+    atomicStore(&out_words[base + 2u], kind);
+    atomicStore(&out_words[base + 3u], bitcast<u32>(id));
+    atomicStore(&out_words[base + 4u], bitcast<u32>(total(p)));
+    atomicStore(&out_words[base + 5u], bitcast<u32>(p.fs));
+    atomicStore(&out_words[base + 6u], bitcast<u32>(p.time));
+    atomicStore(&out_words[base + 7u], bitcast<u32>(p.medium));
     g_written = g_written + 1u;
 }
 
@@ -313,7 +314,7 @@ fn follow(p: ptr<function, Path>) {
     var guard = 0u;
     loop {
         guard = guard + 1u;
-        if (guard > 200000u || total(*p) <= 0.0) { break; }
+        if (guard > MOST_STEPS || total(*p) <= 0.0) { break; }
         if ((*p).events >= P.max_events) {
             (*p).mask = 0u;
             record(*p, EV_ABSORB, NONE);

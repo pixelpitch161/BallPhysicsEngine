@@ -183,11 +183,10 @@ fn card_look() {
     }
 }
 
-/// Every scene at three sizes, both ways of drawing, one sample, in batches of 64 roots: the slowest batch, so a
-/// frame that would keep the card busy too long shows up before it does at full size.
+/// Every scene at three sizes, both ways of drawing, one sample: the slowest batch, so a frame that would keep the
+/// card busy too long shows up before it does at full size.
 fn steps(engine: &mut LightEngine, out: &Path) {
     let mut log = String::new();
-    engine.set_batch_roots(Some(64));
     for (w, h) in [(270, 480), STAGE, FULL] {
         for (name, scene) in harness_scenes() {
             for draw in [Draw::Strips, Draw::Lines] {
@@ -202,7 +201,6 @@ fn steps(engine: &mut LightEngine, out: &Path) {
             }
         }
     }
-    engine.set_batch_roots(None);
 }
 
 fn save_with_crops(out: &Path, name: &str, rgba: &[u8]) {

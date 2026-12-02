@@ -1,85 +1,64 @@
-// Adding light to the picture in whole numbers: 64-bit sums from 32-bit atomic adds (the carry goes to the high
-// word), each deposit rounded fairly by a hashed dither that follows the thread's own deposits in order, so the same
-// frame always adds the same numbers.
+// Adding light to the picture, in two passes. The tracing pass doesn't touch the picture: every piece of light it
+// shows (a line of haze, a strip's fill, a glow at a point) is written as a *record*. The fill pass (`fill.wgsl`)
+// then adds the records to the 64-bit whole-number sums with a whole workgroup to each record, so a wide strip is
+// filled by many threads at once instead of one thread walking all of it (on a graphics card one thread is slow, and
+// a fan filled by one thread kept the card busy long enough for Windows to reset it).
+//
+// Records go wherever a counter puts them, but each carries its own seed (the thread's own sequence, so the same root
+// always writes the same records) and the sums are whole numbers, so the order never changes the picture. When a
+// batch writes more records than there is room for, the processor sends it again in halves, and a single root with
+// more than the room in rounds (`record_skip`).
 
+const REC_BASE: u32 = 4u;
+const REC_WORDS: u32 = 28u;
+// Sub-lines one record of a strip's fill holds at most.
+const REC_SUBLINES: u32 = 16u;
+const REC_QUAD: u32 = 0u;
+const REC_POINT: u32 = 1u;
+
+// Tracing: the seed sequence of this thread's records. Filling: one column's dither.
 var<private> g_dither: u32;
 
-fn add_px(x: i32, y: i32, v: vec3<f32>) {
-    if (x < 0 || y < 0 || x >= i32(P.width) || y >= i32(P.height)) { return; }
-    let base = (u32(y) * P.width + u32(x)) * 6u;
-    for (var c = 0u; c < 3u; c = c + 1u) {
-        let val = v[c] * P.k_scale;
-        if (!(val > 0.0)) { continue; }
-        g_dither = pcg(g_dither);
-        let q = u32(min(floor(val + f32(g_dither >> 8u) * (1.0 / 16777216.0)), 4294967040.0));
-        if (q == 0u) { continue; }
-        let old = atomicAdd(&sums[base + 2u * c], q);
-        if (old + q < old) { atomicAdd(&sums[base + 2u * c + 1u], 1u); }
-    }
-}
+fn rec_f(i: u32, v: f32) { atomicStore(&out_words[i], bitcast<u32>(v)); }
+fn rec_v2(i: u32, v: vec2<f32>) { rec_f(i, v.x); rec_f(i + 1u, v.y); }
+fn rec_v3(i: u32, v: vec3<f32>) { rec_f(i, v.x); rec_f(i + 1u, v.y); rec_f(i + 2u, v.z); }
 
-// A table point in pixels (x right, y down; pixel centres at i + 0.5).
-fn to_px(p: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>((p.x - P.view_x) / P.pixel + f32(P.width) * 0.5, (P.view_y - p.y) / P.pixel + f32(P.height) * 0.5);
+// Sub-lines `j0..j1` of `k` between edge A (`a0` to `b0`, light per metre `ca0` to `cb0`) and edge B, each carrying
+// `share` of the light.
+fn put_record(kind: u32, j0: u32, j1: u32, k: u32, share: f32, a0: vec2<f32>, b0: vec2<f32>, a1: vec2<f32>,
+          b1: vec2<f32>, ca0: vec3<f32>, cb0: vec3<f32>, ca1: vec3<f32>, cb1: vec3<f32>) {
+    g_dither = pcg(g_dither);
+    // A root with more records than the room alone is sent in rounds, each keeping the next `record_cap` of them
+    // (one thread writes its records in the same order every time).
+    var slot = atomicAdd(&out_words[0], 1u);
+    if (slot < P.record_skip) { return; }
+    slot = slot - P.record_skip;
+    if (slot >= P.record_cap) { return; }
+    let b = REC_BASE + slot * REC_WORDS;
+    atomicStore(&out_words[b], kind);
+    atomicStore(&out_words[b + 1u], g_dither);
+    atomicStore(&out_words[b + 2u], j0);
+    atomicStore(&out_words[b + 3u], j1);
+    atomicStore(&out_words[b + 4u], k);
+    rec_f(b + 5u, share);
+    rec_v2(b + 8u, a0);
+    rec_v2(b + 10u, b0);
+    rec_v2(b + 12u, a1);
+    rec_v2(b + 14u, b1);
+    rec_v3(b + 16u, ca0);
+    rec_v3(b + 19u, cb0);
+    rec_v3(b + 22u, ca1);
+    rec_v3(b + 25u, cb1);
 }
 
 // A Wu line from `a` to `b` (table points); `ca`, `cb` are light per metre at its ends (XYZ).
 fn deposit_line(a: vec2<f32>, b: vec2<f32>, ca: vec3<f32>, cb: vec3<f32>) {
-    let area = P.pixel * P.pixel;
-    let pa = to_px(a);
-    let pb = to_px(b);
-    let d = pb - pa;
-    var major = 0u;
-    if (abs(d.y) > abs(d.x)) { major = 1u; }
-    let minor = 1u - major;
-    let span = abs(d[major]);
-    if (span < 1e-6) { return; }
-    let metres = length(b - a);
-    var lo = pa;
-    var hi = pb;
-    if (d[major] < 0.0) { lo = pb; hi = pa; }
-    let slope = (hi[minor] - lo[minor]) / (hi[major] - lo[major]);
-    var limit = P.width;
-    if (major == 1u) { limit = P.height; }
-    let c0 = i32(max(floor(lo[major]), 0.0));
-    let c1 = min(i32(ceil(hi[major])), i32(limit)) - 1;
-    let per = metres / span / area;
-    for (var c = c0; c <= c1; c = c + 1) {
-        let x0 = max(f32(c), lo[major]);
-        let x1 = min(f32(c) + 1.0, hi[major]);
-        let f = x1 - x0;
-        if (f <= 0.0) { continue; }
-        let xm = 0.5 * (x0 + x1);
-        let ym = lo[minor] + (xm - lo[major]) * slope;
-        let along = clamp((xm - pa[major]) / (pb[major] - pa[major]), 0.0, 1.0);
-        let v = mix(ca, cb, along) * (f * per);
-        let r = ym - 0.5;
-        let r0 = floor(r);
-        let t = r - r0;
-        let y0 = i32(r0);
-        if (major == 0u) {
-            add_px(c, y0, v * (1.0 - t));
-            add_px(c, y0 + 1, v * t);
-        } else {
-            add_px(y0, c, v * (1.0 - t));
-            add_px(y0 + 1, c, v * t);
-        }
-    }
+    put_record(REC_QUAD, 0u, 1u, 1u, 1.0, a, b, a, b, ca, cb, ca, cb);
 }
 
 // Light `c` (XYZ, a total) at one table point, shared between the four nearest pixels.
 fn deposit_point(p: vec2<f32>, c: vec3<f32>) {
-    let area = P.pixel * P.pixel;
-    let q = to_px(p) - vec2<f32>(0.5);
-    let f = floor(q);
-    let t = q - f;
-    let x0 = i32(f.x);
-    let y0 = i32(f.y);
-    let k = c / area;
-    add_px(x0, y0, k * (1.0 - t.x) * (1.0 - t.y));
-    add_px(x0 + 1, y0, k * t.x * (1.0 - t.y));
-    add_px(x0, y0 + 1, k * (1.0 - t.x) * t.y);
-    add_px(x0 + 1, y0 + 1, k * t.x * t.y);
+    put_record(REC_POINT, 0u, 1u, 1u, 1.0, p, p, p, p, c, c, c, c);
 }
 
 // Light `c` (XYZ, a total) spread evenly along a table line; a point when the line is too short to walk.

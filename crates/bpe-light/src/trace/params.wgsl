@@ -10,7 +10,8 @@ struct Params {
     wall_glow: vec4<f32>,
     mode: u32, nearest: u32, samples: u32, slices: u32,
     paths_per_root: u32, scatter_samples: u32, pass_seed: u32, root_offset: u32,
-    total_roots: u32, n_rays: u32, ray_offset: u32, pad1: u32,
+    total_roots: u32, n_rays: u32, ray_offset: u32, n_records: u32,
+    record_cap: u32, record_skip: u32, batch_roots: u32, pad3: u32,
 }
 
 struct Piece {
@@ -59,5 +60,5 @@ const TABLE_SILVER: u32 = 1203u;
 @group(0) @binding(5) var<storage, read> materials: array<Material>;
 @group(0) @binding(6) var<storage, read> lights: array<Light>;
 @group(0) @binding(7) var<storage, read> tables: array<f32>;
-// The sums (six words a pixel: X, Y, Z, each a low word then a high word), or a test ray's events.
-@group(0) @binding(8) var<storage, read_write> sums: array<atomic<u32>>;
+// The tracing pass's output: the records of light to add (`deposit.wgsl`), or a test ray's events.
+@group(0) @binding(8) var<storage, read_write> out_words: array<atomic<u32>>;

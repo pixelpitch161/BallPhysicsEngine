@@ -94,6 +94,11 @@ pub fn batch_roots(width: u32, height: u32) -> u32 {
     let n = u64::from(BATCH_ROOTS) * u64::from(BATCH_PIXELS) / pixels.max(u64::from(BATCH_PIXELS));
     (n as u32).max(BATCH_FEWEST)
 }
+/// Records one batch's tracing may write (a strip's fill of up to 16 sub-lines, a line, a point); a batch that writes
+/// more is sent again in halves. Words a record takes and the words before the first (`trace/deposit.wgsl`).
+pub const RECORD_CAP: u32 = 1 << 18;
+const REC_WORDS: u32 = 28;
+const REC_BASE: u32 = 4;
 /// Events a test ray writes at most.
 pub const PROBE_EVENTS: usize = 32;
 const PROBE_WORDS: usize = 8;
@@ -109,6 +114,11 @@ pub struct LightEngine {
     /// Made when first needed: a software card takes a minute or more to build each.
     trace: Option<wgpu::ComputePipeline>,
     probe: Option<wgpu::ComputePipeline>,
+    fill_layout: wgpu::BindGroupLayout,
+    fill_pipeline_layout: wgpu::PipelineLayout,
+    fill: Option<wgpu::ComputePipeline>,
+    /// The tracing pass's records, made on the first frame.
+    records: Option<wgpu::Buffer>,
     resolve_layout: wgpu::BindGroupLayout,
     resolve: wgpu::ComputePipeline,
     /// The sums, six words a pixel.
@@ -175,6 +185,15 @@ impl LightEngine {
             bind_group_layouts: &[Some(&trace_layout)],
             immediate_size: 0,
         });
+        let fill_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("light fill"),
+            entries: &[uniform_entry(0), storage_entry(8, false), storage_entry(9, false)],
+        });
+        let fill_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("light fill"),
+            bind_group_layouts: &[Some(&fill_layout)],
+            immediate_size: 0,
+        });
         let resolve_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("light resolve"),
             entries: &[
@@ -224,18 +243,40 @@ impl LightEngine {
             k_scale: 1.0,
             exposure: 1.0,
             batch: None,
+            fill_layout,
+            fill_pipeline_layout,
+            fill: None,
+            records: None,
         }
     }
 
     fn pipeline(&self, entry: &str) -> wgpu::ComputePipeline {
+        self.make_pipeline(&self.trace_pipeline_layout, entry)
+    }
+
+    fn make_pipeline(&self, layout: &wgpu::PipelineLayout, entry: &str) -> wgpu::ComputePipeline {
         self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(entry),
-            layout: Some(&self.trace_pipeline_layout),
+            layout: Some(layout),
             module: &self.trace_module,
             entry_point: Some(entry),
             compilation_options: Default::default(),
             cache: None,
         })
+    }
+
+    /// The tracing pass's records (`trace/deposit.wgsl`), made once.
+    fn records(&mut self) -> wgpu::Buffer {
+        self.records
+            .get_or_insert_with(|| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("light records"),
+                    size: (u64::from(REC_BASE) + u64::from(RECORD_CAP) * u64::from(REC_WORDS)) * 4,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            })
+            .clone()
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -357,37 +398,106 @@ impl LightEngine {
         if self.trace.is_none() {
             self.trace = Some(self.pipeline("trace_main"));
         }
+        if self.fill.is_none() {
+            self.fill = Some(self.make_pipeline(&self.fill_pipeline_layout, "fill_main"));
+        }
+        params.record_cap = RECORD_CAP;
         let total = params.total_roots;
         let start = Instant::now();
-        let mut offset = 0;
-        let mut before = 0.0;
         let uniform = self.uniform(&params);
-        let group = self.bind(&uniform, &packed, &packed.tables, self.sums.as_ref().expect("sized"));
+        let records = self.records();
+        let group = self.bind(&uniform, &packed, &packed.tables, &records);
+        let fill_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("light fill"),
+            layout: &self.fill_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 8, resource: records.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 9, resource: self.sums.as_ref().expect("sized").as_entire_binding() },
+            ],
+        });
         let batch = self.batch.unwrap_or_else(|| batch_roots(frame.width, frame.height)).max(1);
         let mut batches = 0;
         let mut longest: f64 = 0.0;
-        while offset < total {
-            let n = (total - offset).min(batch);
-            params.root_offset = offset;
-            self.queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
-            let mut encoder =
-                self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light trace") });
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("light trace"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(self.trace.as_ref().expect("made"));
-                pass.set_bind_group(0, &group, &[]);
-                pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
+        // The picture never depends on how the roots are batched (each record carries its own seed, and whole
+        // numbers add up the same in any order), so the batch follows the records: after each batch the next one is
+        // sized to fill about half the room at the records per root just seen, and a batch whose records overflow
+        // the room is sent again as two halves.
+        let mut size = batch;
+        let mut next = 0;
+        let mut again: Vec<(u32, u32)> = Vec::new();
+        loop {
+            let (offset, n) = match again.pop() {
+                Some(range) => range,
+                None if next < total => {
+                    let n = (total - next).min(size);
+                    next += n;
+                    (next - n, n)
+                }
+                None => break,
+            };
+            let t = Instant::now();
+            let mut skip = 0u32;
+            loop {
+                params.root_offset = offset;
+                params.n_records = 0;
+                params.record_skip = skip;
+                params.batch_roots = n;
+                self.queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
+                let mut encoder =
+                    self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light trace") });
+                encoder.clear_buffer(&records, 0, Some(16));
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("light trace"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(self.trace.as_ref().expect("made"));
+                    pass.set_bind_group(0, &group, &[]);
+                    pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
+                }
+                self.queue.submit([encoder.finish()]);
+                let written = u32::from_le_bytes(self.read(&records, 4)[..4].try_into().expect("four bytes"));
+                if written > RECORD_CAP && n > 1 {
+                    // Too many records for the room: nothing was added to the picture; send the two halves instead.
+                    let half = n / 2;
+                    again.push((offset + half, n - half));
+                    again.push((offset, half));
+                    size = half;
+                    break;
+                }
+                if skip == 0 && written > 0 {
+                    let fits = u64::from(RECORD_CAP / 2) * u64::from(n) / u64::from(written);
+                    size = fits.clamp(1, u64::from(batch)) as u32;
+                }
+                let count = written.saturating_sub(skip).min(RECORD_CAP);
+                if count > 0 {
+                    params.n_records = count;
+                    self.queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
+                    let mut encoder = self
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light fill") });
+                    {
+                        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("light fill"),
+                            timestamp_writes: None,
+                        });
+                        pass.set_pipeline(self.fill.as_ref().expect("made"));
+                        pass.set_bind_group(0, &fill_group, &[]);
+                        pass.dispatch_workgroups(count.min(65_535), count.div_ceil(65_535), 1);
+                    }
+                    self.queue.submit([encoder.finish()]);
+                    // One batch at a time on the card: the next waits until this one is done.
+                    let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                }
+                // One root with more records than the room: again, keeping the next room's worth.
+                skip += RECORD_CAP;
+                if written <= skip {
+                    break;
+                }
             }
-            self.queue.submit([encoder.finish()]);
-            // One batch at a time on the card: the next waits until this one is done.
-            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-            offset += n;
             batches += 1;
-            longest = longest.max(start.elapsed().as_secs_f64() * 1000.0 - before);
-            before = start.elapsed().as_secs_f64() * 1000.0;
+            longest = longest.max(t.elapsed().as_secs_f64() * 1000.0);
         }
         self.passes += 1;
         DrawStats { roots: total, gpu_ms: start.elapsed().as_secs_f64() * 1000.0, batches, longest_batch_ms: longest }

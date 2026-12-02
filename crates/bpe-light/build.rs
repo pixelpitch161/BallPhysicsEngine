@@ -13,6 +13,7 @@ const TRACE: &[&str] = &[
     "src/trace/path.wgsl",
     "src/trace/strips.wgsl",
     "src/trace/probe.wgsl",
+    "src/trace/fill.wgsl",
 ];
 
 fn main() {

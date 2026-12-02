@@ -68,6 +68,14 @@ pub struct GParams {
     pub n_rays: u32,
     /// Where test rays start in the tables.
     pub ray_offset: u32,
+    /// Records the fill pass adds to the picture (drawing only).
+    pub n_records: u32,
+    /// Records the tracing pass may write; past it the processor sends the batch again in halves.
+    pub record_cap: u32,
+    /// Records a root sent in rounds skips (those an earlier round added).
+    pub record_skip: u32,
+    /// Roots in this batch (the last workgroup's spare threads do nothing).
+    pub batch_roots: u32,
     pub _pad: u32,
 }
 

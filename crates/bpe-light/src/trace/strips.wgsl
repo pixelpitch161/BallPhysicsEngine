@@ -271,14 +271,14 @@ fn job_path(job: u32, i: u32, l: Light, smp: Sample, lanes: vec4<f32>, a0: f32, 
 }
 
 // Fills the strip between two edges' segments with sub-lines no more than `SUBLINE_PX` apart, the light shared
-// evenly, so a strip is brighter where it narrows. `wu` is the slice's share of the spread.
+// evenly, so a strip is brighter where it narrows. `wu` is the slice's share of the spread. Written as records of
+// `REC_SUBLINES` sub-lines each, for the fill pass to share out.
 fn fill(ta: Trip, tb: Trip, wu: f32) {
     let w = max(length(ta.a - tb.a), length(ta.b - tb.b)) / P.pixel;
     let k = u32(clamp(ceil(w / SUBLINE_PX), 1.0, 4096.0));
     let share = wu / f32(k);
-    for (var j = 0u; j < k; j = j + 1u) {
-        let f = (f32(j) + 0.5) / f32(k);
-        deposit_line(mix(ta.a, tb.a, f), mix(ta.b, tb.b, f), mix(ta.ca, tb.ca, f) * share, mix(ta.cb, tb.cb, f) * share);
+    for (var j = 0u; j < k; j = j + REC_SUBLINES) {
+        put_record(REC_QUAD, j, min(j + REC_SUBLINES, k), k, share, ta.a, ta.b, tb.a, tb.b, ta.ca, ta.cb, tb.ca, tb.cb);
     }
 }
 
@@ -523,7 +523,7 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
 @compute @workgroup_size(64)
 fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let root = P.root_offset + gid.x;
-    if (root >= P.total_roots) { return; }
+    if (gid.x >= P.batch_roots || root >= P.total_roots) { return; }
     var li = 0u;
     for (var i = 0u; i < P.n_lights; i = i + 1u) {
         let l = lights[i];

@@ -297,7 +297,7 @@ impl<'a> Tracer<'a> {
         let mut guard = 0u32;
         loop {
             guard += 1;
-            if guard > 200_000 || s.total() <= 0.0 {
+            if guard > path::MOST_STEPS || s.total() <= 0.0 {
                 break;
             }
             if s.events >= max_events {

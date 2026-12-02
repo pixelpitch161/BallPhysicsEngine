@@ -8,6 +8,10 @@ use glam::Vec2;
 pub const ROULETTE_BELOW: f64 = 0.05;
 /// The step a graded medium moves a path by, metres.
 pub const GRADED_STEP: f64 = 0.001;
+/// Steps a path takes at most (events and graded steps together): 20 metres of graded medium. Light trapped in a
+/// graded piece (curving up, turned back down at its top face, and again) ends there instead of keeping one thread
+/// busy.
+pub const MOST_STEPS: u32 = 20_000;
 /// A frosted surface tilts its normal by a normal-distributed angle of this many radians times its roughness.
 pub const FROST_SPREAD: f64 = 0.5;
 /// The forward lean of smoke's scattering (a wrapped Cauchy spread; 0 is even all round).
