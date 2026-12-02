@@ -260,7 +260,9 @@ fn to_my_place(q: &Squad, me: &mut Fighter, n: u32, top: f32) -> (f32, f32) {
             me.start_at = None;
         }
     } else if d < 0.7 + free * 0.5 && !q.moving {
+        // (A wait to set off left over from before it had an enemy is let go too.)
         me.at_rest = true;
+        me.start_at = None;
     }
     if me.at_rest {
         return (0.0, 0.0);

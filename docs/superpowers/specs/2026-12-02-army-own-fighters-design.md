@@ -272,7 +272,8 @@ worth testing alone. The program is built and installed only when Aedan asks for
 - **A squad of one:** no ranks to dress, and the dial only changes how far it goes for an enemy.
 - **`order` at or under 0.35:** ranks are never dressed and the squad never turns about; its fighters keep the
   places they started with.
-- **A fighter's enemy falls mid-lunge:** the strike is not settled, and it picks again at once.
+- **A fighter's enemy falls mid-lunge:** the strike is not settled, and it lets that enemy go at
+  once; it looks for another after its usual wait (0.35 + 0.8 x its reaction time), as in section 3.
 - **A staggered fighter** can't start a lunge, but one already begun still lands.
 - **A knock at the field's edge:** the fighter is kept on the field as today.
 - **Every fighter of a file falls:** the file closes; the block is re-centred on the anchor.

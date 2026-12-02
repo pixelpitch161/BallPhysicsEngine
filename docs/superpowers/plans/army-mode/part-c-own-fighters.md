@@ -421,7 +421,12 @@ fighters on their own (as built)" has the summary. Where the build differs from 
   0.48 s and turns at its kind's unchanged 1.6 radians a second, so turning half round takes up to about 2.3 s.
   Every place still moves at most one spacing (plus the block's own walk in that step).
 - `marching_fighters_keep_their_own_pace` counts the steps of the first 4 s on which the marchers' speeds spread more
-  than 0.5 (224 of 240): once settled a drilled fighter is held near its place, so it walks at the block's speed.
+  than 0.5 (224 of 240), which is stricter than one look at 4 s (the review measured a spread of 1.6 to 2.7 units a
+  second at every whole second from 3 s to 10 s).
+- A fighter's wait to set off (`start_at`) is let go when it comes to rest, so one left over from before it had an
+  enemy never makes it set off at once (the sketch keeps it; the review found it).
+- Left for later (review): `Battle::step` makes new lists each step (`deeds`, `on`, `lost`); buffers kept on the
+  battle would help the biggest zoomed-out battles.
 - `the_plate_waits_for_fighters_behind` measures half a second (the plate went 1.8 against 6.0).
 - The about turn's place check allows the block's own walk in that step (`13 x DT`).
 - The saving check is in the kit (`an_army_scene_saves_and_opens_again_with_its_squads` sets 30 % and reads 0.3 back);
