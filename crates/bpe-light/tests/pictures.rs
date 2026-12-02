@@ -20,7 +20,9 @@ fn frame(scene: &LightScene, draw: Draw, samples: u32) -> FrameDesc {
 fn with_engine(f: impl FnOnce(&mut LightEngine)) {
     static ENGINE: std::sync::Mutex<Option<LightEngine>> = std::sync::Mutex::new(None);
     let mut guard = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    let t = std::time::Instant::now();
     f(guard.get_or_insert_with(common::engine));
+    eprintln!("({:.1} s with the engine)", t.elapsed().as_secs_f64());
 }
 
 #[test]

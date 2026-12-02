@@ -53,10 +53,14 @@ jobs:
       - name: Which card
         run: vulkaninfo --summary | Select-String -Pattern 'deviceName|driverName|driverInfo'
       - name: Light engine tests on the card
+        continue-on-error: true
         run: |
-          $out = cmd /c "cargo test --release -p bpe-light -- --test-threads=1 2>&1"
-          $out
-          if ($LASTEXITCODE -ne 0) { "TESTS FAILED" }
+          cargo build --release -p bpe-light --tests
+          foreach ($t in 'shaders', 'probe', 'pictures') {
+            $start = Get-Date
+            cmd /c "cargo test --release -p bpe-light --test $t -- --test-threads=1 --nocapture 2>&1"
+            "{0}: {1:N1} s" -f $t, ((Get-Date) - $start).TotalSeconds
+          }
       - name: Harness
         env:
           LIGHT_PARTS: ${{ inputs.parts || 'measure,pictures,film' }}

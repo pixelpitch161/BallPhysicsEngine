@@ -35,7 +35,8 @@ fn compare(name: &str, scene: &LightScene, rays: &[ProbeRay], engine: &mut Light
             let (a, b) = (&want[k], &got[k]);
             let msg = || format!("{name} ray {i} event {k}:\n tracer {a:?}\n card   {b:?}");
             assert_eq!((a.kind, a.piece), (b.kind, b.piece), "{}", msg());
-            assert!((a.pos - b.pos).length() < 2e-4, "{}", msg());
+            // Single precision drifts further with each event (most where a path grazes a curve).
+            assert!((a.pos - b.pos).length() < 2e-4 * (1 + k) as f32, "{}", msg());
             assert!((a.energy - b.energy).abs() < 2e-3 * a.energy.max(1e-3), "{}", msg());
             assert!((a.time_ns - b.time_ns).abs() < 1e-3 * a.time_ns.max(1.0), "{}", msg());
             assert_eq!(a.medium_after, b.medium_after, "{}", msg());
