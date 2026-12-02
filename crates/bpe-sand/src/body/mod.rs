@@ -417,6 +417,15 @@ impl Sand {
         self.gravity
     }
 
+    /// A new gravity from the next frame on (a keyframed gravity, Sand S2): when it changes, every
+    /// grain wakes, as a sleeping heap may not hold under it.
+    pub fn set_gravity(&mut self, gravity: Vec2) {
+        if gravity != self.gravity {
+            self.gravity = gravity;
+            self.wake_all = true;
+        }
+    }
+
     /// The steps a whole frame takes.
     pub fn steps_per_frame(&self) -> u32 {
         self.steps

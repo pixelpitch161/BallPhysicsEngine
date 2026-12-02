@@ -193,3 +193,89 @@ fn a_take_of_another_engine_is_refused() {
     assert!(err.to_string().contains("another engine"), "{err}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Pushes the body's moment and keeps its poses.
+fn push(writer: &mut TakeWriter, sand: &Sand, seen: &mut Vec<Vec<[f32; 3]>>) {
+    writer.push(sand).unwrap();
+    seen.push(quantized(sand));
+}
+
+/// A take whose make stopped part-way (never finished) reads to its last whole second.
+#[test]
+fn a_part_made_take_reads_to_its_last_whole_second() {
+    let Some(gpu) = card() else { return };
+    let dir = folder("part");
+    let mut run = scenes::steps(&kinds(), 0.5 * SKETCH_RATE).start(&gpu);
+    let mut writer = TakeWriter::new(&dir).unwrap();
+    let mut seen = Vec::new();
+    push(&mut writer, &run.sand, &mut seen);
+    for _ in 0..130 {
+        run.frame();
+        push(&mut writer, &run.sand, &mut seen);
+    }
+    drop(writer);
+    let mut reader = TakeReader::open(&dir).unwrap();
+    assert_eq!(reader.frames(), 120, "the whole seconds written");
+    for f in [0u32, 59, 60, 119] {
+        assert!(same(&reader.moment(f).unwrap().poses, &seen[f as usize]), "moment {f} differs");
+    }
+    assert!(reader.moment(120).is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A make that stopped and went on from a restart point of its own take makes the take a make in
+/// one go makes.
+#[test]
+fn a_resumed_take_is_the_take_made_in_one_go() {
+    let Some(gpu) = card() else { return };
+    let whole = folder("whole");
+    let mut run = scenes::steps(&kinds(), 0.5 * SKETCH_RATE).start(&gpu);
+    make(&mut run, &whole, 300);
+
+    let dir = folder("resumed");
+    let mut run = scenes::steps(&kinds(), 0.5 * SKETCH_RATE).start(&gpu);
+    let mut writer = TakeWriter::new(&dir).unwrap();
+    writer.push(&run.sand).unwrap();
+    for _ in 0..250 {
+        run.frame();
+        writer.push(&run.sand).unwrap();
+    }
+    drop(writer);
+    let (mut writer, state) = TakeWriter::resume(&dir, 240).unwrap();
+    assert_eq!(TakeReader::open(&dir).unwrap().frames(), 240, "the head says only what is whole");
+    let mut sand = Sand::from_state(gpu.clone(), &state);
+    assert_eq!(sand.frames(), 240);
+    writer.push(&sand).unwrap();
+    while sand.frames() < 300 {
+        sand.frame();
+        writer.push(&sand).unwrap();
+    }
+    assert_eq!(writer.finish().unwrap().frames, 301);
+
+    let mut a = TakeReader::open(&whole).unwrap();
+    let mut b = TakeReader::open(&dir).unwrap();
+    assert_eq!(b.frames(), 301);
+    for f in 0..301 {
+        let ma = a.moment(f).unwrap().clone();
+        let mb = b.moment(f).unwrap();
+        assert!(same(&ma.poses, &mb.poses) && ma.looks == mb.looks, "moment {f} differs");
+    }
+    assert_eq!(a.point(240).unwrap(), b.point(240).unwrap());
+    std::fs::remove_dir_all(&whole).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A make goes on only from one of its restart points that the take has whole.
+#[test]
+fn resume_refuses_a_frame_off_a_point() {
+    let Some(gpu) = card() else { return };
+    let dir = folder("off-point");
+    let mut run = scenes::steps(&kinds(), 0.5 * SKETCH_RATE).start(&gpu);
+    make(&mut run, &dir, 130);
+    for from in [0, 60, 100, 240] {
+        assert!(TakeWriter::resume(&dir, from).is_err(), "from {from}");
+    }
+    assert!(TakeWriter::resume(&dir, 120).is_ok());
+    assert!(TakeWriter::resume(&folder("none"), 120).is_err(), "no take at all");
+    std::fs::remove_dir_all(&dir).ok();
+}
