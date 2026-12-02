@@ -50,7 +50,8 @@ pub(crate) fn controls(ui: &mut Ui, studio: &mut Studio) {
         }
         looped.labelled_by(label.id).on_hover_text("Start again from the beginning at the end");
         // (A Water scene makes no sound: no speaker or volume, R5.)
-        if !studio.water() {
+        // (Nor does a Sand scene, Sand S2.)
+        if !studio.water() && !studio.sand() {
             ui.add_space(12.0);
             listening(ui, studio);
         }

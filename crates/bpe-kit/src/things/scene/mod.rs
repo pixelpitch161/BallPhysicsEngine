@@ -178,6 +178,8 @@ impl ThingKind for SceneKind {
             SlotId::Back,
             // An Army scene's card (Army mode part B).
             SlotId::Battle,
+            // A Sand scene's card (Sand mode S2).
+            SlotId::SandWorld,
         ]
     }
     fn default_slots(&self) -> &'static [SlotId] {
@@ -210,6 +212,9 @@ pub fn root_cards(sim: SimKind) -> &'static [&'static str] {
         SimKind::Water => &["Video", "Picture"],
         // (The Battle card shows with the scene's cards: `SlotId::shown_in`.)
         SimKind::Army => &["Video", "Picture"],
+        // Bloom and exposure do nothing to the sand's drawing, so a Sand scene shows only its
+        // video's size, rate and length (the Sand world card shows with the scene's cards).
+        SimKind::Sand => &["Video"],
     }
 }
 
@@ -276,7 +281,7 @@ mod tests {
         assert_eq!(k.name(), "Scene settings");
         assert_eq!(k.slots()[..5], [SlotId::Shader, SlotId::Lighting, SlotId::Air, SlotId::Mixer, SlotId::Grade]);
         assert_eq!(k.slots()[5..8], [SlotId::Water, SlotId::WaterLight, SlotId::Back], "a Water scene's cards");
-        assert_eq!(k.slots()[8..], [SlotId::Battle], "an Army scene's card");
+        assert_eq!(k.slots()[8..], [SlotId::Battle, SlotId::SandWorld], "an Army scene's card and a Sand scene's");
         assert!(k.default_slots().is_empty());
         assert_eq!(k.slot_label(SlotId::Shader), "Effects");
     }

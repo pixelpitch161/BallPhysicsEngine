@@ -1,10 +1,11 @@
-# Sand on the owner's card: how fast each grain size is made there (`pace`), the review clips (`clips`), or the
-# full-size look check's pictures (`look`), from a branch. Start it from Actions ("Sand on the owner's card", "Run
-# workflow"), naming the branch and what to run; the pace table, the mp4s or the pictures come back as the run's
-# artifact. A pull request can start one too, by a label: sand-card-pace, sand-card-clips, sand-card-look,
-# sand-card-finest (the clip of extremely fine sand) or sand-card-long-pour (a 1 px heap poured 30 s, its pace every
-# 5 s); a workflow only Actions can start must be on main first, a label works from the branch. See
-# docs/notes/sand.md.
+# Sand on the owner's card: how fast each grain size is made there (`pace`), the review clips (`clips`), the
+# full-size look check's pictures (`look`), or the full-size sand checks (`checks`: the heaps' slopes, the mixed pour,
+# the thin wall and the knobs at their ends as the sketch measured them; every pull request runs smaller ones), from a
+# branch. Start it from Actions ("Sand on the owner's card", "Run workflow"), naming the branch and what to run; the
+# pace table, the mp4s, the pictures or the checks' lines come back as the run's artifact. A pull request can start
+# one too, by a label: sand-card-pace, sand-card-clips, sand-card-look, sand-card-checks, sand-card-finest (the clip
+# of extremely fine sand) or sand-card-long-pour (a 1 px heap poured 30 s, its pace every 5 s); a workflow only
+# Actions can start must be on main first, a label works from the branch. See docs/notes/sand.md.
 name: Sand on the owner's card
 
 on:
@@ -15,9 +16,9 @@ on:
         type: string
         required: true
       what:
-        description: pace (how fast each size is made), clips (the review videos) or look (full-size pictures)
+        description: pace (how fast each size is made), clips (the review videos), look (full-size pictures) or checks (the full-size sand checks)
         type: choice
-        options: [pace, clips, look]
+        options: [pace, clips, look, checks]
         default: pace
       settings:
         description: Extra settings, NAME=value pairs separated by spaces (for example SAND_SIZES=10,30 or LOOK_ONLY=beach)
@@ -72,6 +73,7 @@ jobs:
               'sand-card-pace' { $what = 'pace' }
               'sand-card-clips' { $what = 'clips' }
               'sand-card-look' { $what = 'look' }
+              'sand-card-checks' { $what = 'checks' }
               'sand-card-finest' { $what = 'clips'; $settings = 'SAND_CLIPS=heap-extremely-fine SAND_FINEST_PACE=1' }
               # A heap of 1 px sand poured for 30 s: does its pace hold as it grows.
               'sand-card-long-pour' { $what = 'pace'; $settings = 'SAND_SETUPS=heap SAND_SIZES=1 SAND_PACE_SECONDS=30 SAND_PACE_WALL=1800 SAND_PACE_EVERY=5' }
@@ -112,18 +114,24 @@ jobs:
             $code = $LASTEXITCODE
             # The quarters are cut from the whole pictures afterwards; leaving them out keeps the artifact small.
             Get-ChildItem -Path $env:SAND_OUT -Filter '*-q?.png' | Remove-Item
+          } elseif ($env:WHAT -eq 'checks') {
+            # The full-size checks (ignored on every pull request, which runs smaller ones), one at a time.
+            $out = cmd /c "cargo test --release -p bpe-sand --test behaviour --test contact -- --ignored --nocapture --test-threads=1 full_size 2>&1"
+            $code = $LASTEXITCODE
           } elseif ($env:WHAT -eq 'pace' -or $env:WHAT -eq 'clips') {
             $out = cmd /c "cargo test --release -p bpe-sand --features test-scenes --test shots -- --ignored --nocapture --test-threads=1 $env:WHAT 2>&1"
             $code = $LASTEXITCODE
           } else {
-            throw "what: pace, clips or look"
+            throw "what: pace, clips, look or checks"
           }
           $out
-          $out | Where-Object { "$_" -match 'sand (pace|clip|look):' } | ForEach-Object { "$_" } |
+          # The lines worth keeping: the pace, clip and look lines, or each check's result and what it measured.
+          $keep = if ($env:WHAT -eq 'checks') { '^test |knobs at|mixed heap|test result' } else { 'sand (pace|clip|look):' }
+          $out | Where-Object { "$_" -match $keep } | ForEach-Object { "$_" } |
             Set-Content -Path (Join-Path $env:SAND_OUT "sand-$env:WHAT.txt")
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Sand $env:WHAT on the owner's card"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
-          $out | Where-Object { "$_" -match 'sand (pace|clip|look):' } | ForEach-Object { "$_" } |
+          $out | Where-Object { "$_" -match $keep } | ForEach-Object { "$_" } |
             Add-Content -Path $env:GITHUB_STEP_SUMMARY
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
           if ($code -ne 0) { exit $code }

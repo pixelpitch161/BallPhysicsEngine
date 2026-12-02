@@ -62,8 +62,8 @@ pub struct Following {
     pub words: String,
 }
 
-/// Whether settings in `scene` can follow anything: not in a Water scene, which has no sound, ball
-/// lights or health yet.
+/// Whether settings in `scene` can follow anything: not in a Water, Army or Sand scene, which have no
+/// sound, ball lights or health yet.
 pub fn offered(scene: &Scene) -> bool {
     scene.sim == bpe_core::SimKind::Balls
 }

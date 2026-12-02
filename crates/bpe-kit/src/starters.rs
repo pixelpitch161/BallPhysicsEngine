@@ -45,7 +45,10 @@ pub fn fill_slot(scene: &mut Scene, reg: &Registry, id: ThingId, slot: SlotId) -
 pub fn add_thing(scene: &mut Scene, reg: &Registry, kind: &str, parent: ThingId) -> Result<ThingId, EditError> {
     let id = scene.add_thing(reg, kind, parent)?;
     let slots = reg.thing(kind).expect("add_thing checked the kind").default_slots();
-    for &slot in slots {
+    // (A kind in more than one kind of scene starts with the cards this scene can have: a Course in a
+    // Sand scene has its Carving but no Rock, Sand S2.)
+    let sim = scene.sim;
+    for &slot in slots.iter().filter(|s| s.in_sim(sim)) {
         fill_slot(scene, reg, id, slot)?;
     }
     // The first light (or rig) lights the scene: it gets its Lighting card, so the light shows.

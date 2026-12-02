@@ -77,11 +77,23 @@ pub enum SlotId {
     Battle,
     /// A Squad's side, kind and size (the Squad card).
     Squad,
+    /// The slots below are a Sand scene's (Sand mode S2). After the others, so no other slot's
+    /// place in [`SlotId::ALL`] moves. A Sand scene's course uses Water's Form, and its Spouts
+    /// and Fills Water's Main.
+    ///
+    /// The scene's sand (the Sand world card): gravity, slow motion, the draft's grains, colours.
+    SandWorld,
+    /// A Sand's grains: size, size mix, corners (the Grains card).
+    Grains,
+    /// How a Sand's grains feel: grip, rolling, bounce (the Feel card).
+    SandFeel,
+    /// A Sand's colours (the Colour card).
+    SandColour,
 }
 
 impl SlotId {
     /// Every slot, in the order the inspector shows them. `slot as usize` indexes this list.
-    pub const ALL: [SlotId; 24] = [
+    pub const ALL: [SlotId; 28] = [
         SlotId::Look,
         SlotId::Trail,
         SlotId::Motion,
@@ -106,7 +118,15 @@ impl SlotId {
         SlotId::Main,
         SlotId::Battle,
         SlotId::Squad,
+        SlotId::SandWorld,
+        SlotId::Grains,
+        SlotId::SandFeel,
+        SlotId::SandColour,
     ];
+
+    /// A Sand scene's slots in the order its cards show, for every kind of thing.
+    const SAND_ORDER: [SlotId; 6] =
+        [SlotId::SandWorld, SlotId::Form, SlotId::Grains, SlotId::SandFeel, SlotId::SandColour, SlotId::Main];
 
     /// An Army scene's slots in the order its cards show.
     const ARMY_ORDER: [SlotId; 2] = [SlotId::Battle, SlotId::Squad];
@@ -155,15 +175,21 @@ impl SlotId {
             SlotId::Main => "Settings",
             SlotId::Battle => "Battle",
             SlotId::Squad => "Squad",
+            SlotId::SandWorld => "Sand world",
+            SlotId::Grains => "Grains",
+            SlotId::SandFeel => "Feel",
+            SlotId::SandColour => "Colour",
         }
     }
 
     /// Whether a scene of kind `sim` can have a card in this slot. A thing's Look, its effects
-    /// and the scene's grade are in Balls and Water scenes (an Army scene has none yet); every
-    /// other slot belongs to one kind of scene.
+    /// and the scene's grade are in Balls and Water scenes (Army and Sand scenes have none yet);
+    /// a course's Shape and a place's one card are in Water and Sand scenes; every other slot
+    /// belongs to one kind of scene.
     pub fn in_sim(self, sim: SimKind) -> bool {
         match self {
-            SlotId::Look | SlotId::Shader | SlotId::Grade => sim != SimKind::Army,
+            SlotId::Look | SlotId::Shader | SlotId::Grade => matches!(sim, SimKind::Balls | SimKind::Water),
+            SlotId::Form | SlotId::Main => matches!(sim, SimKind::Water | SimKind::Sand),
             SlotId::Trail
             | SlotId::Motion
             | SlotId::Bounce
@@ -176,14 +202,13 @@ impl SlotId {
             SlotId::Water
             | SlotId::WaterLight
             | SlotId::Back
-            | SlotId::Form
             | SlotId::Material
             | SlotId::Moves
             | SlotId::Feel
             | SlotId::Mixing
-            | SlotId::Heat
-            | SlotId::Main => sim == SimKind::Water,
+            | SlotId::Heat => sim == SimKind::Water,
             SlotId::Battle | SlotId::Squad => sim == SimKind::Army,
+            SlotId::SandWorld | SlotId::Grains | SlotId::SandFeel | SlotId::SandColour => sim == SimKind::Sand,
         }
     }
 
@@ -193,6 +218,7 @@ impl SlotId {
             SimKind::Balls => &SlotId::ALL[..12],
             SimKind::Water => &SlotId::WATER_ORDER,
             SimKind::Army => &SlotId::ARMY_ORDER,
+            SimKind::Sand => &SlotId::SAND_ORDER,
         }
     }
 
@@ -214,7 +240,12 @@ mod tests {
 
     #[test]
     fn sound_and_mixer_slots_are_last_and_hidden() {
-        assert_eq!(SlotId::ALL.len(), 24);
+        assert_eq!(SlotId::ALL.len(), 28);
+        assert_eq!(
+            SlotId::ALL[24..28],
+            [SlotId::SandWorld, SlotId::Grains, SlotId::SandFeel, SlotId::SandColour],
+            "a Sand scene's slots come after every other"
+        );
         assert_eq!(SlotId::ALL[12], SlotId::Water);
         assert_eq!(SlotId::ALL[21], SlotId::Main);
         assert_eq!(SlotId::ALL[22], SlotId::Battle);
@@ -247,6 +278,29 @@ mod tests {
         }
         assert_eq!(SlotId::shown_in(SimKind::Army), &[SlotId::Battle, SlotId::Squad]);
         assert_eq!((SlotId::Battle.name(), SlotId::Squad.name()), ("Battle", "Squad"));
+    }
+
+    #[test]
+    fn sand_slots_are_sand_only() {
+        let sand = [SlotId::SandWorld, SlotId::Grains, SlotId::SandFeel, SlotId::SandColour];
+        for s in sand {
+            assert!(s.in_sim(SimKind::Sand), "{s:?}");
+            for other in [SimKind::Balls, SimKind::Water, SimKind::Army] {
+                assert!(!s.in_sim(other), "{s:?} in {other:?}");
+            }
+            assert!(s.in_card_list(), "{s:?}");
+        }
+        for s in [SlotId::Form, SlotId::Main] {
+            assert!(s.in_sim(SimKind::Water) && s.in_sim(SimKind::Sand), "the course and the places are shared: {s:?}");
+        }
+        for s in [SlotId::Material, SlotId::Moves, SlotId::Look, SlotId::Shader, SlotId::Grade, SlotId::Feel] {
+            assert!(!s.in_sim(SimKind::Sand), "{s:?}");
+        }
+        assert_eq!(
+            SlotId::shown_in(SimKind::Sand),
+            &[SlotId::SandWorld, SlotId::Form, SlotId::Grains, SlotId::SandFeel, SlotId::SandColour, SlotId::Main]
+        );
+        assert_eq!(sand.map(SlotId::name), ["Sand world", "Grains", "Feel", "Colour"]);
     }
 
     #[test]

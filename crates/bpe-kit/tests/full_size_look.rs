@@ -25,6 +25,8 @@
 //!   wall every half second (`LOOK_ONLY=water-thick`), and moving parts on a final (`LOOK_ONLY=water-moving`),
 //!   and parts the water drives (`LOOK_ONLY=water-driven`), and a bucket that tips (`LOOK_ONLY=water-buckets`),
 //!   and a course three screens tall with the camera following the water's front (`LOOK_ONLY=water-tall`).
+//! - Sand mode's sand has its own group, `sand` (`LOOK_ONLY=sand`): four presets poured onto a half-full Fill at true
+//!   size (`LOOK_SECONDS`, default 2, picks how long they play).
 //! - Army mode's battle has its own group, `army` (`LOOK_ONLY=army`): the engine's example setup at the start, at
 //!   8 s and at 20 s, the first moment with a lunge, a drawn bow and a fresh strike (`army-moment`), and a big
 //!   battle on a field of 4 screens at the start and at 20 s (`LOOK_ONLY=army-big`).
@@ -2599,6 +2601,54 @@ fn army_pictures(gpu: &mut Gpu, only: &Option<String>) -> Vec<(String, Vec<u8>)>
     out
 }
 
+/// Sand mode's sand at full size (`LOOK_ONLY=sand`, Sand S2): the new Sand scene with its sand as four of the
+/// presets (`sand-extremely-fine`, `sand-beach`, `sand-gravel`, `sand-rocky`), a Fill box 900 x 600 at the bottom half
+/// full and the spout pouring, played `LOOK_SECONDS` (default 2) at true size as a final plays it and drawn with the
+/// scene's look.
+fn sand_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8>)> {
+    use bpe_kit::things::sand::{FILL, SAND, SandSetup, new_sand_scene};
+    use bpe_sand::Preset;
+    let shots = [
+        ("sand-extremely-fine", Preset::ExtremelyFine),
+        ("sand-beach", Preset::BeachSand),
+        ("sand-gravel", Preset::Gravel),
+        ("sand-rocky", Preset::Rocky),
+    ];
+    let seconds: f64 = std::env::var("LOOK_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(2.0);
+    let reg = kit().registry;
+    let mut out = Vec::new();
+    for (name, preset) in shots.into_iter().filter(|(n, _)| wanted(n, only)) {
+        let mut scene = new_sand_scene(&reg, "");
+        let sand = first_of(&scene, SAND);
+        let (grains, feel) = bpe_kit::modules::sand::preset_cards(preset);
+        scene.card_mut(sand, SlotId::Grains).unwrap().params = Settings::to_params(&grains);
+        scene.card_mut(sand, SlotId::SandFeel).unwrap().params = Settings::to_params(&feel);
+        let fill = add_thing(&mut scene, &reg, FILL, ThingId::ROOT).unwrap();
+        scene.things.get_mut(&fill).unwrap().transform.position = Vec2::new(0.0, 590.0);
+        let card = &mut scene.card_mut(fill, SlotId::Main).unwrap().params;
+        card.set("fill_size", Value::Vec2([900.0, 600.0]));
+        card.set("fullness", Value::Number(0.5));
+        let resolved = bpe_kit::resolve_scene(&scene, &reg);
+        let setup = SandSetup::of(&scene, &resolved, 1).expect("a Sand scene");
+        let start = std::time::Instant::now();
+        let field = setup.field();
+        let sand_gpu = bpe_sand::SandGpu::new(&gpu.device, &gpu.queue);
+        let mut body = setup.start(sand_gpu, &field);
+        for _ in 0..(seconds * 60.0).round() as u32 {
+            setup.play_frame(&mut body);
+        }
+        body.wait();
+        let mut draw =
+            bpe_sand::SandDraw::new(bpe_sand::SandDrawGpu::new(&gpu.device, &gpu.queue), &field, &setup.kinds);
+        draw.draw(&body.buffers(), &bpe_water::draw::View::screen(1.0), &setup.look);
+        let pixels = draw.read();
+        assert_eq!(pixels.len(), (W * H * 4) as usize, "{name} is drawn whole");
+        eprintln!("{name}: {:.1} s, {} grains", start.elapsed().as_secs_f32(), body.count());
+        out.push((name.to_string(), pixels));
+    }
+    out
+}
+
 #[test]
 #[ignore = "renders full-size pictures to look at; run with --ignored"]
 fn render_at_full_size() {
@@ -2675,6 +2725,12 @@ fn render_at_full_size() {
         count += 1;
     }
     save_sheet(&dir, "army", &thumbs);
+    let mut thumbs = Vec::new();
+    for (name, pixels) in sand_pictures(&gpu, &only) {
+        thumbs.push((name.clone(), save_all(&dir, &name, &pixels)));
+        count += 1;
+    }
+    save_sheet(&dir, "sand", &thumbs);
     eprintln!("{count} pictures in {}", dir.display());
     assert!(count > 0, "LOOK_ONLY matched no picture");
 }

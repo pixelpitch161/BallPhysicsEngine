@@ -97,6 +97,39 @@ impl TakeWriter {
         })
     }
 
+    /// Goes on with the take in `dir` from its restart point at frame `from` (a multiple of
+    /// [`POINT_EVERY`] the take has whole): its head is cut back to `from` frames first, and the
+    /// body to play on is made from the state returned (`Sand::from_state`); push its moment at
+    /// `from` first. Refused when the take is of another format or engine, or has no such point.
+    pub fn resume(dir: &Path, from: u32) -> anyhow::Result<(TakeWriter, SandState)> {
+        let head = point::read_head(dir)?;
+        ensure!(head.format == TAKE_FORMAT, "the take is of another format ({})", head.format);
+        ensure!(head.print == engine_print(), "the take was made by another engine");
+        ensure!(
+            from > 0 && from.is_multiple_of(POINT_EVERY) && from <= head.frames,
+            "the take has no restart point to go on from at frame {from}"
+        );
+        let state = point::read_point(dir, from)?;
+        ensure!(state.frames == from, "the restart point at frame {from} is broken");
+        // Every grain born before the moment at `from` has its looks in the seconds before it.
+        let mut count = 0;
+        for second in 0..from / 60 {
+            let (first, looks) = point::read_looks(dir, second)?;
+            ensure!(first == count, "the take's looks are broken");
+            count += looks.len() as u32;
+        }
+        point::write_head(dir, &TakeHead { frames: from, ..head })?;
+        let writer = TakeWriter {
+            per_px: head.per_px,
+            count,
+            looks_first: count,
+            frames: from,
+            bytes: head.bytes,
+            ..TakeWriter::new(dir)?
+        };
+        Ok((writer, state))
+    }
+
     /// Keeps the body's moment now (its frame `sand.frames()`, which must be the next one: push
     /// frame 0 before the first frame, then after each frame). Waits for the card.
     pub fn push(&mut self, sand: &Sand) -> anyhow::Result<()> {
@@ -133,7 +166,8 @@ impl TakeWriter {
         Ok(())
     }
 
-    /// Finishes this second's chunk and looks.
+    /// Finishes this second's chunk and looks, and says so in the head: a take whose make stops
+    /// part-way reads to its last whole second.
     fn close_second(&mut self) -> anyhow::Result<()> {
         if let Some(chunk) = self.chunk.take() {
             let second = chunk.second();
@@ -141,13 +175,13 @@ impl TakeWriter {
             self.bytes += point::write_looks(&self.dir, second, self.looks_first, &self.looks)?;
             self.looks_first = self.count;
             self.looks.clear();
+            self.write_head()?;
         }
         Ok(())
     }
 
-    /// Finishes the take: its last chunk, its looks and its head.
-    pub fn finish(mut self) -> anyhow::Result<TakeInfo> {
-        self.close_second()?;
+    /// The head for the moments kept whole so far.
+    fn write_head(&self) -> anyhow::Result<()> {
         let head = TakeHead {
             format: TAKE_FORMAT,
             print: engine_print(),
@@ -155,7 +189,18 @@ impl TakeWriter {
             per_px: self.per_px,
             bytes: self.bytes,
         };
-        point::write_head(&self.dir, &head)?;
+        point::write_head(&self.dir, &head)
+    }
+
+    /// Moments kept so far (the next one pushed is this frame's).
+    pub fn frames(&self) -> u32 {
+        self.frames
+    }
+
+    /// Finishes the take: its last chunk, its looks and its head.
+    pub fn finish(mut self) -> anyhow::Result<TakeInfo> {
+        self.close_second()?;
+        self.write_head()?;
         Ok(TakeInfo { frames: self.frames, bytes: self.bytes })
     }
 }
@@ -180,14 +225,24 @@ pub struct TakeReader {
     /// The frame `last` is at.
     at: Option<u32>,
     moment: TakeMoment,
+    /// The frame `moment` was built for (asked for again, it is handed back as it is).
+    built: Option<u32>,
 }
 
 impl TakeReader {
-    /// Opens the take in `dir`: refused when it isn't whole or was made by another engine.
+    /// Opens the take in `dir`: refused when it has no head or was made by another engine. A take
+    /// whose make stopped part-way reads to its last whole second.
     pub fn open(dir: &Path) -> anyhow::Result<TakeReader> {
+        let reader = TakeReader::open_stored(dir)?;
+        ensure!(reader.head.print == engine_print(), "the take was made by another engine");
+        Ok(reader)
+    }
+
+    /// Opens a take kept for a test (the kit's pinned take): its format is checked but not the
+    /// engine that made it, so a change to the engine doesn't break it.
+    pub fn open_stored(dir: &Path) -> anyhow::Result<TakeReader> {
         let head = point::read_head(dir)?;
         ensure!(head.format == TAKE_FORMAT, "the take is of another format ({})", head.format);
-        ensure!(head.print == engine_print(), "the take was made by another engine");
         ensure!(head.per_px > 0.0 && head.per_px.is_finite(), "the take's head is broken");
         Ok(TakeReader {
             dir: dir.to_path_buf(),
@@ -198,6 +253,7 @@ impl TakeReader {
             last: Vec::new(),
             at: None,
             moment: TakeMoment::default(),
+            built: None,
         })
     }
 
@@ -212,6 +268,10 @@ impl TakeReader {
     /// Moment `frame` (reading on from the last one asked for when it can).
     pub fn moment(&mut self, frame: u32) -> anyhow::Result<&TakeMoment> {
         ensure!(frame < self.head.frames, "the take has no frame {frame}");
+        if self.built == Some(frame) {
+            return Ok(&self.moment);
+        }
+        self.built = None;
         let second = frame / 60;
         while self.looks_seconds <= second {
             let (first, looks) = point::read_looks(&self.dir, self.looks_seconds)?;
@@ -246,6 +306,7 @@ impl TakeReader {
             .collect();
         let n = self.last.len().min(self.looks.len());
         self.moment.looks = self.looks[..n].to_vec();
+        self.built = Some(frame);
         Ok(&self.moment)
     }
 

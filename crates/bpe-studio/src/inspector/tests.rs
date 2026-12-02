@@ -2002,3 +2002,110 @@ fn the_inspector_shows_only_what_an_army_scene_has() {
     let scene = &h.state().scene;
     assert!(!mark_for(scene, def, &Address::own(ThingId::ROOT, "bloom")).can_key);
 }
+
+/// The new Sand scene, with what is selected: the root, its Sand or its Spout.
+fn sand_harness(kind: &str) -> Harness<'static, State> {
+    let reg = bpe_kit::registry();
+    let scene = bpe_kit::things::sand::new_sand_scene(&reg, "");
+    let id = scene.order.iter().copied().find(|id| scene.things[id].kind == kind).unwrap_or(ThingId::ROOT);
+    harness_of(scene, Some(id))
+}
+
+#[test]
+fn the_inspector_shows_only_what_a_sand_scene_has() {
+    // The scene: the video and the Sand world, which stays; no picture and no grading yet.
+    let mut h = sand_harness("scene");
+    for card in ["Video", "Sand world", "Gravity", "Slow motion", "Draft"] {
+        assert!(shown(&h, card), "{card} shows");
+    }
+    for card in ["Picture", "Sound", "World", "Background", "Grade", "Open in Grade mode", "Remove Sand world"] {
+        assert!(!shown(&h, card), "{card} is not a Sand scene's");
+    }
+    // Its settings can be keyed (unlike an Army scene's).
+    menu_of(&mut h, "Gravity");
+    assert!(h.query_by_label("Create Keyframe").is_some_and(|n| !n.accesskit_node().is_disabled()));
+    // A Sand: its Grains, Feel and Colour, which stay; it has no place.
+    let h = sand_harness(bpe_kit::things::sand::SAND);
+    for row in ["Grains", "Feel", "Colour", "Grain size"] {
+        assert!(shown(&h, row), "{row} shows");
+    }
+    for row in ["Position", "Remove Grains", "Remove Feel", "Remove Colour", "Look", "Motion"] {
+        assert!(!shown(&h, row), "{row} is not a Sand's");
+    }
+    // A Spout: its place (no turn, no riding) and its Spout card.
+    let h = sand_harness(bpe_kit::things::sand::SPOUT);
+    for row in ["Position", "Spout", "Rate"] {
+        assert!(shown(&h, row), "{row} shows");
+    }
+    for row in ["Rotation", "Attach", "Remove Spout"] {
+        assert!(!shown(&h, row), "{row} is not a Spout's");
+    }
+}
+
+// A Sand's knobs and Start from (Sand S2, Task 11).
+
+/// The new Sand scene with its Sand picked.
+fn a_sand() -> (Harness<'static, State>, ThingId) {
+    let h = sand_harness(bpe_kit::things::sand::SAND);
+    let sand = h.state().selection.primary.unwrap();
+    (h, sand)
+}
+
+/// The Sand's Grains and Feel cards as they resolve.
+fn sand_cards(s: &State, sand: ThingId) -> (bpe_kit::modules::sand::GrainsCard, bpe_kit::modules::sand::FeelCard) {
+    let slots = &s.resolved.things[&sand].slots;
+    (
+        bpe_kit::modules::sand::GrainsCard::from_params(&slots[&SlotId::Grains].params),
+        bpe_kit::modules::sand::FeelCard::from_params(&slots[&SlotId::SandFeel].params),
+    )
+}
+
+#[test]
+fn a_sand_shows_its_knobs_with_ends_and_readouts() {
+    let (h, _) = a_sand();
+    let words = [
+        ("fine", "rocks", "Sand, 3.0 px"),
+        ("even", "mixed", "2.5 to 3.7 px"),
+        ("round", "jagged", "round"),
+        ("slippery", "grippy", "friction 0.60"),
+        ("rolls", "holds", "rolling resistance 0.45"),
+        ("dead", "bouncy", "restitution 0.20"),
+    ];
+    for (low, high, readout) in words {
+        assert!(shown(&h, low) && shown(&h, high), "{low} / {high}");
+        assert!(shown(&h, readout), "{readout}");
+    }
+    // Not on other things' sliders.
+    let h = harness(Some(ThingId(2)));
+    assert!(!shown(&h, "slippery") && !shown(&h, "friction 0.60"));
+}
+
+#[test]
+fn start_from_sets_the_six_knobs_in_one_undo() {
+    use bpe_kit::modules::sand::{preset_cards, preset_of};
+    use bpe_sand::Preset;
+    let (mut h, sand) = a_sand();
+    assert!(shown(&h, sand_presets::START_FROM));
+    assert_eq!(preset_of(&sand_cards(h.state(), sand).0, &sand_cards(h.state(), sand).1), Some(Preset::BeachSand));
+    assert!(!h.state().inspector.own_step);
+    h.get_by_label("Rocky").click();
+    h.run();
+    let (grains, feel) = sand_cards(h.state(), sand);
+    assert_eq!((grains.size, feel.grip), (45.0, 0.7));
+    assert_eq!((grains, feel), preset_cards(Preset::Rocky), "all six knobs");
+    assert!(h.state().inspector.own_step, "an undo step of its own");
+}
+
+#[test]
+fn grain_size_slides_on_a_log_scale() {
+    let (mut h, sand) = a_sand();
+    let rect = slider_rect(&h, "Grain size");
+    drag_slider(&mut h, rect, 0.5);
+    let size = sand_cards(h.state(), sand).0.size;
+    assert!((8.0..12.5).contains(&size), "the middle of 1 to 100 px on a log scale is about 10 px: {size}");
+    // Size mix stays even.
+    let rect = slider_rect(&h, "Size mix");
+    drag_slider(&mut h, rect, 0.5);
+    let mix = sand_cards(h.state(), sand).0.mix;
+    assert!((5.0..6.0).contains(&mix), "Size mix slides evenly: {mix}");
+}

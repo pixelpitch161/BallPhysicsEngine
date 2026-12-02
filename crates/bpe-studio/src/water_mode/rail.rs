@@ -1,8 +1,9 @@
-//! The Water stage's tool rail: the nine tools down the stage's left edge. The one whose part has
-//! not landed (Camera path) is greyed with a line saying so.
+//! The Water and Sand stages' tool rail: the stage's tools down its left edge. A Water scene has nine;
+//! a Sand scene the course's four and its own Spout and Fill (Sand S2).
 
 use crate::style;
-use bpe_kit::things::water;
+use bpe_core::SimKind;
+use bpe_kit::things::{sand, water};
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Sense, Stroke, Ui, vec2};
 
 /// The rail's width.
@@ -23,6 +24,9 @@ pub enum Tool {
     Lamp,
     Force,
     CameraPath,
+    /// A Sand scene's: where sand pours in, and sand there at the start.
+    Spout,
+    Fill,
 }
 
 impl Tool {
@@ -38,6 +42,17 @@ impl Tool {
         Tool::CameraPath,
     ];
 
+    /// A Sand scene's tools: the course's, then its own.
+    pub const SAND: [Tool; 6] = [Tool::Select, Tool::Carve, Tool::Piece, Tool::Pen, Tool::Spout, Tool::Fill];
+
+    /// The tools a scene of `sim` has on its stage.
+    pub fn of(sim: SimKind) -> &'static [Tool] {
+        match sim {
+            SimKind::Sand => &Tool::SAND,
+            _ => &Tool::ALL,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Tool::Select => "Select",
@@ -49,6 +64,8 @@ impl Tool {
             Tool::Lamp => "Lamp",
             Tool::Force => "Force",
             Tool::CameraPath => "Camera path",
+            Tool::Spout => "Spout",
+            Tool::Fill => "Fill",
         }
     }
 
@@ -70,6 +87,8 @@ impl Tool {
             Tool::CameraPath => {
                 "Click to key the camera there at the playhead. Drag a dot to move its key, Alt-click one to remove it."
             }
+            Tool::Spout => "Click where sand should pour in.",
+            Tool::Fill => "Click for a box of sand at the start, or drag round an area to fill it.",
         }
     }
 
@@ -80,17 +99,19 @@ impl Tool {
             Tool::Drain => Some(water::DRAIN),
             Tool::Lamp => Some(water::LAMP),
             Tool::Force => Some(water::FORCE),
+            Tool::Spout => Some(sand::SPOUT),
+            Tool::Fill => Some(sand::FILL),
             _ => None,
         }
     }
 }
 
-/// Draws the rail in `rect` and switches `tool` to a clicked one.
-pub fn show(ui: &mut Ui, rect: Rect, tool: &mut Tool) {
+/// Draws the rail of `tools` in `rect` and switches `tool` to a clicked one.
+pub fn show(ui: &mut Ui, rect: Rect, tool: &mut Tool, tools: &[Tool]) {
     ui.painter().rect_filled(rect, 0.0, style::PANEL);
     ui.painter().vline(rect.right(), rect.y_range(), Stroke::new(1.0, style::LINE_SOFT));
     let pad = (RAIL_W - BUTTON) / 2.0;
-    for (i, t) in Tool::ALL.into_iter().enumerate() {
+    for (i, t) in tools.iter().copied().enumerate() {
         let at = Rect::from_min_size(rect.min + vec2(pad, pad + i as f32 * (BUTTON + 4.0)), vec2(BUTTON, BUTTON));
         let on = *tool == t;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
@@ -144,7 +165,7 @@ fn paint(painter: &Painter, rect: Rect, tool: Tool, ink: Color32) {
             painter.add(egui::Shape::line(path, Stroke::new(1.2, ink)));
         }
         Tool::Piece => crate::tree::paint_icon(painter, rect, water::PIECE, ink),
-        Tool::Pour | Tool::Drain | Tool::Lamp | Tool::Force => {
+        Tool::Pour | Tool::Drain | Tool::Lamp | Tool::Force | Tool::Spout | Tool::Fill => {
             crate::tree::paint_icon(painter, rect, tool.places().expect("a placing tool"), ink)
         }
     }

@@ -152,3 +152,45 @@ fn the_steps_a_frame_follow_the_lightest_grain() {
     };
     assert_eq!(both, beach_steps, "a body takes the steps its lightest kind needs");
 }
+
+/// Gravity set after the body is made (the editor's keyframed gravity, Sand S2) is the gravity given
+/// at the start, to the bit; and a new gravity wakes a still heap.
+#[test]
+fn gravity_set_later_is_the_gravity_given_at_the_start() {
+    let Some(gpu) = card() else { return };
+    let kinds = [SandKind { size: 8.0, ..SandKind::preset(Preset::BeachSand) }];
+    let scene = bpe_sand::scenes::heap(&kinds, 0.5 * bpe_sand::scenes::SKETCH_RATE);
+    let start = |gravity: Vec2| {
+        let mut sand = Sand::new(gpu.clone(), &scene.field(false), gravity, &scene.kinds);
+        sand.set_spouts(&scene.spouts);
+        sand
+    };
+    let mut given = start(scene.gravity);
+    let mut later = start(Vec2::ZERO);
+    later.set_gravity(scene.gravity);
+    assert_eq!(later.gravity(), scene.gravity);
+    for _ in 0..60 {
+        given.frame();
+        later.frame();
+    }
+    let (a, b) = (given.read(), later.read());
+    assert!(a.len() > 50, "{} grains poured", a.len());
+    assert_eq!(a.len(), b.len());
+    for (p, q) in a.iter().zip(&b) {
+        assert_eq!((p.at.x.to_bits(), p.at.y.to_bits()), (q.at.x.to_bits(), q.at.y.to_bits()));
+    }
+
+    let mut run = scene.start(&gpu);
+    run.run_to(4.0);
+    run.stop_pouring();
+    run.run_to(9.0);
+    run.sand.wait();
+    let still = run.sand.report();
+    assert!(still.awake * 3 < still.alive, "the heap has gone still: {still:?}");
+    run.sand.set_gravity(scene.gravity * 1.5);
+    run.frame();
+    run.frame();
+    run.sand.wait();
+    let woken = run.sand.report();
+    assert!(woken.awake * 10 > woken.alive * 9, "a new gravity wakes the heap: {still:?} then {woken:?}");
+}

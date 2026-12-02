@@ -131,8 +131,9 @@ pub(super) fn position_rows(
     if scene.sim == bpe_core::SimKind::Water && thing.kind == bpe_kit::things::water::LAMP {
         return;
     }
-    // A squad has its place and nothing more: it faces the enemy on its own, and never rides.
-    if scene.sim == bpe_core::SimKind::Army {
+    // A squad has its place and nothing more: it faces the enemy on its own, and never rides. A
+    // Spout is pointed by its Aim and a Fill's shape is its card's: neither turns nor rides (Sand S2).
+    if matches!(scene.sim, bpe_core::SimKind::Army | bpe_core::SimKind::Sand) {
         return;
     }
     let rotation = grid_label(ui, lw, "Rotation").on_hover_text("How far it is turned, clockwise");

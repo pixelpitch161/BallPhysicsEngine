@@ -148,10 +148,27 @@ pub struct GridCx<'a> {
     /// The colours a number setting's rail shows under it, left to right (the grade's colour
     /// sliders: the video owns colour); none for a plain rail.
     pub rails: Option<&'a RailsOf<'a>>,
+    /// How a number setting's slider reads, by its key and value (a Sand's knobs, Sand S2): a log
+    /// rail, words at its ends and a readout; none for a plain slider.
+    pub knobs: Option<&'a KnobsOf<'a>>,
 }
 
 /// The colours under a number setting's rail, by its key ([`GridCx::rails`]).
 pub type RailsOf<'a> = dyn Fn(&str) -> Option<Vec<Color32>> + 'a;
+
+/// How a number setting's slider reads, by its key and value ([`GridCx::knobs`]).
+pub type KnobsOf<'a> = dyn Fn(&str, &Value) -> Option<Knob> + 'a;
+
+/// A knob: a number setting's slider with more to say (Sand S2's knobs).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Knob {
+    /// The rail is a log scale (its middle is the two ends' geometric mean).
+    pub log: bool,
+    /// Words under the rail's low and high ends ("slippery", "grippy").
+    pub ends: Option<(&'static str, &'static str)>,
+    /// What the value means, under the rail between the ends ("friction 0.60").
+    pub readout: Option<String>,
+}
 
 /// Whether a dropdown offers a choice, by its saved name.
 type Offers<'a> = dyn Fn(&str) -> bool + 'a;

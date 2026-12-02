@@ -86,6 +86,7 @@ pub(super) fn surface_section_keeping(
         vary: None,
         offers: None,
         rails: None,
+        knobs: None,
     };
     let out = settings_grid(ui, ("surface", id, slot), &defs, get, &grid);
     edits.extend(out.changes.into_iter().map(|(key, value)| Edit::SetSlot(slot, key.into(), value)));

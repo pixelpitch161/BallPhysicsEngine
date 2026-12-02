@@ -14,6 +14,9 @@ pub struct NumberFeel {
     /// Where drags land while the grid's Snap is on: none for a setting that doesn't measure a
     /// distance or an angle, or while snapping is off or Alt is held.
     pub snap: Option<crate::setting_snap::Snapper>,
+    /// The slider's rail is a log scale (a Sand's Grain size, Sand S2); a range spanning more than a
+    /// thousandfold is one anyway.
+    pub log: bool,
 }
 
 impl NumberFeel {
@@ -41,7 +44,7 @@ pub fn number_feel(span: f64, integer: bool) -> NumberFeel {
     }
     let decimals = if integer { 0 } else { (-power).max(0.0) as usize };
     let drag_speed = (span / 400.0).min(1.0).max(step / 4.0);
-    NumberFeel { step, decimals, drag_speed, snap: None }
+    NumberFeel { step, decimals, drag_speed, snap: None, log: false }
 }
 
 /// The feel of a setting's number: from its range, else its usual span, else from its unit
@@ -80,7 +83,8 @@ pub fn number_slider<N: egui::emath::Numeric>(
         // Only edits snap and clamp: a stored value is shown as it is, never rewritten by drawing it.
         .clamping(egui::SliderClamping::Edits);
     // A range spanning more than a thousandfold is easier to use on a log scale.
-    if min > 0.0 && max / min > 1000.0 {
+    let log = min > 0.0 && (feel.log || max / min > 1000.0);
+    if log {
         slider = slider.logarithmic(true);
     }
     // The rail left of the knob is a lighter grey; nothing else here uses the selection colour.
@@ -94,7 +98,7 @@ pub fn number_slider<N: egui::emath::Numeric>(
     let rail = super::setting::slider_rail(ui, &r);
     ui.ctx().data_mut(|d| d.insert_temp(r.id.with("rail"), rail));
     if let Some(snap) = feel.snap
-        && !(min > 0.0 && max / min > 1000.0)
+        && !log
     {
         // egui's handle travels the rail inset by its radius (`SliderGeometry::position_range`).
         let mut inset = rail.height() / 2.5;

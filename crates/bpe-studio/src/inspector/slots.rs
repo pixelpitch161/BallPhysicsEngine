@@ -247,6 +247,9 @@ pub(super) fn slot_grid_of(
     // A Water scene has no sound, ball lights or health to follow.
     let follow = crate::follow::offered(scene).then_some(&follow);
     let vary = crate::vary::VaryCx::of(scene, reg, time, id, &at);
+    // A Sand's Grains and Feel read as the Sand Feel sketch's knobs (Sand S2).
+    let sand_knobs = |key: &str, value: &Value| super::sand_presets::knob(slot, key, value, &get);
+    let sand = matches!(slot, SlotId::Grains | SlotId::SandFeel) && cx.thing.kind == bpe_kit::things::sand::SAND;
     let grid = GridCx {
         choices: cx.choices,
         marks: &marks,
@@ -258,6 +261,7 @@ pub(super) fn slot_grid_of(
         vary: vary.as_ref(),
         offers: None,
         rails: None,
+        knobs: sand.then_some(&sand_knobs as &crate::widgets::KnobsOf),
     };
     let out = settings_grid(ui, grid_id, defs, get, &grid);
     fold_groups(inspector, (id, Some(slot)), &out.folds);

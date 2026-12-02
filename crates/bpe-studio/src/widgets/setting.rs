@@ -53,6 +53,8 @@ pub(super) fn setting(
     let before = value.clone();
     let mut changed = false;
     let mut to_response: Option<Response> = None;
+    // A knob's log rail (Sand S2), read before the widget is drawn.
+    let log = cx.knobs.and_then(|k| k(def.key, value)).is_some_and(|k| k.log);
     // A colour strip goes under the rail, so it is placed before the widget is drawn.
     let strip = cx.rails.and_then(|rails| rails(def.key)).map(|colours| (ui.painter().add(egui::Shape::Noop), colours));
     let response = widget_cell(ui, right, |ui| {
@@ -68,7 +70,7 @@ pub(super) fn setting(
                 _ => {
                     let offers = offers_of(cx, def);
                     let offers = offers.as_ref().map(|o| o as &Offers);
-                    widget(ui, def, unit, value, name.id, bar, cx.choices, grad_row.is_some(), offers)
+                    widget(ui, def, unit, value, name.id, bar, cx.choices, grad_row.is_some(), offers, log)
                 }
             })
         };
@@ -159,6 +161,11 @@ pub(super) fn setting(
     }
     varies.extend(vary_pick.take());
     ui.end_row();
+    // A knob's words under its rail: its ends, and what its value means between them.
+    if let Some(knob) = cx.knobs.and_then(|k| k(def.key, value)).filter(|k| k.ends.is_some() || k.readout.is_some()) {
+        let rail = ui.ctx().data(|d| d.get_temp::<egui::Rect>(response.id.with("rail")));
+        knob_words(ui, cx.label_width, right, rail, &knob);
+    }
     // A gradient's tabs, in rows under it.
     if let Some(row) = grad_row.as_mut()
         && (row.tabs)(ui, bar, value)
@@ -182,7 +189,9 @@ pub(super) fn setting(
                 .inner
             });
             let r = widget_cell(ui, right, |ui| {
-                style::wells(ui, |ui| widget(ui, def, unit, end, to_name.id, bar.with("to"), cx.choices, false, None))
+                style::wells(ui, |ui| {
+                    widget(ui, def, unit, end, to_name.id, bar.with("to"), cx.choices, false, None, log)
+                })
             });
             if r.changed() {
                 varies.push(VaryEdit::To(end.clone()));
@@ -226,6 +235,37 @@ pub(super) fn setting(
         }
     }
     action
+}
+
+/// The row under a knob's slider (Sand S2): its end words under the rail's ends (`rail`, the slider's
+/// rail where it was drawn) and its readout between them, small and grey.
+fn knob_words(ui: &mut Ui, label_width: f32, right: f32, rail: Option<egui::Rect>, knob: &super::Knob) {
+    label_cell(ui, label_width, |_| {});
+    widget_cell(ui, right, |ui| {
+        let small = egui::TextStyle::Small.resolve(ui.style());
+        let height = ui.fonts_mut(|f| f.row_height(&small));
+        let cell = ui.available_rect_before_wrap();
+        let (left, end) = rail.map_or((cell.left(), cell.right()), |r| (r.left(), r.right().min(cell.right())));
+        let (row, _) = ui.allocate_exact_size(Vec2::new((end - cell.left()).max(0.0), height), Sense::hover());
+        let ctx = ui.ctx().clone();
+        let width =
+            |text: &str| ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), small.clone(), style::MUTED).size().x);
+        let words = |text: &str| egui::Label::new(RichText::new(text).small().color(style::MUTED)).selectable(false);
+        let mut taken = 0.0;
+        if let Some((low, high)) = knob.ends {
+            let (wl, wh) = (width(low), width(high));
+            ui.put(egui::Rect::from_min_size(egui::pos2(left, row.top()), Vec2::new(wl, height)), words(low));
+            ui.put(egui::Rect::from_min_size(egui::pos2(end - wh, row.top()), Vec2::new(wh, height)), words(high));
+            taken = wl.max(wh) * 2.0 + 16.0;
+        }
+        if let Some(readout) = &knob.readout {
+            let room = (end - left - taken).max(0.0);
+            let w = width(readout).min(room);
+            let at = egui::Rect::from_center_size(egui::pos2((left + end) / 2.0, row.center().y), Vec2::new(w, height));
+            ui.put(at, words(readout).truncate()).on_hover_text(readout.as_str());
+        }
+    });
+    ui.end_row();
 }
 
 /// The companions of `extras` (each by its name, as "Copy gradient with its settings" copied
@@ -375,13 +415,14 @@ pub(super) fn widget(
     choices: &TargetChoices,
     big: bool,
     offers: Option<&Offers>,
+    log: bool,
 ) -> Response {
     use crate::setting_snap::after_drag;
     // Distances and angles land on the grid while it snaps (and Alt isn't held).
     let snap = setting_snapper(ui, def, unit);
     let velocity = unit == VELOCITY;
     let unit = suffix(unit);
-    let feel = setting_feel(def).with_snap(snap);
+    let feel = NumberFeel { log, ..setting_feel(def).with_snap(snap) };
     match (&def.ty, value) {
         (ValueType::Vec2, Value::Vec2(v)) if velocity => speed_and_angle(ui, v, feel.decimals, name),
         (ValueType::Number, Value::Number(x)) => match (def.span, def.range) {
