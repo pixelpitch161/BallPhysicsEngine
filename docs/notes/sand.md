@@ -54,9 +54,11 @@ serial never reused). Every grain sums the forces of its own contacts in a fixed
 pair is worked out as its owner sees it, the other side taking the exact negative, so a run repeats to the bit on the
 same card.
 
-1. The spouts' candidates are made on the processor (each spout's mouth carries at most what its width and speed
-   pack, the sketch's cap); at the frame's first step a birth pass on the card drops any that overlap a grain or a
-   solid, so a buried spout stops pouring.
+1. The spouts' candidates are made on the processor, each as if it left the mouth a moment before the frame (up to a
+   frame, plus the time its own size takes to come out), at the place and speed that fall gives it, so a stream is
+   one even fall (born all at the frame's start, a frame's batch fell together and the stream showed as a ladder).
+   A mouth carries at most what its width and speed pack (the sketch's cap). At the frame's first step a birth
+   pass on the card drops any that overlap a grain or a solid, so a buried spout stops pouring.
 2. Each step: the moving grid of the awake grains (hashed bins by size level, five levels, a grain searching every
    level), then `cs_contact` (pushes, the sideways springs kept in history double-buffered by step parity, rolling
    resistance, walls from the field), then `cs_move` (the step, the speed cap, and a hard face guard: a circle whose

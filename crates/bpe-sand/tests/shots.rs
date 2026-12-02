@@ -27,7 +27,13 @@ fn num<T: std::str::FromStr>(name: &str, or: T) -> T {
 }
 
 fn list<T: std::str::FromStr>(name: &str, or: &str) -> Vec<T> {
-    std::env::var(name).unwrap_or_else(|_| or.to_string()).split(',').filter_map(|s| s.trim().parse().ok()).collect()
+    std::env::var(name)
+        .unwrap_or_else(|_| or.to_string())
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse().ok())
+        .collect()
 }
 
 fn out_dir() -> PathBuf {
@@ -171,10 +177,13 @@ fn clips() {
             Palette::Natural,
         ));
     }
+    let mut made = 0;
     for (name, scene, palette) in todo {
         if !only.is_empty() && !only.contains(&name) {
             continue;
         }
         film(&card, &out, &name, scene, palette, seconds);
+        made += 1;
     }
+    assert!(made > 0, "no clip is called {only:?}");
 }
