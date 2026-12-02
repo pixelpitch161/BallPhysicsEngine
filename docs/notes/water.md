@@ -2394,7 +2394,7 @@ but one field.
 - **Smooth all replaces the strokes** with one closed dig, so the brush's history is gone (undo brings it back).
 - **Lasso and Polygon rebuild the whole shape** on each point; a very long lasso on a big course could stutter.
 
-## Water review fixes R4: truer water (as built)
+## R4: truer water (as built)
 
 Plan: `docs/superpowers/plans/water-fixes/r4-truer-water.md` (its "As built and measured" has every number). Spec:
 `docs/superpowers/specs/2026-12-01-water-review-fixes-design.md` ("R4: truer water"). Only `bpe-water` changed.
