@@ -79,6 +79,12 @@ pub const DRAIN_PULL: f32 = 30.0;
 /// How fast a Leak takes it at Rate 1: about two thirds of what sits in it in a second.
 pub const LEAK_PULL: f32 = 1.0;
 
+/// Thing `id`'s one card (a Pour's, a Drain's) at `time` seconds, with its keyframes, for the
+/// stage's marks and handles (Water review fixes R5); `None` when it has none.
+pub fn card_at<T: Settings>(scene: &Scene, resolved: &Resolved, id: ThingId, time: f64) -> Option<T> {
+    Keyed::of(scene, resolved, id, SlotId::Main).map(|k| k.card(time))
+}
+
 /// A card's settings at the start and the keyframes that move them.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Keyed {

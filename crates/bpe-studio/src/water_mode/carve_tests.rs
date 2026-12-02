@@ -433,7 +433,14 @@ fn the_working_light_lights_the_course_evenly_only_with_carve_in_hand() {
     let mut studio = water_studio();
     let scene = studio.scene.clone();
     let dark = Look {
-        light: LightLook { ambient: 0.1, bounce: 0.0, caustics: 0.2, shafts: 0.8, quality: Quality::Best },
+        light: LightLook {
+            ambient: 0.1,
+            bounce: 0.0,
+            caustics: 0.2,
+            shafts: 0.8,
+            quality: Quality::Best,
+            ..LightLook::default()
+        },
         lamps: vec![Lamp::default()],
         ..Look::default()
     };

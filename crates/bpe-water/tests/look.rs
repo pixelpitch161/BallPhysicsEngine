@@ -2,15 +2,18 @@
 //! what, the lamps' light and shadows, light through the liquid, caustics, glow, the materials, the
 //! back, bend, shine, bands, that the light doesn't depend on the view, Quality, the extras
 //! (bubbles, fizz, foam, mist, sparks), the finish's Effects, a lone drop's whole shadow and no
-//! caustics behind a stream. From drops laid
-//! out by hand (`draw::sets`), never physics; on the software card at 270 x 480 or less.
+//! caustics behind a stream; since the Water review fixes (R3) the Point lamp, Reach and Falloff,
+//! Cone edge, the shadow's colour, the ambient's colour, a Sun through a roof, a Strip's penumbra,
+//! lone paint drops, no curtain under a lump, fizz only where churned and a lamp riding a part; since R6 a
+//! lamp and a glow lighting a solid's face across its lit side, and the lit back's fill light. From drops
+//! laid out by hand (`draw::sets`), never physics; on the software card at 270 x 480 or less.
 
 use std::sync::Arc;
 
 use bpe_core::maths::Maths;
 
 use bpe_water::draw::look::{
-    BackLook, BackPicture, Lamp, LampKind, LiquidLook, Look, MaterialKind, MaterialLook, Quality,
+    BackLook, BackPicture, Lamp, LampKind, LightLook, LiquidLook, Look, MaterialKind, MaterialLook, Quality,
 };
 use bpe_water::draw::sets::{self, REST};
 use bpe_water::draw::{LookDraw, LookGpu, StoredDrops, View};
@@ -263,12 +266,14 @@ fn glow_lights_the_rock_beside_it_and_not_behind_a_wall() {
     look.liquids =
         vec![LiquidLook { colour: [1.0, 0.4, 0.1], glow: 3.0, glow_colour: [1.0, 0.5, 0.2], ..LiquidLook::default() }];
     let pic = draw(&gpu, &field, &drops, View::screen(0.25), &look);
-    // The dividing wall's two faces (red: the glow's colour).
+    // The dividing wall's face beside the glow, and the walled-off chamber's back (red: the glow's colour).
+    // (Since R6 the wall's whole face takes the glow, its far side too: it is the open beyond it that the
+    // glow can't reach.)
     let near = f32::from(pic.at(Vec2::new(-14.0, 0.0))[0]);
-    let walled = f32::from(pic.at(Vec2::new(14.0, 0.0))[0]);
+    let walled = f32::from(pic.at(Vec2::new(120.0, 0.0))[0]);
     let mut unlit = dark(Vec::new(), Quality::Good);
     unlit.light.ambient = 0.2;
-    let ambient = f32::from(draw(&gpu, &field, &[], View::screen(0.25), &unlit).at(Vec2::new(14.0, 0.0))[0]);
+    let ambient = f32::from(draw(&gpu, &field, &[], View::screen(0.25), &unlit).at(Vec2::new(120.0, 0.0))[0]);
     assert!(near > walled + 20.0, "the rock beside the glow is lit: {near} against {walled}");
     assert!((walled - ambient).abs() <= 2.0, "the walled-off side stays at its ambient: {walled} against {ambient}");
 }
@@ -643,47 +648,6 @@ fn fizz_picture(d: &mut Drawn, bubbles: f32, t: f32) -> Picture {
     d.draw(view, &look)
 }
 
-/// Test 15: Fizz shows inside a still pool and nowhere in the air, rises between two water times,
-/// and doesn't show in a pool running fast.
-#[test]
-fn fizz_rises_inside_still_water() {
-    let Some(gpu) = card() else { return };
-    let field = boxed(&[]);
-    let drops = sets::lattice(&field, Vec2::new(-500.0, 0.0), Vec2::new(500.0, 900.0), 0);
-    let mut d = Drawn::new(&gpu, &field, &drops);
-    let (plain, at, later) =
-        (fizz_picture(&mut d, 0.0, 1.0), fizz_picture(&mut d, 1.0, 1.0), fizz_picture(&mut d, 1.0, 1.1));
-    let deep = |p: Vec2| p.y > 30.0;
-    let pixels = 200 * 270;
-    let shown = changed(&plain, &at, 10, deep);
-    assert!(shown > pixels / 200, "fizz in the pool: {shown} pixels of {pixels}");
-    assert_eq!(changed(&plain, &at, 0, |p| p.y < -10.0), 0, "none in the air");
-    // Each bubble 12 px higher a tenth of a second on (a few born again or fading).
-    let fizz = |pic: &Picture, p: Vec2| apart(pic.at(p), plain.at(p)) > 10;
-    let score = |shift: f32| {
-        let mut n = 0;
-        for y in 40..260 {
-            for x in -95..95 {
-                let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-                if fizz(&later, p) && fizz(&at, p + Vec2::new(0.0, shift)) {
-                    n += 1;
-                }
-            }
-        }
-        n
-    };
-    let (up, still, down) = (score(12.0), score(0.0), score(-12.0));
-    assert!(up > 2 * still && up > 2 * down, "it rose: {up} against {still} still and {down} down");
-    // None where the pool runs fast (the bubbles would ride the flow).
-    let mut running = drops.clone();
-    for d in &mut running {
-        d.v = [900.0 / field.layout.cell, 0.0];
-    }
-    let mut d = Drawn::new(&gpu, &field, &running);
-    let (plain, at) = (fizz_picture(&mut d, 0.0, 1.0), fizz_picture(&mut d, 1.0, 1.0));
-    assert_eq!(changed(&plain, &at, 10, deep), 0, "no fizz in a fast pool");
-}
-
 /// The screen's pool from y 0 down with speeds of `most` world px a second spread every way (a fixed
 /// hash of each drop), or none.
 fn churning_pool(field: &SolidField, most: f32) -> Vec<Drop> {
@@ -843,9 +807,11 @@ fn boxed_fine() -> SolidField {
     SolidField::build_least(layout, &solids, 12.0)
 }
 
-/// Test 21: A lone small drop high in the air casts one shadow under a Sun, deep near it and softening
-/// smoothly further down: the march through open air never steps over it (its shadow came out dashed
-/// while a coarse texel holding a lone drop counted as empty).
+/// Test 21: A lone small drop high in the air casts one shadow under a Sun, deepest just under it
+/// and fading smoothly further down: the march through open air never steps over it (its shadow came
+/// out dashed while a coarse texel holding a lone drop counted as empty). (Since R3 a few drops take
+/// only what they cover of the light, and their shadow widens and fades with the Sun's size as a
+/// solid's does: it was as deep 200 px down as just under the drop.)
 #[test]
 fn a_lone_drop_casts_a_whole_shadow() {
     let Some(gpu) = card() else { return };
@@ -867,12 +833,13 @@ fn a_lone_drop_casts_a_whole_shadow() {
         assert!(beside > 0.5, "open air is lit at y {y}: {beside}");
         shares.push(under / beside);
     }
-    // Near the drop its shadow is deep; further down it softens, as the march's coarser levels average
-    // the drop over more room. A dashed shadow had points fully lit between dark ones.
-    let near = &shares[..25];
-    assert!(near.iter().all(|&s| s < 0.4), "the drop shadows the 200 px under it: {near:?}");
+    // Just under the drop its shadow is deepest; further down it fades. A dashed shadow had points fully
+    // lit between dark ones.
+    let near = &shares[..5];
+    assert!(near.iter().all(|&s| s < 0.7), "the drop shadows the 40 px under it: {near:?}");
+    assert!(shares[79] > near[0] + 0.1, "the shadow fades further down: {shares:?}");
     let jumps = shares.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
-    assert!(jumps < 0.3, "the shadow softens smoothly, with no dashes: {shares:?}");
+    assert!(jumps < 0.15, "the shadow fades smoothly, with no dashes: {shares:?}");
 }
 
 /// Test 22: A Spot just beside a falling stream lights the rock behind the stream the same with
@@ -1149,4 +1116,503 @@ fn a_mixed_drop_draws_between_its_liquids() {
             "channel {k}: the half mixed pool {half:?} is between {water:?} and {orange:?}"
         );
     }
+}
+
+// Water review fixes R3 ("Lights that work"): the lamps' new settings and the light's clean-up.
+
+/// The light (brightness) at `p` in the drawing's light map.
+fn lit(d: &Drawn, p: Vec2) -> f32 {
+    bright(d.look.light_at(p).expect("in the light map"))
+}
+
+/// A white Point lamp at `place`.
+fn point(place: Vec2) -> Lamp {
+    Lamp { kind: LampKind::Point, place, colour: [1.0; 3], softness: 0.1, ..Lamp::default() }
+}
+
+/// Test 23: A Point lamp lights all round alike at the same distance, and a block beside it shadows
+/// what is behind it.
+#[test]
+fn a_point_lamp_lights_all_round_and_casts_shadows() {
+    let Some(gpu) = card() else { return };
+    let block = Solid::rect(Vec2::new(150.0, -60.0), Vec2::new(190.0, 60.0), true, 0.0);
+    let field = boxed(&[block]);
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    d.draw(View::screen(0.25), &dark(vec![point(Vec2::ZERO)], Quality::Good));
+    let round: Vec<f32> = [(0.0, -300.0), (-300.0, 0.0), (0.0, 300.0)].map(|(x, y)| lit(&d, Vec2::new(x, y))).into();
+    let (lo, hi) = round.iter().fold((f32::MAX, f32::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+    assert!(lo > 0.1 && hi < 1.1 * lo, "lit alike all round: {round:?}");
+    let behind = lit(&d, Vec2::new(300.0, 0.0));
+    assert!(behind < 0.1 * lo, "the block shadows what is behind it: {behind} against {lo}");
+}
+
+/// Test 24: Reach and Falloff: Gentle at the default Reach is the light's old curve (half at 600 px);
+/// Linear is half at half its Reach and nothing past it; None is flat out to its Reach.
+#[test]
+fn reach_and_falloff_shape_the_light() {
+    use bpe_water::draw::look::LampFalloff;
+    let Some(gpu) = card() else { return };
+    let field = boxed(&[]);
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    let mut along = |lamp: Lamp, at: &[f32]| -> Vec<f32> {
+        d.draw(View::screen(0.25), &dark(vec![Lamp { shadows: false, ..lamp }], Quality::Good));
+        at.iter().map(|&y| lit(&d, Vec2::new(0.0, y))).collect()
+    };
+    let near = |a: f32, b: f32, by: f32| (a - b).abs() <= by * b.abs().max(1e-3);
+    let gentle = along(point(Vec2::new(0.0, -300.0)), &[-200.0, 100.0, 500.0]);
+    assert!(near(gentle[1] / gentle[0], 700.0 / 1000.0, 0.05), "Gentle at 400 px: {gentle:?}");
+    assert!(near(gentle[2] / gentle[0], 700.0 / 1400.0, 0.05), "Gentle at 800 px: {gentle:?}");
+    let reach = |falloff| Lamp { reach: 300.0, falloff, ..point(Vec2::new(0.0, -300.0)) };
+    let linear = along(reach(LampFalloff::Linear), &[-270.0, -150.0, 60.0]);
+    assert!(near(linear[1] / linear[0], 0.5 / 0.9, 0.08), "Linear half at half its Reach: {linear:?}");
+    assert!(linear[2] < 0.01 * linear[0], "nothing past its Reach: {linear:?}");
+    let none = along(reach(LampFalloff::None), &[-270.0, -80.0, 60.0]);
+    assert!(near(none[1], none[0], 0.05), "None is flat: {none:?}");
+    assert!(none[2] < 0.01 * none[0], "and ends at its Reach: {none:?}");
+}
+
+/// Test 25: Cone edge: the light across a Spot's side ramps over its Cone edge's angle, half on the
+/// side itself.
+#[test]
+fn cone_edge_softens_the_spots_side() {
+    let Some(gpu) = card() else { return };
+    let field = boxed(&[]);
+    let place = Vec2::new(0.0, -800.0);
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    let mut across = |edge: f32| -> Vec<f32> {
+        let lamp = Lamp { cone_edge: edge, shadows: false, ..spot(place, 90.0, 60.0) };
+        d.draw(View::screen(0.25), &dark(vec![lamp], Quality::Good));
+        [10.0f32, 22.0, 28.0, 30.0, 32.0, 45.0]
+            .iter()
+            .map(|a| lit(&d, place + turn((90.0 + a).to_radians()) * 700.0))
+            .collect()
+    };
+    let wide = across(20.0);
+    assert!(wide[1] > 0.9 * wide[0], "full inside the edge: {wide:?}");
+    assert!((wide[3] / wide[0] - 0.5).abs() < 0.1, "half on the side: {wide:?}");
+    assert!(wide[5] < 0.02 * wide[0], "none past the edge: {wide:?}");
+    let sharp = across(2.0);
+    assert!(sharp[2] > 0.9 * sharp[0] && sharp[4] < 0.1 * sharp[0], "a sharp side: {sharp:?}");
+}
+
+/// Test 26: Shadow colour and strength: behind a block, Strength 0 is lit as the open is, and a red
+/// Shadow colour leaves red light there.
+#[test]
+fn shadow_colour_and_strength_tint_the_shadow() {
+    let Some(gpu) = card() else { return };
+    let block = Solid::rect(Vec2::new(-120.0, -300.0), Vec2::new(120.0, -260.0), true, 0.0);
+    let field = boxed(&[block]);
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    let lamp = spot(Vec2::new(0.0, -800.0), 90.0, 50.0);
+    let (behind, open) = (Vec2::new(0.0, -100.0), Vec2::new(250.0, -150.0));
+    let mut read = |lamp: Lamp| {
+        d.draw(View::screen(0.25), &dark(vec![lamp], Quality::Good));
+        (d.look.light_at(behind).unwrap(), d.look.light_at(open).unwrap())
+    };
+    let (dark_behind, lit_open) = read(lamp.clone());
+    assert!(bright(dark_behind) < 0.1 * bright(lit_open), "black: {dark_behind:?} against {lit_open:?}");
+    let (none, lit_open) = read(Lamp { shadow_strength: 0.0, ..lamp.clone() });
+    assert!(bright(none) > 0.8 * bright(lit_open), "Strength 0: as lit as the open: {none:?} against {lit_open:?}");
+    let (red, lit_open) = read(Lamp { shadow_colour: [1.0, 0.0, 0.0], ..lamp });
+    assert!(red[0] > 0.7 * lit_open[0] && red[1] < 0.1 * lit_open[1], "a red shadow: {red:?} against {lit_open:?}");
+}
+
+/// Test 27: The Ambient colour tints what the ambient lights: the rock under no lamp.
+#[test]
+fn ambient_colour_tints_the_ambient() {
+    let Some(gpu) = card() else { return };
+    let field = boxed(&[]);
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    let mut rock = |colour: [f32; 3]| {
+        let mut look = dark(Vec::new(), Quality::Good);
+        look.light.ambient = 0.6;
+        look.light.ambient_colour = colour;
+        look.back = BackLook::Colour([0.8, 0.8, 0.8]);
+        d.draw(View::screen(0.25), &look).at(Vec2::new(0.0, 0.0))
+    };
+    let (white, red) = (rock([1.0; 3]), rock([1.0, 0.0, 0.0]));
+    assert!(white[1] > 40, "lit by a white ambient: {white:?}");
+    assert!(red[1] < white[1] / 4 && red[0] + 10 >= white[0], "a red ambient: {red:?} against {white:?}");
+}
+
+/// Test 28: A Sun comes into a closed room through the rock over it (its light starts at the shot's
+/// edge and comes in where the rock ends), while a ledge of rock and a piece in the room still cast
+/// their shadows. Slanted, through the room's side wall, its light is even (no streaks off the face
+/// it came out of); and past the side of a shot narrower than the course it comes from the course's
+/// edge, so the piece there still shadows.
+#[test]
+fn a_sun_comes_in_through_the_roof() {
+    let Some(gpu) = card() else { return };
+    let room = Solid::rect(Vec2::new(-400.0, -200.0), Vec2::new(400.0, 600.0), false, 16.0);
+    let ledge = Solid::rect(Vec2::new(-300.0, 0.0), Vec2::new(-100.0, 30.0), true, 0.0);
+    let mut solids = sets::carved(&[room], 12.0);
+    solids.push(ledge);
+    // (As a course's carving gives it: the rock's distance reaches only its band.)
+    let band = SolidField::BAND;
+    let mut field = SolidField::from_distance(screen(), |p, least| {
+        solids.iter().map(|s| s.distance(p, least)).fold(SolidField::FAR, f32::min).clamp(-band, band)
+    });
+    let piece = Solid::rect(Vec2::new(100.0, -120.0), Vec2::new(300.0, -80.0), true, 0.0);
+    field.add_part(&Part { solids: vec![piece], cut: Vec::new(), wetting: 1.0 }, 1, 12.0);
+    let sun = Lamp { kind: LampKind::Sun, aim: 90.0, colour: [1.0; 3], softness: 0.1, ..Lamp::default() };
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    d.draw(View::screen(0.25), &dark(vec![sun.clone()], Quality::Good));
+    let open = lit(&d, Vec2::new(0.0, 500.0));
+    assert!(open > 0.3, "the closed room is lit by the Sun over it: {open}");
+    let under_ledge = lit(&d, Vec2::new(-200.0, 200.0));
+    assert!(under_ledge < 0.1 * open, "the ledge shadows the floor under it: {under_ledge} against {open}");
+    let under_piece = lit(&d, Vec2::new(200.0, 200.0));
+    assert!(under_piece < 0.1 * open, "the piece shadows the floor under it: {under_piece} against {open}");
+    // (Slanted from the upper right: below and right of the piece's shadow its light comes in through
+    // the room's right wall, and is the same all over.)
+    let slanted = Lamp { aim: 120.0, ..sun.clone() };
+    d.draw(View::screen(0.25), &dark(vec![slanted.clone()], Quality::Good));
+    let even: Vec<f32> = [300.0, 400.0, 500.0]
+        .iter()
+        .flat_map(|&y| (3..=7).map(move |k| Vec2::new(50.0 * k as f32, y)))
+        .map(|p| lit(&d, p))
+        .collect();
+    let (least, most) = even.iter().fold((f32::MAX, 0.0f32), |(a, b), &v| (a.min(v), b.max(v)));
+    assert!(least > 0.9 * most && most > 0.5 * open, "even light through the side wall: {even:?}");
+    // (Steeper, the light past the room's top right corner: no line down from the corner where the
+    // rays through it meet the wall beside them.)
+    d.draw(View::screen(0.25), &dark(vec![Lamp { aim: 105.0, ..sun }], Quality::Good));
+    let row: Vec<f32> = (0..=12).map(|k| lit(&d, Vec2::new(230.0 + 10.0 * k as f32, 300.0))).collect();
+    let (least, most) = row.iter().fold((f32::MAX, 0.0f32), |(a, b), &v| (a.min(v), b.max(v)));
+    assert!(least > 0.9 * most, "no line down from the corner: {row:?}");
+    // (A course wider than the shot: past the shot's side the Sun comes from the course's edge, so
+    // the piece there still shadows the floor under it, and the open floor beside that is lit.)
+    let mut narrow = dark(vec![slanted], Quality::Good);
+    narrow.sun_from = Some((Vec2::new(-540.0, -960.0), Vec2::new(0.0, 960.0)));
+    d.draw(View::screen(0.25), &narrow);
+    let beside = lit(&d, Vec2::new(300.0, 500.0));
+    assert!(beside > 0.5 * open, "past the shot the open floor is lit: {beside} against {open}");
+    let under_piece = lit(&d, Vec2::new(60.0, 200.0));
+    assert!(under_piece < 0.1 * beside, "past the shot the piece still shadows: {under_piece} against {beside}");
+}
+
+/// Test 29: A Strip's shadow under a block has a penumbra as wide as the strip: the light across the
+/// shadow rises over more than 150 px (one ray from its nearest point cut it sharp).
+#[test]
+fn a_strips_shadow_has_a_wide_penumbra() {
+    let Some(gpu) = card() else { return };
+    let block = Solid::rect(Vec2::new(-100.0, -200.0), Vec2::new(100.0, -100.0), true, 0.0);
+    let field = boxed(&[block]);
+    let lamp = Lamp {
+        kind: LampKind::Strip,
+        place: Vec2::new(0.0, -850.0),
+        aim: 90.0,
+        length: 400.0,
+        softness: 0.3,
+        colour: [1.0; 3],
+        ..Lamp::default()
+    };
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    d.draw(View::screen(0.25), &dark(vec![lamp], Quality::Good));
+    let row: Vec<f32> = (0..=36).map(|k| lit(&d, Vec2::new(12.5 * k as f32, 400.0))).collect();
+    let most = row.iter().copied().fold(0.0f32, f32::max);
+    let rising = row.iter().filter(|&&l| l > 0.1 * most && l < 0.9 * most).count();
+    assert!(row[0] < 0.2 * most, "dark in the shadow's middle: {row:?}");
+    assert!(rising as f32 * 12.5 > 150.0, "its penumbra is wide: {row:?}");
+    // (An even ramp: no flat steps between the strip's rays.)
+    let ramp: Vec<f32> = row.iter().copied().filter(|&l| l > 0.1 * most && l < 0.9 * most).collect();
+    let flat = ramp.windows(2).filter(|w| (w[1] - w[0]).abs() < 0.002 * most).count();
+    assert!(flat <= 2, "an even ramp: {row:?}");
+}
+
+/// The light down the line a Sun at `aim` (degrees) throws past `at`, `ds` world px along it, and
+/// beside it (as shares).
+fn down_the_shadow(d: &Drawn, at: Vec2, aim: f32, ds: &[f32]) -> Vec<f32> {
+    let way = turn(aim.to_radians());
+    let across = Vec2::new(-way.y, way.x);
+    ds.iter().map(|&s| lit(d, at + way * s) / lit(d, at + way * s + across * 200.0).max(1e-4)).collect()
+}
+
+/// Test 30: Two lone drops of paint under a soft Sun throw only a faint shadow that fades down its
+/// line (it was a black line as long as the course), while a body of paint still shades fully.
+#[test]
+fn a_lone_paint_drop_casts_no_line() {
+    let Some(gpu) = card() else { return };
+    let field = boxed(&[]);
+    let l = field.layout;
+    let at = Vec2::new(-200.0, -400.0);
+    let paint = LiquidLook { clarity: 0.0, solid: 1.0, colour: [0.9, 0.3, 0.2], ..LiquidLook::default() };
+    let sun =
+        Lamp { kind: LampKind::Sun, aim: 60.0, softness: 1.0, shadows: false, colour: [1.0; 3], ..Lamp::default() };
+    let mut look = dark(vec![sun], Quality::Good);
+    look.liquids = vec![paint];
+    let two = [at, at + Vec2::new(1.5, 0.5)].map(|p| Drop::new(l.to_grid(p), Vec2::ZERO, 0, 0, bpe_water::WATER));
+    let mut d = Drawn::new(&gpu, &field, &two);
+    d.draw(View::screen(0.25), &look);
+    let shares = down_the_shadow(&d, at, 60.0, &[300.0, 600.0]);
+    assert!(shares.iter().all(|&s| s > 0.9), "a faint shadow far down: {shares:?}");
+    let body = sets::lattice(&field, at - Vec2::splat(40.0), at + Vec2::splat(40.0), 0);
+    let mut d = Drawn::new(&gpu, &field, &body);
+    d.draw(View::screen(0.25), &look);
+    let shares = down_the_shadow(&d, at, 60.0, &[150.0]);
+    assert!(shares[0] < 0.2, "a body of paint shades fully: {shares:?}");
+}
+
+/// Test 31: A lump on a pool's top throws no bright curtain down to the floor: 200 px under it and
+/// further the light is no brighter than with no caustics; and where the water churns round the lump
+/// (a film or a pour coming into the pool) it is no lens at all: the light under it is the light with
+/// no caustics. (A wave's caustics stay: test 5.)
+#[test]
+fn a_lump_throws_no_curtain() {
+    let Some(gpu) = card() else { return };
+    let field = boxed(&[]);
+    let l = field.layout;
+    let mut drops = sets::lattice(&field, Vec2::new(-500.0, 300.0), Vec2::new(500.0, 900.0), 0);
+    let lump = Vec2::new(0.0, 290.0);
+    let round = sets::lattice(&field, lump - Vec2::splat(16.0), lump + Vec2::splat(16.0), 0);
+    drops.extend(round.into_iter().filter(|d| l.to_world(Vec2::from(d.x)).distance(lump) < 16.0));
+    let lamp = Lamp { softness: 0.4, brightness: 1.6, ..spot(Vec2::new(0.0, -850.0), 90.0, 80.0) };
+    let mut look = dark(vec![lamp], Quality::Good);
+    look.liquids = vec![LiquidLook { clarity: 3000.0, ..LiquidLook::default() }];
+    // (Under the lump with Caustics 1.5, and with none.)
+    let under = |drops: &[Drop]| -> Vec<(f32, f32)> {
+        let mut d = Drawn::new(&gpu, &field, drops);
+        let mut light = |caustics: f32| {
+            d.draw(View::screen(0.25), &Look { light: LightLook { caustics, ..look.light }, ..look.clone() });
+            [500.0, 700.0].map(|y| lit(&d, Vec2::new(0.0, y)))
+        };
+        let (with, without) = (light(1.5), light(0.0));
+        with.into_iter().zip(without).collect()
+    };
+    for (with, without) in under(&drops) {
+        assert!(with < 1.15 * without, "no bright curtain: {with} under the lump, {without} with no caustics");
+    }
+    // (Speeds spread every way within 60 px of the lump, as where a film comes into a pool.)
+    let mut churned = drops.clone();
+    for (k, d) in churned.iter_mut().enumerate() {
+        if l.to_world(Vec2::from(d.x)).distance(lump) < 60.0 {
+            let h = (k as u32).wrapping_mul(0x9e37_79b9).rotate_left(13).wrapping_mul(0x85eb_ca6b);
+            d.v = (turn((h >> 8) as f32 / (1u32 << 24) as f32 * std::f32::consts::TAU) * 200.0 / l.cell).to_array();
+        }
+    }
+    for (with, without) in under(&churned) {
+        assert!((with / without - 1.0).abs() < 0.05, "churned, no lens: {with} under the lump, {without} without");
+    }
+}
+
+/// The screen's pool from y 0 down, still.
+fn still_pool(field: &SolidField) -> Vec<Drop> {
+    sets::lattice(field, Vec2::new(-500.0, 0.0), Vec2::new(500.0, 900.0), 0)
+}
+
+/// Test 32 (was test 15): Fizz shows where the water churns and not in still water, nowhere in the
+/// air, and rises between two water times.
+#[test]
+fn fizz_only_where_churned() {
+    let Some(gpu) = card() else { return };
+    let field = boxed(&[]);
+    let deep = |p: Vec2| p.y > 30.0;
+    let pixels = 200 * 270;
+    let mut d = Drawn::new(&gpu, &field, &still_pool(&field));
+    let (plain, at) = (fizz_picture(&mut d, 0.0, 1.0), fizz_picture(&mut d, 1.0, 1.0));
+    assert_eq!(changed(&plain, &at, 10, deep), 0, "no fizz in still water");
+    let mut d = Drawn::new(&gpu, &field, &churning_pool(&field, 150.0));
+    let (plain, at, later) =
+        (fizz_picture(&mut d, 0.0, 1.0), fizz_picture(&mut d, 1.0, 1.0), fizz_picture(&mut d, 1.0, 1.1));
+    let shown = changed(&plain, &at, 10, deep);
+    assert!(shown > pixels / 400, "fizz in the churning pool: {shown} pixels of {pixels}");
+    assert_eq!(changed(&plain, &at, 0, |p| p.y < -10.0), 0, "none in the air");
+    // Each bubble 12 px higher a tenth of a second on (a few born again or fading).
+    let fizz = |pic: &Picture, p: Vec2| apart(pic.at(p), plain.at(p)) > 10;
+    let score = |shift: f32| {
+        let mut n = 0;
+        for y in 40..260 {
+            for x in -95..95 {
+                let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                if fizz(&later, p) && fizz(&at, p + Vec2::new(0.0, shift)) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    let (up, still, down) = (score(12.0), score(0.0), score(-12.0));
+    assert!(up > 2 * still && up > 2 * down, "it rose: {up} against {still} still and {down} down");
+}
+
+/// Test 33: A lamp that rides on a moving part goes with it: `carried` maps its place and aim with
+/// the part's map, and drawn with the part turned a quarter about its place, the lamp lights where
+/// the part took it.
+#[test]
+fn a_riding_lamp_goes_with_its_part() {
+    let Some(gpu) = card() else { return };
+    let still = boxed(&[]);
+    let block = [Solid::rect(Vec2::new(-40.0, -40.0), Vec2::new(40.0, 40.0), true, 0.0)];
+    let start = Pose::new(Vec2::new(0.0, -300.0), 0.0, 1.0);
+    let l = still.layout;
+    let shape = MoverShape::of(&block, l.cell, 12.0, l.origin - start.at).expect("a shape");
+    let movers = Movers {
+        still: Arc::new(still.clone()),
+        movers: vec![Mover { shape: Arc::new(shape), wetting: 1.0, owner: 1, start, thinnest: 80.0 }],
+    };
+    // A narrow spot just under the part, pointing down, riding on it.
+    let lamp = Lamp { rides: Some(1), shadows: false, ..spot(Vec2::new(0.0, -240.0), 90.0, 20.0) };
+    let moved = Pose::new(Vec2::new(200.0, -300.0), std::f32::consts::FRAC_PI_2, 1.0);
+    let carried = bpe_water::draw::look::carried(&lamp, &movers.textures(&[moved]));
+    assert!(carried.place.distance(Vec2::new(140.0, -300.0)) < 0.5, "taken with the part: {}", carried.place);
+    assert!((carried.aim - 180.0).abs() < 0.5, "and turned with it: {}", carried.aim);
+    let mut d = Drawn::new(&gpu, &still, &[]);
+    d.look.set_movers(&movers, &[moved]);
+    d.draw(View::screen(0.25), &dark(vec![lamp], Quality::Good));
+    let (now_lit, then_lit) = (lit(&d, Vec2::new(-200.0, -300.0)), lit(&d, Vec2::new(0.0, 100.0)));
+    assert!(now_lit > 0.1 && then_lit < 0.02 * now_lit, "it lights where it went: {now_lit} against {then_lit}");
+}
+
+/// Test 34: A slanted Sun over an open tank lights the air past the top of its wall evenly: the rock
+/// its light comes in through casts no soft edge, so there is no faint line down from the wall's end
+/// between the light that came through the wall and the light that came over it.
+#[test]
+fn a_suns_light_past_a_walls_end_is_even() {
+    let Some(gpu) = card() else { return };
+    let field = sets::open_top(8.0);
+    let sun = Lamp { kind: LampKind::Sun, aim: 80.0, colour: [1.0; 3], softness: 0.3, ..Lamp::default() };
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    d.draw(View::screen(0.25), &dark(vec![sun], Quality::Good));
+    // (The rays through the left wall's top end cross y -200 near x -366.)
+    let row: Vec<f32> = (0..=18).map(|k| lit(&d, Vec2::new(-460.0 + 10.0 * k as f32, -200.0))).collect();
+    let (least, most) = row.iter().fold((f32::MAX, 0.0f32), |(a, b), &v| (a.min(v), b.max(v)));
+    assert!(most > 0.3 && least > 0.95 * most, "even past the wall's end: {row:?}");
+}
+
+// Water review fixes R6 ("Fill light and lit rock"): the solids' faces take the light across their lit side,
+// and the lit back fills what is shaded.
+
+/// One flat grey, so a solid's light reads without its texture.
+fn flat_grey() -> MaterialLook {
+    MaterialLook { kind: MaterialKind::Flat, colour: [0.6; 3], depth: 12.0, ..MaterialLook::default() }
+}
+
+/// A room `lo` to `hi` carved in rock, with `more` (a filled rectangle in it is the course's rock too).
+fn room(lo: Vec2, hi: Vec2, more: &[Solid]) -> SolidField {
+    let mut solids = sets::carved(&[Solid::rect(lo, hi, false, 16.0)], 12.0);
+    solids.extend_from_slice(more);
+    SolidField::build_least(screen(), &solids, 12.0)
+}
+
+/// Test 35: A lamp lights the rock's face across its lit side, by how much the rock Takes light: rock 60 px
+/// into a room's wall is lit well above its Ambient (at its Ambient with Takes light 0, as before), less 140
+/// px in, and rock the lamp can't see past a block stays dark.
+#[test]
+fn a_lamp_lights_the_rocks_face_across_its_lit_side() {
+    let Some(gpu) = card() else { return };
+    let block = Solid::rect(Vec2::new(120.0, -160.0), Vec2::new(160.0, -40.0), true, 0.0);
+    let field = room(Vec2::new(-250.0, -400.0), Vec2::new(250.0, 400.0), &[block]);
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    let mut look = dark(vec![point(Vec2::new(0.0, -100.0))], Quality::Good);
+    look.rock = flat_grey();
+    let takes = d.draw(View::screen(0.25), &look);
+    look.rock.takes_light = 0.0;
+    let rim = d.draw(View::screen(0.25), &look);
+    let (in60, in140, hidden) = (Vec2::new(-310.0, -100.0), Vec2::new(-390.0, -100.0), Vec2::new(310.0, -100.0));
+    let (lit60, lit140, dark60) = (luma(takes.at(in60)), luma(takes.at(in140)), luma(rim.at(in60)));
+    assert!(lit60 > dark60 + 30.0, "60 px in is lit: {lit60} against {dark60} with Takes light 0");
+    assert!(lit140 < lit60 - 8.0 && lit140 > dark60 + 6.0, "140 px in less: {lit140} (60 px in {lit60})");
+    let behind = luma(takes.at(hidden));
+    assert!(behind < dark60 + 8.0, "rock the lamp can't see stays dark: {behind} against {dark60}");
+}
+
+/// Test 36: The lit back fills a shaded corner with Bounce, and a chamber walled off from the lit one stays at
+/// its Ambient.
+#[test]
+fn the_lit_back_fills_a_shaded_corner() {
+    let Some(gpu) = card() else { return };
+    // A lit room above, a shut one below (rock between, -50 to 250 down), a block in the lit one.
+    let block = Solid::rect(Vec2::new(-120.0, -500.0), Vec2::new(120.0, -460.0), true, 0.0);
+    let between = Solid::rect(Vec2::new(-600.0, -50.0), Vec2::new(600.0, 250.0), true, 0.0);
+    let field = room(Vec2::new(-450.0, -850.0), Vec2::new(450.0, 850.0), &[between, block]);
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    let mut look = dark(vec![spot(Vec2::new(0.0, -800.0), 90.0, 100.0)], Quality::Good);
+    look.back = BackLook::Colour([0.7; 3]);
+    let none = d.draw(View::screen(0.25), &look);
+    look.light.bounce = 0.4;
+    let filled = d.draw(View::screen(0.25), &look);
+    let shaded = Vec2::new(0.0, -200.0);
+    let (before, after) = (luma(none.at(shaded)), luma(filled.at(shaded)));
+    assert!(after > before + 12.0, "the shaded back takes the fill: {after} against {before}");
+    let walled = Vec2::new(0.0, 550.0);
+    let (shut_none, shut_filled) = (luma(none.at(walled)), luma(filled.at(walled)));
+    assert!(
+        (shut_filled - shut_none).abs() <= 2.0,
+        "the shut chamber stays as it was: {shut_filled} against {shut_none}"
+    );
+}
+
+/// Test 37: A glowing liquid lights a piece's face beside it, past its rim, by how much it Takes light.
+#[test]
+fn a_glow_lights_a_pieces_face() {
+    let Some(gpu) = card() else { return };
+    let mut field = boxed(&[]);
+    let piece = Part {
+        solids: vec![Solid::rect(Vec2::new(0.0, -100.0), Vec2::new(200.0, 100.0), true, 0.0)],
+        cut: vec![],
+        wetting: 1.0,
+    };
+    field.add_part(&piece, 1, 12.0);
+    let blob = Vec2::new(-180.0, 0.0);
+    let drops: Vec<Drop> = sets::lattice(&field, blob - Vec2::splat(60.0), blob + Vec2::splat(60.0), 0);
+    let mut look = dark(Vec::new(), Quality::Good);
+    look.liquids =
+        vec![LiquidLook { colour: [1.0, 0.4, 0.1], glow: 3.0, glow_colour: [1.0, 0.5, 0.2], ..LiquidLook::default() }];
+    look.solids = vec![flat_grey()];
+    let mut d = Drawn::new(&gpu, &field, &drops);
+    let takes = d.draw(View::screen(0.25), &look);
+    look.solids[0].takes_light = 0.0;
+    let rim = d.draw(View::screen(0.25), &look);
+    let at = Vec2::new(40.0, 0.0);
+    let (lit, unlit) = (f32::from(takes.at(at)[0]), f32::from(rim.at(at)[0]));
+    assert!(lit > unlit + 25.0, "the piece's face 40 px in takes the glow: {lit} against {unlit}");
+}
+
+/// Test 38: A piece lit from above, in the default Rock (its shine on), is lit at its top and darker at its
+/// foot: the light its face takes lights only its colour, and its shine comes from its rim, so it doesn't wash
+/// the piece where its nearest face is in shadow.
+#[test]
+fn a_pieces_shine_comes_only_from_its_lit_rim() {
+    let Some(gpu) = card() else { return };
+    let mut field = boxed(&[]);
+    let piece = Part {
+        solids: vec![Solid::rect(Vec2::new(-150.0, -40.0), Vec2::new(150.0, 40.0), true, 0.0)],
+        cut: vec![],
+        wetting: 1.0,
+    };
+    field.add_part(&piece, 1, 12.0);
+    let mut look = dark(vec![point(Vec2::new(0.0, -400.0))], Quality::Good);
+    look.solids = vec![MaterialLook::default()];
+    let mut d = Drawn::new(&gpu, &field, &[]);
+    let pic = d.draw(View::screen(0.25), &look);
+    let (top, foot) = (luma(pic.at(Vec2::new(0.0, -25.0))), luma(pic.at(Vec2::new(0.0, 25.0))));
+    assert!(top > foot + 15.0, "the top, by its lit face, is lit more than the foot: {top} against {foot}");
+}
+
+/// How long a picture of a lit course with rock round its rooms takes at Best (R6's speed: the face light
+/// marches the rock that takes light too). Prints the time a picture at half size takes, with the rock taking
+/// light and with its Takes light at 0 (no face marches, near what it cost before R6). By hand, and in the card
+/// job's timing step: `cargo test --release -p bpe-water --test look -- --ignored --nocapture look_speed`.
+#[test]
+#[ignore = "a measure: by hand and in the card job's timings"]
+fn look_speed_with_rock() {
+    let gpu = card().expect("a graphics device");
+    // An upper room with a pool and a block, a lower room under it: rock round both and between them.
+    let between = Solid::rect(Vec2::new(-600.0, -100.0), Vec2::new(600.0, 100.0), true, 0.0);
+    let block = Solid::rect(Vec2::new(-80.0, -500.0), Vec2::new(80.0, -460.0), true, 0.0);
+    let field = room(Vec2::new(-300.0, -800.0), Vec2::new(300.0, 800.0), &[between, block]);
+    let drops = sets::lattice(&field, Vec2::new(-280.0, -300.0), Vec2::new(280.0, -110.0), 0);
+    let warm =
+        |x: f32, aim: f32| Lamp { colour: [1.0, 0.82, 0.63], brightness: 1.6, ..spot(Vec2::new(x, -760.0), aim, 70.0) };
+    let mut look = dark(vec![warm(-200.0, 70.0), warm(200.0, 110.0)], Quality::Best);
+    look.light.bounce = 0.4;
+    look.light.ambient = 0.12;
+    let mut d = Drawn::new(&gpu, &field, &drops);
+    let took = d.look.draw_many(&d.stored.buffers(), &View::screen(0.5), &look, 10).as_secs_f64() * 1000.0;
+    look.rock.takes_light = 0.0;
+    let without = d.look.draw_many(&d.stored.buffers(), &View::screen(0.5), &look, 10).as_secs_f64() * 1000.0;
+    eprintln!(
+        "look_speed_with_rock: {took:.1} ms a picture at Best, {without:.1} ms with Takes light 0 ({} drops)",
+        drops.len()
+    );
 }

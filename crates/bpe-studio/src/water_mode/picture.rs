@@ -91,8 +91,10 @@ pub struct StagePicture {
     /// stroke being painted.
     rock: Option<(u64, u64)>,
     previewing: bool,
-    /// The body and its moving parts' poses the drawing's field was last laid for.
+    /// The body and its moving parts' poses the drawing's field was last laid for, and where each
+    /// part has taken what rides on it then (`Movers::textures`: a Lamp's place, R3).
     posed: Option<(u64, Vec<bpe_water::Pose>)>,
+    carrying: Vec<(u16, [f32; 4])>,
     /// What the drawing told about the last look drawn (a back picture that can't be read).
     notes: Vec<String>,
     shown: Option<Shown>,
@@ -193,13 +195,23 @@ impl StagePicture {
     /// Lays the body's moving parts where they are now in the drawing's field (not while the course
     /// as it will be is shown).
     fn set_poses(&mut self, live: &mut super::draft::Live) {
-        let Some(movers) = live.water.movers() else { return };
+        let Some(movers) = live.water.movers() else {
+            self.carrying.clear();
+            return;
+        };
         let poses = live.water.poses();
         if self.previewing || self.posed.as_ref().is_some_and(|(g, p)| *g == live.generation && p == poses) {
             return;
         }
         live.look.set_movers(movers, poses);
+        self.carrying = movers.textures(poses);
         self.posed = Some((live.generation, poses.to_vec()));
+    }
+
+    /// Where each moving part has taken what rides on it, as the picture last laid them (none
+    /// before the draft has moving parts).
+    pub fn carrying(&self) -> &[(u16, [f32; 4])] {
+        &self.carrying
     }
 
     /// The picture last drawn.

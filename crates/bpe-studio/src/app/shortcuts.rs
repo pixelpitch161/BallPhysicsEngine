@@ -40,12 +40,13 @@ impl Studio {
         if pressed(Modifiers::COMMAND, Key::Z) {
             self.undo();
         }
-        // Over a Water scene's whole course, Space held with a drag pans it (part 9d): there Space plays
-        // or pauses on its release, and only if it didn't pan.
+        // Over a Water scene's whole course or an Army scene's field, Space held with a drag pans it
+        // (Water part 9d): there Space plays or pauses on its release, and only if it didn't pan.
         let space_down = ctx.input(|i| {
             i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Space, pressed: true, repeat: false, .. }))
         });
-        if space_down && self.water() && self.water_stage.over_course {
+        let pans = (self.water() && self.water_stage.over_course) || (self.army() && self.army_stage.over_field);
+        if space_down && pans {
             self.water_stage.space_hold = Some(false);
         } else if ctx.input(|i| i.key_pressed(Key::Space)) && self.water_stage.space_hold.is_none() {
             self.set_playing(!self.playing);

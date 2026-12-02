@@ -61,6 +61,11 @@ impl ArmyKind {
             bpe_army::Kind::Riders => ArmyKind::Riders,
         }
     }
+
+    /// Where a squad of this kind starts its Keeps ranks dial, in percent: its kind's own order.
+    pub fn keeps_ranks(self) -> f32 {
+        (self.to_engine().values().order * 100.0).round()
+    }
 }
 
 /// The Battle card: what the whole battle reads besides the squads.
@@ -73,11 +78,15 @@ pub struct BattleCard {
     /// doesn't come back (a squad of one never runs).
     #[setting(label = "Squads can run away", simple, group = "Battle")]
     pub can_run_away: bool,
+    /// How big the field is, in screens of the video: 1 is one screen, 4 is four screens across and
+    /// four down, room for much bigger battles. The stage zooms out to show the whole field.
+    #[setting(label = "Field size", range(1, 10), unit = "screens", simple, group = "Battle")]
+    pub field_size: f32,
 }
 
 impl Default for BattleCard {
     fn default() -> Self {
-        Self { luck: 1, can_run_away: false }
+        Self { luck: 1, can_run_away: false, field_size: 1.0 }
     }
 }
 
@@ -97,11 +106,17 @@ pub struct SquadCard {
     /// How many ranks.
     #[setting(label = "Deep", range(1, 50), simple, group = "Squad")]
     pub deep: u32,
+    /// How tightly its fighters keep their ranks. Near 100 % they hold their places, turn and step
+    /// as one block and wait behind a friend; near 0 % each fights for itself, strays from its
+    /// place, circles and goes round. Each kind starts at its own (spearmen 90 %, archers 45 %,
+    /// riders 60 %), and changing Kind moves it to the new kind's unless it was changed by hand.
+    #[setting(label = "Keeps ranks", range(0, 100), unit = "%", simple, group = "Squad")]
+    pub keeps_ranks: f32,
 }
 
 impl Default for SquadCard {
     fn default() -> Self {
-        Self { side: ArmySide::Blue, kind: ArmyKind::Spearmen, wide: 1, deep: 1 }
+        Self { side: ArmySide::Blue, kind: ArmyKind::Spearmen, wide: 1, deep: 1, keeps_ranks: 90.0 }
     }
 }
 
@@ -149,7 +164,8 @@ fn cards() -> [ArmyCard; 2] {
         ArmyCard {
             id: SQUAD_CARD,
             name: "Squad",
-            help: "The squad's side, its kind of fighters, and how many across and how many ranks.",
+            help: "The squad's side, its kind of fighters, how many across and how many ranks, and how tightly \
+                   they keep their ranks.",
             slot: SlotId::Squad,
             defs: SquadCard::defs,
             fits: &[SQUAD],
@@ -192,7 +208,14 @@ mod tests {
         let range = |key: &str| SquadCard::defs().iter().find(|d| d.key == key).and_then(|d| d.range);
         assert_eq!(range("wide"), Some((1.0, bpe_army::MAX_WIDE as f64)));
         assert_eq!(range("deep"), Some((1.0, bpe_army::MAX_DEEP as f64)));
-        assert_eq!(BattleCard::default(), BattleCard { luck: 1, can_run_away: false });
+        assert_eq!(range("keeps_ranks"), Some((0.0, 100.0)));
+        // An old squad, saved without the dial, opens at spearmen's, the card's own default.
+        assert_eq!(SquadCard::default().keeps_ranks, ArmyKind::Spearmen.keeps_ranks());
+        assert_eq!(BattleCard::default(), BattleCard { luck: 1, can_run_away: false, field_size: 1.0 });
+        // Field size runs over the field's whole range, one screen to ten.
+        let size = BattleCard::defs().iter().find(|d| d.key == "field_size").and_then(|d| d.range);
+        let screens = crate::things::army::field::SCREENS;
+        assert_eq!(size, Some((f64::from(screens.0), f64::from(screens.1))));
     }
 
     #[test]
@@ -203,5 +226,7 @@ mod tests {
         for kind in bpe_army::Kind::ALL {
             assert_eq!(ArmyKind::from_engine(kind).to_engine(), kind);
         }
+        let starts = [ArmyKind::Spearmen, ArmyKind::Archers, ArmyKind::Riders].map(ArmyKind::keeps_ranks);
+        assert_eq!(starts, [90.0, 45.0, 60.0]);
     }
 }

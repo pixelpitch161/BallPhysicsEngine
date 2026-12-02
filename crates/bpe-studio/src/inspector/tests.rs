@@ -1660,11 +1660,13 @@ fn shown(h: &Harness<'_, State>, label: &str) -> bool {
 fn a_water_scenes_settings_show_its_own_cards_and_none_of_the_balls() {
     let h = water_harness(None);
     // (The Grade card since part 6d: Grade mode grades a Water scene's shot.)
-    for card in ["Video", "Picture", "Sound", "Water", "Light", "Back", "Grade"] {
+    for card in ["Video", "Picture", "Water", "Light", "Back", "Grade"] {
         assert!(shown(&h, card), "{card} shows");
     }
     assert!(shown(&h, "Open in Grade mode"));
-    for card in ["World", "Background", "Lighting", "Air"] {
+    // (A Water scene has no sound: no Sound card with its beats, R5.)
+    assert!(!shown(&h, "Tempo"), "no Sound card");
+    for card in ["World", "Background", "Lighting", "Air", "Sound"] {
         assert!(!shown(&h, card), "{card} belongs to a Balls scene");
     }
     assert!(shown(&h, "Screens wide") && !shown(&h, "Starting look"));
@@ -1684,8 +1686,8 @@ fn a_balls_scenes_settings_are_as_they_were() {
 }
 
 #[test]
-fn a_liquid_shows_feel_look_and_mixing_and_heat_can_be_added_and_removed() {
-    let mut h = water_harness(Some(bpe_kit::things::water::LIQUID));
+fn a_liquid_shows_feel_look_and_mixing_and_heat_is_not_offered_until_it_works() {
+    let h = water_harness(Some(bpe_kit::things::water::LIQUID));
     let id = h.state().selection.primary.unwrap();
     for card in ["Feel", "Look", "Mixing"] {
         assert!(shown(&h, card), "{card} shows");
@@ -1693,18 +1695,27 @@ fn a_liquid_shows_feel_look_and_mixing_and_heat_can_be_added_and_removed() {
     }
     assert!(shown(&h, "Thickness"));
     assert!(!shown(&h, "Position") && !shown(&h, "Attach"), "a Liquid is not at a place");
-    h.get_by_label("+ Add card").click();
-    h.run();
-    for other in ["Lighting", "Sound", "Motion", "Physics", "Health"] {
-        assert!(!shown(&h, other), "{other} is not a Water card");
-    }
-    h.get_by_label("Heat").click();
-    h.run();
-    assert_eq!(h.state().scene.things[&id].slots[&SlotId::Heat].kind, bpe_kit::modules::water::HEAT);
+    // Heat does nothing yet (R5): not offered, so the Liquid has every card it can add.
     assert!(h.get_by_label("+ Add card").accesskit_node().is_disabled());
-    h.get_by_label("Remove Heat").click();
-    h.run();
-    assert!(!h.state().scene.things[&id].slots.contains_key(&SlotId::Heat));
+    // A saved scene's Heat card loads, is kept and isn't shown.
+    let mut scene = h.state().scene.clone();
+    let reg = bpe_kit::registry();
+    bpe_kit::fill_slot(&mut scene, &reg, id, SlotId::Heat).unwrap();
+    let h = harness_of(scene, Some(id));
+    assert!(h.state().scene.things[&id].slots.contains_key(&SlotId::Heat), "kept");
+    assert!(!shown(&h, "Heat") && !shown(&h, "Temperature"), "not shown");
+}
+
+#[test]
+fn a_cards_title_is_not_repeated_by_its_first_heading() {
+    // A Pour's card is titled Pour and its settings' group is Pour too: one heading.
+    let h = water_harness(Some(bpe_kit::things::water::POUR));
+    // (A heading's fold arrow is "Hide" and its name: the card's own, and no group's under it.)
+    assert_eq!(h.query_all_by_label("Hide Pour").count(), 1, "the card's title only");
+    assert!(shown(&h, "Width"), "its settings show under it");
+    // The scene's Light card keeps its own second group's heading.
+    let h = water_harness(None);
+    assert!(shown(&h, "Quality"), "a different group keeps its heading");
 }
 
 #[test]
@@ -1823,6 +1834,131 @@ fn a_piece_made_driven_takes_its_kinds_ready_settings() {
     assert_eq!(scene.things[&bucket].slots[&SlotId::Moves].params.get("catches"), None, "Catches stays off");
 }
 
+/// A Water scene with a Lamp at the middle (and a room carved round it when `room`), and the Lamp.
+fn lamp_scene(room: bool) -> (Scene, ThingId) {
+    use bpe_kit::things::water::{LAMP, course_of, new_water_scene};
+    let reg = bpe_kit::registry();
+    let mut scene = new_water_scene(&reg, "");
+    let lamp = bpe_kit::add_thing(&mut scene, &reg, LAMP, ThingId::ROOT).unwrap();
+    if room {
+        let course = course_of(&scene).unwrap();
+        let dot = bpe_core::Stroke { points: vec![[0.0, 0.0]], size: 400.0, strength: 1.0, ..Default::default() };
+        let card = scene.things.get_mut(&course).unwrap().slots.get_mut(&SlotId::Form).unwrap();
+        card.params.set("carved", Value::Strokes(bpe_core::Strokes { list: vec![dot] }));
+    }
+    (scene, lamp)
+}
+
+#[test]
+fn a_lamp_in_rock_says_it_lights_nothing() {
+    let (scene, lamp) = lamp_scene(false);
+    assert!(shown(&harness_of(scene, Some(lamp)), water_lamp::IN_ROCK), "all rock round it");
+    let (scene, lamp) = lamp_scene(true);
+    assert!(!shown(&harness_of(scene, Some(lamp)), water_lamp::IN_ROCK), "in the room");
+}
+
+#[test]
+fn dim_the_room_dims_it_only_when_pressed() {
+    let (mut scene, lamp) = lamp_scene(true);
+    let reg = bpe_kit::registry();
+    let second = bpe_kit::add_thing(&mut scene, &reg, bpe_kit::things::water::LAMP, ThingId::ROOT).unwrap();
+    let ambient = |h: &Harness<'_, State>| {
+        let card = &h.state().resolved.things[&ThingId::ROOT].slots[&SlotId::WaterLight].params;
+        bpe_kit::modules::water::WaterLightCard::from_params(card).ambient
+    };
+    // Only on the scene's first lamp.
+    let h = harness_of(scene.clone(), Some(second));
+    assert!(!shown(&h, water_lamp::DIM_THE_ROOM));
+    let mut h = harness_of(scene, Some(lamp));
+    assert!(shown(&h, water_lamp::FULLY_LIT) && shown(&h, water_lamp::DIM_THE_ROOM));
+    assert_eq!(ambient(&h), 1.0, "nothing changes until it is pressed");
+    h.get_by_label(water_lamp::DIM_THE_ROOM).click();
+    h.run();
+    assert_eq!(ambient(&h), 0.25);
+    assert!(h.state().inspector.own_step, "an undo step of its own");
+    assert!(!shown(&h, water_lamp::DIM_THE_ROOM), "the room is dim now");
+}
+
+#[test]
+fn a_water_lamp_has_no_rotation() {
+    let h = water_harness(Some(bpe_kit::things::water::LAMP));
+    assert!(shown(&h, "Aim"), "its Lamp card");
+    assert!(!shown(&h, "Rotation"), "it is pointed by its Aim");
+}
+
+#[test]
+fn a_flow_preset_sets_every_selected_pour_as_its_own_undo_step() {
+    use bpe_kit::modules::water::{PourCard, PourPreset};
+    use bpe_kit::things::water::POUR;
+    let reg = bpe_kit::registry();
+    let mut scene = bpe_kit::things::water::new_water_scene(&reg, "");
+    let first = bpe_kit::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
+    let second = bpe_kit::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
+    // A Rain picked with them keeps its Width: it is the rain's span.
+    let rain = bpe_kit::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
+    scene.set_at(&reg, &Address::on(rain, SlotId::Main, "kind"), Value::Choice("rain".into())).unwrap();
+    // The first's Width has keys: the preset keys it at the playhead.
+    let width = Address::on(first, SlotId::Main, "width");
+    scene.set_key(&reg, &width, 0.0, Value::Number(40.0)).unwrap();
+    scene.set_key(&reg, &width, 5.0, Value::Number(10.0)).unwrap();
+    let mut h = harness_of(scene, Some(first));
+    h.state_mut().selection.toggle(second);
+    h.state_mut().selection.toggle(rain);
+    h.run();
+    assert!(shown(&h, water_pour::FLOW), "a Tap has the row");
+    assert!(!h.state().inspector.own_step);
+    h.get_by_label("Hose").click();
+    h.run();
+    let s = h.state();
+    let (w, sp, r) = PourPreset::Hose.numbers();
+    for id in [first, second] {
+        let c = PourCard::from_params(&s.resolved.things[&id].slots[&SlotId::Main].params);
+        assert_eq!((c.speed, c.rate), (sp, r), "{id:?}");
+    }
+    let second_card = PourCard::from_params(&s.resolved.things[&second].slots[&SlotId::Main].params);
+    assert_eq!(second_card.width, w);
+    let rain_card = PourCard::from_params(&s.resolved.things[&rain].slots[&SlotId::Main].params);
+    assert_eq!(rain_card.width, PourCard::default().width, "not a Tap: left alone");
+    assert!(s.scene.keyed(&width), "still keyed");
+    assert_eq!(s.scene.value_at_time(&reg, &width, 0.0), Some(Value::Number(f64::from(w))), "keyed at the playhead");
+    assert_eq!(s.scene.value_at_time(&reg, &width, 5.0), Some(Value::Number(10.0)), "its other key stays");
+    assert!(s.inspector.own_step, "an undo step of its own");
+}
+
+#[test]
+fn only_a_tap_shows_the_flow_presets() {
+    use bpe_kit::things::water::POUR;
+    let reg = bpe_kit::registry();
+    let mut scene = bpe_kit::things::water::new_water_scene(&reg, "");
+    let pour = bpe_kit::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
+    scene.set_at(&reg, &Address::on(pour, SlotId::Main, "kind"), Value::Choice("rain".into())).unwrap();
+    assert!(!shown(&harness_of(scene, Some(pour)), water_pour::FLOW), "a Rain has no Rate");
+    for kind in [Some(bpe_kit::things::water::DRAIN), Some(bpe_kit::things::water::LIQUID), None] {
+        assert!(!shown(&water_harness(kind), water_pour::FLOW), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_water_scenes_length_takes_the_pours_that_ran_to_its_end_along() {
+    use bpe_kit::things::water::POUR;
+    let reg = bpe_kit::registry();
+    let mut scene = bpe_kit::things::water::new_water_scene(&reg, "");
+    let to_end = bpe_kit::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
+    bpe_kit::things::water::start_by_hand(&mut scene, &reg, to_end);
+    let early = bpe_kit::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
+    let stops = |id| Address::on(id, SlotId::Main, "stops");
+    scene.set_at(&reg, &stops(early), Value::Number(12.0)).unwrap();
+    let mut inspector = Inspector::default();
+    let root = ThingId::ROOT;
+    // One drag of the Length, from 20 down past the early pour's end and up to 30.
+    for length in [16.0, 12.0, 8.0, 12.0, 30.0] {
+        let edit = vec![Edit::SetOwn("duration".into(), Value::Number(length))];
+        assert!(edits::apply(&mut scene, &reg, &mut inspector, (root, &[root]), (0.0, None), edit));
+    }
+    assert_eq!(scene.value_at_time(&reg, &stops(to_end), 0.0), Some(Value::Number(30.0)), "ran to the end: still does");
+    assert_eq!(scene.value_at_time(&reg, &stops(early), 0.0), Some(Value::Number(12.0)), "passed over: stays");
+}
+
 /// A new Army scene with one Blue spearmen squad, and what is selected (`None`: the squad).
 fn army_harness(root: bool) -> Harness<'static, State> {
     let reg = bpe_kit::registry();
@@ -1844,7 +1980,7 @@ fn army_harness(root: bool) -> Harness<'static, State> {
 fn the_inspector_shows_only_what_an_army_scene_has() {
     // A squad: its place, and its Squad card, which stays.
     let h = army_harness(false);
-    for row in ["Position", "Squad", "Side", "Kind", "Wide", "Deep"] {
+    for row in ["Position", "Squad", "Side", "Kind", "Wide", "Deep", "Keeps ranks"] {
         assert!(shown(&h, row), "{row} shows");
     }
     for row in ["Rotation", "Attach", "Stick to screen", "Z-order", "Remove Squad", "Look", "Motion"] {

@@ -1,14 +1,17 @@
-//! An Army scene's stage, in place of the ball preview: a strip with the side, the piece, Back to
-//! setup and what is happening, then the field as the video shows it, where squads are placed in
-//! Setup and the battle plays.
+//! An Army scene's stage, in place of the ball preview: a strip with the side, the piece, the Field
+//! size, Fit, Back to setup and what is happening, then the field as the video shows it (whole, or
+//! zoomed in with the mouse wheel), where squads are placed in Setup and the battle plays.
 
 use std::sync::Arc;
 
 use bpe_army::{Battle, Kind, Outcome, Side};
+use bpe_core::{SlotId, ThingId, Value};
+use bpe_kit::things::army::Field;
+use bpe_kit::things::army::field::SCREENS;
 use eframe::egui::{self, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use glam::Vec2;
 
-use super::field_view::FieldView;
+use super::field_view::{FieldView, Zoom};
 use super::{LEAD, placing, step_at};
 use crate::app::Studio;
 use crate::style;
@@ -54,11 +57,22 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
 
     let response = ui.allocate_rect(room, Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Field"));
-    let root = studio.resolved.things.get(&bpe_core::ThingId::ROOT);
+    let root = studio.resolved.things.get(&ThingId::ROOT);
     let s = root.map(|r| <bpe_kit::SceneSettings as bpe_core::Settings>::from_params(&r.params)).unwrap_or_default();
-    let (picture, view) = FieldView::fit(room.shrink(8.0), (s.width, s.height));
+    let (video, field) = ((s.width, s.height), Field::of_resolved(&studio.resolved));
+    // (A zoom made for another Field size is let go: the stage shows the whole new field.)
+    if studio.army_stage.zoom.is_some_and(|z| z.field != field) {
+        studio.army_stage.zoom = None;
+    }
+    let inside = room.shrink(8.0);
+    let view = FieldView::new(inside, video, field, studio.army_stage.zoom);
+    let panning = zoom_and_pan(ui, &response, studio, &view, field, video);
+    // (This frame shows the zoom as it is now.)
+    let view = FieldView::new(inside, video, field, studio.army_stage.zoom);
     studio.army_stage.view = Some(view);
-    placing::handle(ui, &response, studio, &view);
+    if !panning {
+        placing::handle(ui, &response, studio, &view);
+    }
 
     match &shown {
         Some(battle) => {
@@ -71,16 +85,17 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
                 &studio.resolved,
                 battle,
                 generation,
-                picture,
+                view.picture,
+                view.camera,
             );
         }
         None => {
-            ui.painter_at(room).rect_filled(picture, 0.0, style::army::ground());
+            ui.painter_at(room).rect_filled(view.picture, 0.0, style::army::ground());
         }
     }
-    placing::paint(ui, studio, &view, room);
+    placing::paint(ui, studio, &view);
     if !setup && let Some(battle) = &shown {
-        overlays(ui, studio, &view, room, battle);
+        overlays(ui, studio, &view, battle);
         if battle.step_no() != step_at(studio.time) {
             // (The thread publishes on its own: look again soon.)
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
@@ -111,6 +126,16 @@ fn strip_ui(ui: &mut Ui, studio: &mut Studio, strip: Rect, shown: Option<&Battle
             studio.army_stage.piece = kind;
         }
     }
+    bar.add_space(12.0);
+    field_size(&mut bar, studio);
+    if studio.army_stage.zoom.is_some_and(|z| z.zoomed())
+        && bar
+            .button("Fit")
+            .on_hover_text("Show the whole field again (or double-click the middle mouse button)")
+            .clicked()
+    {
+        studio.army_stage.zoom = None;
+    }
     if !studio.army_setup() {
         bar.add_space(12.0);
         if bar.button("Back to setup").on_hover_text("Stop the battle and go back to placing squads").clicked() {
@@ -138,6 +163,92 @@ fn strip_ui(ui: &mut Ui, studio: &mut Studio, strip: Rect, shown: Option<&Battle
     }
 }
 
+/// The Battle card's Field size, on the strip: how many screens across the field is. A drag is one
+/// undo step of its own, and so is a typed size.
+fn field_size(ui: &mut Ui, studio: &mut Studio) {
+    let mut now = Field::of_scene(&studio.scene).screens;
+    let label = ui.label(RichText::new("Field size").font(style::semibold(13.0)));
+    let size = ui
+        .add(egui::DragValue::new(&mut now).range(SCREENS.0..=SCREENS.1).speed(0.05).max_decimals(1).suffix(" screens"))
+        .labelled_by(label.id)
+        .on_hover_text(FIELD_SIZE_HOVER);
+    if size.drag_started() {
+        studio.panels.inspector.own_step = true;
+    }
+    if size.changed()
+        && let Some(card) = studio.scene.card_mut(ThingId::ROOT, SlotId::Battle)
+    {
+        card.params.set("field_size", Value::Number(f64::from(now)));
+        if !size.dragged() {
+            studio.separate_edit = true;
+        }
+    }
+}
+
+/// What the Field size says when the pointer rests on it.
+pub const FIELD_SIZE_HOVER: &str = "How big the field is, in screens of the video. A bigger field fits much bigger \
+     battles: the stage zooms out to show all of it, and the mouse wheel zooms in.";
+
+/// Zooms the field with the mouse wheel (or a pinch) about the pointer, from the whole field to
+/// [`Zoom::most`], pans it with the middle button or with Space held, and shows the whole field again
+/// with a double middle-click (as Water's whole course does). Whether the view is being panned (the
+/// placing then leaves the pointer alone).
+fn zoom_and_pan(
+    ui: &Ui,
+    response: &egui::Response,
+    studio: &mut Studio,
+    view: &FieldView,
+    field: Field,
+    video: (u32, u32),
+) -> bool {
+    let typing = ui.ctx().text_edit_focused();
+    let (wheel, pinch, middle, space, primary, moved, pointer, refit) = ui.input(|i| {
+        (
+            i.smooth_scroll_delta.y,
+            i.zoom_delta(),
+            i.pointer.middle_down(),
+            !typing && i.key_down(egui::Key::Space),
+            i.pointer.primary_down(),
+            i.pointer.delta(),
+            i.pointer.hover_pos(),
+            i.pointer.button_double_clicked(egui::PointerButton::Middle),
+        )
+    });
+    let over = pointer.is_some_and(|p| view.picture.contains(p)) && response.hovered();
+    studio.army_stage.over_field = over;
+    if over && refit {
+        studio.army_stage.zoom = None;
+        return true;
+    }
+    let was = studio.army_stage.zoom;
+    let mut now = was;
+    let factor = pinch * (wheel * 0.002).exp();
+    if over
+        && (factor - 1.0).abs() > 1e-4
+        && let Some(p) = pointer
+    {
+        now = Some(view.zoom_about(video, field, was, p, factor));
+    }
+    let panning = (over || response.dragged()) && (middle || (space && primary));
+    if panning && space && primary {
+        studio.water_stage.space_hold = studio.water_stage.space_hold.map(|_| true);
+    }
+    if panning
+        && moved != egui::Vec2::ZERO
+        && let Some(z) = now.as_mut()
+    {
+        // (The field follows the pointer: the world point under it stays under it.)
+        let off = moved / view.world_scale();
+        *z = Zoom { centre: z.centre - Vec2::new(off.x, off.y), ..*z }.kept(video);
+    }
+    let now = now.filter(|z| z.zoomed());
+    if now != was {
+        studio.army_stage.zoom = now;
+        ui.ctx().request_repaint();
+    }
+    panning || (space && over)
+}
+
 fn side_hover(side: Side) -> &'static str {
     match side {
         Side::Blue => "Place Blue squads: they fight the Red ones",
@@ -153,16 +264,19 @@ fn piece_hover(kind: Kind) -> &'static str {
     }
 }
 
-/// Over the picture while the battle shows: the squads' words (with Show what squads are doing on),
-/// the winner, and a note while the battle is still being worked out.
-fn overlays(ui: &mut Ui, studio: &Studio, view: &FieldView, room: Rect, battle: &Battle) {
+/// Over the picture while the battle shows: the squads' words (with Show what squads are doing on,
+/// for the squads in the picture), the winner, and a note while the battle is still being worked out.
+fn overlays(ui: &mut Ui, studio: &Studio, view: &FieldView, battle: &Battle) {
+    let room = view.picture;
     if studio.army_stage.show_doing {
         for squad in battle.squads().iter().filter(|s| s.alive > 0) {
             let at = view.to_screen(Vec2::new(squad.middle.0, squad.middle.1 - WORD_ABOVE));
-            pill(ui, room, at, squad.state.word(), 11.0, style::army::lite(squad.side));
+            if room.contains(at) {
+                pill(ui, room, at, squad.state.word(), 11.0, style::army::lite(squad.side));
+            }
         }
     }
-    let middle = view.field.center();
+    let middle = room.center();
     if let Some(outcome) = battle.outcome() {
         pill(ui, room, middle, &outcome_words(outcome), 22.0, style::army::WORDS);
     } else if battle.step_no().abs_diff(step_at(studio.time)) > LEAD {
@@ -171,8 +285,9 @@ fn overlays(ui: &mut Ui, studio: &Studio, view: &FieldView, room: Rect, battle: 
     }
 }
 
-/// Words on the dark pill, centred at `at` (inside `room`). A label that senses nothing, so the
-/// field under it still takes the clicks, and screen readers (and tests) find the words.
+/// Words on the dark pill, centred at `at` (inside `room`, the picture). A label that senses
+/// nothing, so the field under it still takes the clicks, and screen readers (and tests) find the
+/// words.
 fn pill(ui: &mut Ui, room: Rect, at: egui::Pos2, words: &str, size: f32, colour: egui::Color32) {
     let painter = ui.painter_at(room);
     let galley = painter.layout_no_wrap(words.to_owned(), egui::FontId::proportional(size), colour);

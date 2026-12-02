@@ -21,11 +21,11 @@ pub use carve::{CarveCard, CarveMask, CarvePaint, layout_for, mask_for};
 pub use liquid::{FeelCard, HeatCard, MixesWhen, MixingCard};
 pub use liquids::{ReadyLiquid, apply_liquid};
 pub use look::{
-    BackCard, BackShows, ColourFrom, GlowFrom, LampCard, LampKind, LightQuality, WaterLightCard, WaterLook,
+    BackCard, BackShows, ColourFrom, GlowFrom, LampCard, LampFalloff, LampKind, LightQuality, WaterLightCard, WaterLook,
 };
 pub use looks::{Keep, ReadyLook, apply_look};
 pub use pieces::{PALETTE, default_size, placed};
-pub use places::{CourseEdge, DrainCard, DrainKind, ForceCard, ForceKind, PourCard, PourKind};
+pub use places::{CourseEdge, DrainCard, DrainKind, ForceCard, ForceKind, PourCard, PourKind, PourPreset};
 pub use rooms::StartingRoom;
 pub use scene::{DraftDetail, FinalDetail, SCREEN, WaterWorld, auto_ladder};
 pub use solids::{Joint, LineEnds, MaterialCard, MaterialKind, MovesCard, MovesKind, PieceKind, PieceShape, WallLine};
@@ -244,7 +244,7 @@ fn cards() -> [WaterCard; 16] {
         card(
             LAMP,
             "Lamp",
-            "A light in the course: a spot, a strip or the sun.",
+            "A light in the course: a spot, a point, a strip or the sun.",
             SlotId::Main,
             LampCard::defs,
             &[things::LAMP],

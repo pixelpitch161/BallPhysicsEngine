@@ -156,6 +156,9 @@ pub struct MaterialLook {
     pub outline: f32,
     pub outline_colour: [f32; 3],
     pub wet_marks: f32,
+    /// How much the lamps and the spread light light its face past its edge (Water review fixes R6): 0 only
+    /// its edge (as before), 1 its whole lit side, fading the further the light comes through it.
+    pub takes_light: f32,
 }
 
 impl Default for MaterialLook {
@@ -171,6 +174,7 @@ impl Default for MaterialLook {
             outline: 0.0,
             outline_colour: [0.0; 3],
             wet_marks: 0.5,
+            takes_light: 1.0,
         }
     }
 }
@@ -241,6 +245,8 @@ impl Quality {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LightLook {
     pub ambient: f32,
+    /// sRGB, 0 to 1: the colour of the light that is everywhere (white shows every colour as it is).
+    pub ambient_colour: [f32; 3],
     pub bounce: f32,
     pub caustics: f32,
     pub shafts: f32,
@@ -249,7 +255,14 @@ pub struct LightLook {
 
 impl Default for LightLook {
     fn default() -> Self {
-        LightLook { ambient: 1.0, bounce: 0.3, caustics: 1.0, shafts: 0.0, quality: Quality::Good }
+        LightLook {
+            ambient: 1.0,
+            ambient_colour: [1.0; 3],
+            bounce: 0.3,
+            caustics: 1.0,
+            shafts: 0.0,
+            quality: Quality::Good,
+        }
     }
 }
 
@@ -260,6 +273,24 @@ pub enum LampKind {
     Spot,
     Strip,
     Sun,
+    /// Light all round from one point.
+    Point,
+}
+
+/// How a lamp's light fades out to its Reach (`x` the distance over the Reach).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LampFalloff {
+    /// `reach / (reach + distance)`: never quite gone (the light before Reach was a setting).
+    #[default]
+    Gentle,
+    /// Like a real light, bright near it: `(1 - x^4)^2 / (1 + 16 x^2)`.
+    Real,
+    /// `(1 - x^2)^2`.
+    Soft,
+    /// `1 - x`.
+    Linear,
+    /// Even all the way to its Reach.
+    None,
 }
 
 /// A Lamp at one moment.
@@ -276,8 +307,21 @@ pub struct Lamp {
     pub spread: f32,
     /// World px (a Strip's).
     pub length: f32,
+    /// How soft its shadows are (and a Strip's edge), 0 to 1.
     pub softness: f32,
     pub shadows: bool,
+    /// World px (not a Sun's).
+    pub reach: f32,
+    pub falloff: LampFalloff,
+    /// Degrees: how wide a Spot's soft side is.
+    pub cone_edge: f32,
+    /// sRGB, 0 to 1: the colour its shadows take (black: its light is simply blocked).
+    pub shadow_colour: [f32; 3],
+    /// 0 to 1: how much of its light its shadows take.
+    pub shadow_strength: f32,
+    /// The moving part it rides on (its owner number in the solid field), its place and aim given
+    /// as they are at the part's start; `None` stays where it is.
+    pub rides: Option<u16>,
 }
 
 impl Default for Lamp {
@@ -293,6 +337,12 @@ impl Default for Lamp {
             length: 400.0,
             softness: 0.3,
             shadows: true,
+            reach: 600.0,
+            falloff: LampFalloff::Gentle,
+            cone_edge: 9.0,
+            shadow_colour: [0.0; 3],
+            shadow_strength: 1.0,
+            rides: None,
         }
     }
 }
@@ -368,6 +418,10 @@ pub struct Look {
     /// Water seconds (ripples move on it).
     pub time: f32,
     pub finish: FinishLook,
+    /// The box a Sun's light comes into (world lo, hi): the camera's shot. Its ray starts at the
+    /// box's edge on the Sun's side, and comes in through the course's rock it meets there. `None`:
+    /// the course's box.
+    pub sun_from: Option<(Vec2, Vec2)>,
 }
 
 impl Look {

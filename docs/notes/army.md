@@ -148,7 +148,7 @@ Plan: `docs/superpowers/plans/army-mode/part-b-editor.md` (decisions 1 to 38, an
   `setup_of(scene, resolved)` turns the scene into the engine's `Setup` (squads in tree order, disabled ones left
   out) and the squad ids in the same order.
 - **The picture** (`things/army/draw.rs`, `look.rs`): `army_frame(resolved, battle, frame)` draws the battle as
-  sprites (the grass as the background gradient top to bottom, 16 soft patches, the fallen fading out over 20 s,
+  sprites (the ground as the background, the fallen fading out over 20 s,
   shadows, each fighter's marks, arrows rising and landing on their line). The field fills a 9:16 video and stands
   whole in the middle of any other shape. Text and the placing aids never go into the frame.
 - **Refused for now, in plain words**: export (`bpe_cli::NO_ARMY_EXPORT`, in the CLI and greyed in the editor),
@@ -190,3 +190,104 @@ Plan: `docs/superpowers/plans/army-mode/part-b-editor.md` (decisions 1 to 38, an
   Full-size pictures: `LOOK_ONLY=army` (the example setup at 0, 8 and 20 s).
 - **Next** (Aedan tests first): the Mind, then saving a video (lift `NO_ARMY_EXPORT`, `army_frame` is already what a
   video would draw), then sound.
+
+## A bigger field, zoom and pan, and a white ground (as built)
+
+Plan: `docs/superpowers/plans/army-mode/zoom-and-white-ground.md` (decisions 1 to 10). Aedan asked after testing part
+B (2026-12-02) to zoom out for much larger battles and for a plain white-ish ground. **No behaviour changed**: on a
+one-screen field every battle is the same as before (`golden-army.txt` didn't move).
+
+- **Field size** (Battle card, `field_size`, 1 to 10 screens, decimals, default 1; also a drag value on the stage's
+  strip, one undo step a drag): the field is that many screens across and down, keeping 9:16. It grows from the
+  world's middle, so squads keep their world places; a smaller field moves squads in (`fit_squads`).
+- **Engine**: `Setup.field: (f32, f32)` in field units (`Default` is `FIELD`; `mended()` makes a size that isn't a
+  number `FIELD` and keeps it `MIN_FIELD` (40 x 40) to `MAX_FIELD` (2700 x 4800)). Mending middles, squads walking
+  and backing away (`think.rs`), keeping fighters on the field and runners leaving it (`push.rs`) use it; the grids
+  are sized from it (`Grid::new`, cells across = ceil(width / 10) + 2). Speed (container, release): 20,000 fighters
+  in 20 blocks on a ten-screen field, 5.5 ms a step (3x real time); one-screen numbers unchanged.
+- **Kit**: `field::Field { screens }` (`ONE`, `screens()`, `of_scene`, `of_resolved`, `size`, `world`,
+  `to_field`, `to_world`, `fit`) replaces the free `to_field` / `to_world` / `fit` and `FIELD` (callers say which
+  field). `setup_of` sets the setup's field. `draw::army_frame` draws the whole field into the picture
+  (`whole_field(field, video)`: a field of 4 screens a quarter as big); the stage changes `frame.camera` to zoom.
+- **Ground** (`look.rs`): one plain warm white, `GROUND = #EDEBE6`, as a two-stop even blend (the background
+  pass's fast path); no patches. Spear `#6E5A42`, bow `#7A5A30` and arrow `#3B342B` are darker so they show on white.
+  The stage's ghost outline is the side's main colour and the picked squad's box `#22252B` (`style/army.rs`).
+- **Stage zoom and pan** (`field_view.rs`, `stage.rs`, as Water's whole course): `ArmyStage.zoom: Option<Zoom { by,
+  centre, field }>`; the wheel or a pinch zooms about the pointer from 1 (the whole field) to `4 x Field size`
+  (`ZOOM_PER_SCREEN`); a middle drag or Space + drag pans; a double middle-click or **Fit** (on the strip while
+  zoomed) shows the whole field again. `Zoom::kept` keeps the picture all field. The picture's rect never moves; only
+  the renderer's camera does (`FieldView.camera`, in the picture's redraw key). A zoom is let go when the Field size
+  changes or another scene opens. Placing is main-button only and skipped while panning; aids and words are clipped
+  to the picture (a squad's word only when its middle is in it). Space over the field holds like over Water's course
+  (`ArmyStage.over_field`, the shared `water_stage.space_hold` in `app/shortcuts.rs`). The Setup hint adds "Scroll
+  to zoom."
+- **Tests**: bpe-army `setup::tests::a_field_is_mended_and_middles_kept_on_it`, `grid::tests::a_big_field_has_cells_all_over_it`,
+  `push::tests::runners_are_gone_past_the_edge_of_their_field_and_others_kept_on_it`,
+  `behaviour::a_big_field_holds_a_battle_far_past_one_screen`, `speed::a_big_battle_on_the_biggest_field` (ignored);
+  bpe-kit `field::tests` (a bigger field grows from the middle, fits where the battle puts it), `setup::tests::the_field_size_makes_the_battles_field`,
+  `tests::a_smaller_field_moves_squads_in_and_a_bigger_one_keeps_them`, `draw::tests::a_big_field_is_drawn_whole`,
+  `the_ground_is_plain_white`; bpe-studio `field_view::tests` (zoom about the pointer, kept on the field) and
+  `army_mode::tests` (a bigger field in the same picture, wheel zoom and middle pan, double middle-click and Fit, a
+  click on a zoomed field, Field size on the strip is one undo step, Space + drag pans without placing or playing).
+  Full-size pictures: `LOOK_ONLY=army-big` (a field of 4 screens, 1,768 fighters, at 0 and 20 s).
+
+## Part C: fighters on their own (as built)
+
+Spec: `docs/superpowers/specs/2026-12-02-army-own-fighters-design.md`; plan:
+`docs/superpowers/plans/army-mode/part-c-own-fighters.md`; behaviour reference: the playable sketch's `actOwn`,
+`docs/superpowers/plans/army-mode/own-fighters-sketch-sim.js`. Aedan (2026-12-02) found the first build bland and
+picked "each kind its own way" plus a dial per squad. The squads' habits (who attacks whom, when riders wait, go round
+or charge, when archers shoot or keep away) are unchanged; what changed is how each fighter carries them out.
+
+- **The dial** (`SquadSetup.order` 0 to 1, `Squad.order`; mended to 0..1, a NaN is its kind's): Keeps ranks on the
+  Squad card, 0 to 100 %, `keeps_ranks`, default 90 (spearmen's, so part-B squads open at 90 %). Each kind starts at
+  its own (`KindValues.order`: spearmen 0.9, archers 0.45, riders 0.6; `ArmyKind::keeps_ranks()` in percent);
+  `add_squad` writes it. `follow_kinds(scene, before)` (kit) moves a dial to the new kind's when Kind changes and
+  the dial still stands at the old kind's (within 1e-3), else leaves it; the editor runs it in `record_frame` before
+  `fit_squads`, so it is the same undo step. The dial scales how far fighters stray (start and wander `(1 - order) x
+  spacing x 0.8`, the rest band `1.1 x (1 - order) x spacing`), how far they go for an enemy (sight `mix(75, 14,
+  order)`), how much they circle in reach and whether they go round a friend (below 0.75), how they choose an enemy,
+  and whether the squad closes up and turns about (above 0.35).
+- **Each fighter** (`act.rs`, `pick.rs`; the `Fighter` fields are listed there): its own pace (0.88 to 1.12), reaction
+  time (`wit` 0.08 to 0.48 s: when it learns its squad's facing, when it sets off, how often it looks for an enemy),
+  its own enemy (scored by distance, others already on it, how far to its file's side, and a back turned to it), a
+  lunge of 0.26 s (`LUNGE`) settled halfway against the enemy it started at (not settled if that one fell or moved
+  out of reach + 2), a knock along each landed blow (9, 30 for a charge's first, x 0.4 on riders) and a stagger
+  (0.25 s), an archer's own mark (the nearest of three it glances at) and 0.35 s draw, and legs (foot soldiers change
+  velocity at most 70 a second each second; riders turn as they go, can't step sideways, shuffle under 3). Archers
+  with a non-archer within 24 (and over 9) step back alone while the squad still shoots.
+- **The squad's plate** (`think.rs`): its places turn slower the wider and more drilled it is, slow while turning
+  and wait for fighters behind (`lag`); in a fight they hold where the fighters are (`held`) instead of pressing into
+  the enemy, and back up when pushed. A drilled squad (above 0.35) wanting to face more than 2.2 radians away turns
+  about (`dress::about_turn`: its rear rank becomes its front, no place moves more than one spacing).
+- **Ranks close up** (`dress.rs`): after falls (stage e, once per squad that lost someone, not running, above
+  0.35): the living step up in their files, empty files close to the middle, and files are evened out; the front
+  rank's distance from the anchor never changes.
+- **How it fits the engine**: every stage still gathers and then writes. A fighter's deed is its whole new self plus
+  a hit (on someone else), a backfire, an arrow and a strike; hits land after all fighters acted (stage e), summed
+  per fighter and the knock held to 40 (`KNOCK_MOST`; own knocks too). Times are step numbers (`later(n, secs)`).
+  Ties go to the lower fighter number. All chance is the luck hash, with fixed numbers per use (`luck.rs`: 1 to 20).
+- **Drawing** (`draw.rs`, `look.rs`): a lunge carries the marks forward (0.9 field units at its height, riders 1.3,
+  the spear 2.2 more) and riders show a lance (`LANCE #4D4A44`); the struck flash white for 0.16 s (`FLASH`); a
+  drawing archer shows the arrow on its bow; a fighter at rest sways up to 0.1 radians (0.03 drilled) to its own beat;
+  each strike throws 5 orange rays (`SPARK_HIT #F08A1C`) or 3 grey ones (`SPARK_MISS #8A8A8A`) for a quarter of a
+  second (`Battle::strikes()`, kept `STRIKE_SHOWN` = 15 steps).
+- **Where it differs from the sketch**: the sketch changes fighters as it goes; here everything a fighter does lands
+  after the stage. A fighter clears its draw when its squad stops shooting, has an enemy or is crowded (the sketch
+  kept it). The blocked check looks 7.5 around (the sketch's cells). The knock fade is the constant 0.8607 (exp(-9 /
+  60)). Own knocks are held to 40 like hits.
+- **Checks**: `own_tests.rs` (nobody turns in unison, marching fighters keep their own pace, the about turn whole and
+  worn, fighters spread over enemies, ranks close up, nobody is crushed through, riders are horses, the dial changes
+  how far fighters stray, the plate waits and wide blocks turn slower, a lunge at a fallen enemy is not settled, knocks
+  are held, a draw is let go); `dress.rs` tests; `behaviour.rs` adds the longer line folds in and archers step back
+  alone; the first build's rule tests hold unchanged except the march (the gap closes 30 to 50 in 2 s), the lone
+  squad's stray bound and the jump bound (`(speed x 1.12 x 1.25 + 3 + 40) / 60 + body`). Kit: the dial, the Kind
+  rule, `setup_of` passes the order, a strike's rays and flash, a lunge, a drawn bow, the sway. Editor: the inspector
+  shows Keeps ranks; changing Kind moves an untouched dial in one undo step and keeps a touched one.
+  `golden-army.txt` made again (one file for debug and release). The about turn's check allows 3 s for every
+  fighter to face the enemy: a fighter notices within 0.63 s and turns at its kind's 1.6 radians a second.
+- **Speed** (container, release): 600 fighters 0.31 ms a step (53x real time), 1,200 0.63 ms (27x), 2,400 1.25 ms
+  (13x), 4,800 2.31 ms (7x); 20,000 on a ten-screen field 11.6 ms (1.4x). About twice the first build's cost, still
+  within `SLOW_FIGHTERS` (15,000).
+- **Full-size pictures**: `LOOK_ONLY=army` adds `army-moment` (the example's first step with a lunge, a drawn bow and
+  a fresh strike).

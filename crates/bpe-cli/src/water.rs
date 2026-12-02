@@ -108,6 +108,11 @@ pub fn shot_view_following(
     View { lo: centre - shot / 2.0, scale: width as f32 / shot.x, width, height }
 }
 
+/// The world box `view` shows, lo and hi: where a Sun's light comes in from (R3).
+fn seen(view: &View) -> (Vec2, Vec2) {
+    (view.lo, view.lo + Vec2::new(view.width as f32, view.height as f32) / view.scale.max(1e-6))
+}
+
 /// Reads a take's moments by water time, keeping the chunks it read last open.
 pub struct TakeReader {
     dir: PathBuf,
@@ -599,13 +604,14 @@ pub(crate) fn draw_moment(
     (width, height): (u32, u32),
     stop: Option<&AtomicBool>,
 ) -> anyhow::Result<()> {
-    let look = look_of(scene, resolved, tau);
+    let mut look = look_of(scene, resolved, tau);
     let reg = &kit.registry;
     match source {
         Source::Final { reader, shots, parts } => {
             let frames = reader.follow();
             let data = FollowData { frames: &frames, parts, id: reader.print() };
             let view = shot_view_following(scene, reg, tau, (width, height), shots, Some(data));
+            look.sun_from = Some(seen(&view));
             let (frame, ahead) = reader.near(tau)?.context(FRAME_NOT_MADE)?;
             drawing.pose(frame.poses_at(ahead));
             drawing.stored.set(device, queue, &frame.xv, &frame.kinds, &frame.mixes);
@@ -625,6 +631,7 @@ pub(crate) fn draw_moment(
             let summed = run.follow.frames();
             let data = FollowData { frames: &summed[..summed.len().min(run.water.frames() as usize)], parts, id: 0 };
             let view = shot_view_following(scene, reg, tau, (width, height), shots, Some(data));
+            look.sun_from = Some(seen(&view));
             let water = &run.water;
             let ahead = tau - f64::from(water.frames()) / 60.0;
             let poses = water.poses().iter().zip(water.move_speeds()).map(|(p, v)| p.moved_on(*v, ahead as f32));

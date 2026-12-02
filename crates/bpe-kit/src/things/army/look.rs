@@ -1,4 +1,4 @@
-//! How an Army scene looks, the sketch's colours and sizes: grass with soft patches, fighters as
+//! How an Army scene looks, the sketch's colours and sizes: a plain white-ish ground, fighters as
 //! clean marks in their side's colour, arrows as short streaks, the fallen as flat darker marks
 //! that fade. Colours are sRGB with straight alpha; [`linear`] turns one into what a sprite takes.
 //! The editor's stage paints its aids (the ghost, the squads' words) in these same colours.
@@ -8,12 +8,8 @@ use bpe_army::Side;
 /// An sRGB colour with straight alpha, 0 to 255 each.
 pub type Rgba = [u8; 4];
 
-/// The grass at the top of the field and at its bottom.
-pub const GROUND_TOP: Rgba = [0x44, 0x57, 0x3a, 0xff];
-pub const GROUND_BOTTOM: Rgba = [0x34, 0x45, 0x2b, 0xff];
-/// The ground's patches: lighter and darker grass.
-pub const PATCH_LIGHT: Rgba = [170, 190, 120, 26];
-pub const PATCH_DARK: Rgba = [20, 35, 18, 36];
+/// The ground: one plain warm white (Aedan, 2026-12-02: "a blank white-ish color for now").
+pub const GROUND: Rgba = [0xed, 0xeb, 0xe6, 0xff];
 
 /// A side's colours: its fighters, a lighter one for words and outlines, a darker one for the
 /// fallen.
@@ -37,11 +33,23 @@ pub fn side_look(side: Side) -> SideLook {
     }
 }
 
-/// A rider's horse, a spear, a bow, an arrow.
+/// A rider's horse, a spear, a bow, an arrow: dark enough to show on the white ground.
 pub const HORSE: Rgba = [0x6b, 0x4a, 0x2e, 0xff];
-pub const SPEAR: Rgba = [0xd8, 0xd2, 0xc0, 0xff];
-pub const BOW: Rgba = [0xd8, 0xc4, 0x9a, 0xff];
-pub const ARROW: Rgba = [0xef, 0xe6, 0xc8, 0xff];
+pub const SPEAR: Rgba = [0x6e, 0x5a, 0x42, 0xff];
+pub const BOW: Rgba = [0x7a, 0x5a, 0x30, 0xff];
+pub const ARROW: Rgba = [0x3b, 0x34, 0x2b, 0xff];
+/// A rider's lance, shown while it lunges.
+pub const LANCE: Rgba = [0x4d, 0x4a, 0x44, 0xff];
+/// A struck fighter's flash (its alpha is worked out as it fades).
+pub const FLASH: Rgba = [0xff, 0xff, 0xff, 0xff];
+/// The short rays where a strike lands, and where one misses.
+pub const SPARK_HIT: Rgba = [0xf0, 0x8a, 0x1c, 0xff];
+pub const SPARK_MISS: Rgba = [0x8a, 0x8a, 0x8a, 0xff];
+/// How long a struck fighter flashes, in seconds, and how strong the flash is at most.
+pub const FLASH_FOR: f32 = 0.16;
+pub const FLASH_ALPHA: f32 = 0.85;
+/// How long a strike's rays last, in seconds.
+pub const SPARK_FOR: f32 = 0.25;
 /// A fighter's and an arrow's shadow, and the light on a fighter's top.
 pub const SHADOW: Rgba = [0, 0, 0, 77];
 pub const HIGHLIGHT: Rgba = [0xff, 0xff, 0xff, 61];
