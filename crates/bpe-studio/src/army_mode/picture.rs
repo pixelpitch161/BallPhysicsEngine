@@ -1,12 +1,13 @@
 //! The battle on the Army stage: drawn into a frame (`bpe_kit::things::army::draw`) and through the
-//! renderer the videos use, at the stage's size on screen, into a texture egui shows. Drawn again
-//! only when what it shows changes.
+//! renderer the videos use, at the stage's size on screen, into a texture egui shows, whole or
+//! zoomed in (the frame's camera is the stage's). Drawn again only when what it shows changes.
 
 use std::hash::{Hash, Hasher};
 
 use bpe_army::Battle;
 use bpe_core::{Resolved, Settings};
 use bpe_gfx::{Frame, Renderer, wgpu};
+use bpe_runtime::CameraView;
 use eframe::egui::{self, Rect, pos2};
 
 use crate::style;
@@ -29,8 +30,10 @@ impl ArmyPicture {
     }
 }
 
-/// Shows `battle` (of setup `generation`) over the picture's rect `rect`, drawing it first if it
-/// changed. Without a graphics card (tests) the rect is the plain grass.
+/// Shows `battle` (of setup `generation`) over the picture's rect `rect`, seen by `camera` (the
+/// whole field, or the stage's zoom), drawing it first if it changed. Without a graphics card
+/// (tests) the rect is the plain ground.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &egui::Ui,
     picture: &mut Option<ArmyPicture>,
@@ -39,6 +42,7 @@ pub fn show(
     battle: &Battle,
     generation: u64,
     rect: Rect,
+    camera: CameraView,
 ) {
     let painter = ui.painter_at(rect);
     let Some(render) = render else {
@@ -71,9 +75,11 @@ pub fn show(
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (generation, battle.step_no(), width, height, video, s.bloom.to_bits(), s.exposure.to_bits()).hash(&mut h);
+    (camera.zoom.to_bits(), camera.center.x.to_bits(), camera.center.y.to_bits()).hash(&mut h);
     let key = h.finish();
     if picture.drawn != Some(key) {
         bpe_kit::things::army::draw::army_frame(resolved, battle, &mut picture.frame);
+        picture.frame.camera = camera;
         picture.renderer.render(device, &render.queue, &picture.frame);
         picture.drawn = Some(key);
     }

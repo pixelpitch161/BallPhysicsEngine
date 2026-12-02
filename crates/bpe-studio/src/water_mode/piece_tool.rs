@@ -17,8 +17,13 @@ use crate::style;
 
 /// How near (screen points) a corner must come to another solid's corner to snap to it.
 pub const SNAP_REACH: f32 = 10.0;
-/// A palette button's side.
-const SWATCH: f32 = 26.0;
+/// A palette button: its width (room for the longest name), its height, and the part of it the
+/// piece's outline takes, over its name (R5).
+const SWATCH_W: f32 = 42.0;
+const SWATCH_H: f32 = 30.0;
+const SWATCH_PICTURE: f32 = 17.0;
+/// The size of the name under a swatch.
+const SWATCH_NAME: f32 = 9.5;
 
 /// The next piece to place: the editor's own (not saved with the scene).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,11 +77,14 @@ pub fn label(kind: PieceKind) -> &'static str {
     }
 }
 
-/// The strip while Piece is in hand: the palette, Turn, Flip and Cuts.
+/// The strip while Piece is in hand: the palette (each piece's outline over its name), Turn, Flip
+/// and Cuts.
 pub fn strip(ui: &mut Ui, brush: &mut PieceBrush) {
+    let gap = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = 3.0;
     for kind in PALETTE {
         let on = brush.kind == kind;
-        let (rect, response) = ui.allocate_exact_size(vec2(SWATCH, SWATCH), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(vec2(SWATCH_W, SWATCH_H), Sense::click());
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label(kind)));
         let fill = if on {
             style::TEXT
@@ -87,11 +95,16 @@ pub fn strip(ui: &mut Ui, brush: &mut PieceBrush) {
         };
         ui.painter().rect_filled(rect, 3.0, fill);
         let ink = if on { style::ON_LIGHT } else { style::TEXT };
-        swatch(ui.painter(), rect.shrink(4.0), kind, ink);
+        let picture = Rect::from_min_size(rect.min, vec2(rect.width(), SWATCH_PICTURE));
+        swatch(ui.painter(), picture.shrink2(vec2(8.0, 3.0)), kind, ink);
+        let name = egui::FontId::proportional(SWATCH_NAME);
+        let under = egui::pos2(rect.center().x, rect.bottom() - 2.0);
+        ui.painter().text(under, egui::Align2::CENTER_BOTTOM, label(kind), name, ink);
         if response.on_hover_text(label(kind)).clicked() {
             brush.kind = kind;
         }
     }
+    ui.spacing_mut().item_spacing.x = gap;
     ui.add_space(8.0);
     let label = ui.label(RichText::new("Turn").color(style::MUTED));
     ui.add(egui::DragValue::new(&mut brush.turn_deg).range(-360.0..=360.0).speed(1.0).suffix("°"))

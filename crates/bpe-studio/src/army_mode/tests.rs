@@ -8,7 +8,7 @@ use crate::app::Studio;
 use crate::style;
 use bpe_army::{Kind, Side};
 use bpe_core::ThingId;
-use bpe_kit::things::army::{self, SQUAD, add_squad, fit, to_field, to_world};
+use bpe_kit::things::army::{self, Field, SQUAD, add_squad};
 use eframe::egui::{self, Pos2};
 use egui_kittest::{Harness, kittest::Queryable};
 use glam::Vec2;
@@ -35,6 +35,15 @@ fn harness<'a>(studio: Studio) -> Harness<'a, Studio> {
     h
 }
 
+/// A place on a one-screen field in world units, and back.
+fn to_world(at: Vec2) -> Vec2 {
+    Field::ONE.to_world(at)
+}
+
+fn fit(kind: Kind, wide: u32, deep: u32, at: Vec2) -> Vec2 {
+    Field::ONE.fit(kind, wide, deep, at)
+}
+
 fn has(h: &Harness<Studio>, label: &str) -> bool {
     h.query_all_by_label(label).next().is_some()
 }
@@ -50,7 +59,7 @@ fn squads(studio: &Studio) -> Vec<ThingId> {
 
 /// A squad's place on the field.
 fn field_place(studio: &Studio, id: ThingId) -> Vec2 {
-    to_field(studio.scene.things[&id].transform.position)
+    Field::of_scene(&studio.scene).to_field(studio.scene.things[&id].transform.position)
 }
 
 fn button(h: &mut Harness<Studio>, at: Pos2, pressed: bool) {
@@ -354,4 +363,207 @@ fn the_winner_is_named() {
     run_until_shown(&mut h);
     let words = super::stage::outcome_words(battle.outcome().unwrap());
     assert!(has(&h, &words), "{words} shows");
+}
+
+// The bigger field, zoom and pan.
+
+fn wheel(h: &mut Harness<Studio>, at: Pos2, dy: f32) {
+    h.hover_at(at);
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, dy),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    // (The wheel's turn is spread over the next frames.)
+    h.run_steps(40);
+}
+
+fn middle(h: &mut Harness<Studio>, at: Pos2, pressed: bool) {
+    let button = egui::PointerButton::Middle;
+    h.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE });
+    h.step();
+}
+
+fn space(h: &mut Harness<Studio>, pressed: bool, repeat: bool) {
+    let (key, modifiers) = (egui::Key::Space, egui::Modifiers::NONE);
+    h.event(egui::Event::Key { key, physical_key: None, pressed, repeat, modifiers });
+    h.step();
+}
+
+/// An empty Army scene whose field is `screens` screens across.
+fn army_of(screens: f64) -> Studio {
+    let mut studio = Studio::headless_army();
+    let card = studio.scene.card_mut(ThingId::ROOT, bpe_core::SlotId::Battle).unwrap();
+    card.params.set("field_size", bpe_core::Value::Number(screens));
+    studio.scene_changed();
+    studio
+}
+
+fn view(h: &Harness<Studio>) -> super::field_view::FieldView {
+    h.state().army_stage.view.expect("the stage was drawn")
+}
+
+/// [`harness`] with the editor's keys read each frame, as the app reads them before the stage.
+fn harness_with_keys<'a>(studio: Studio) -> Harness<'a, Studio> {
+    let mut h = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(1.0 / 60.0)
+        .allow_missing_glyphs()
+        .with_context_setup(style::apply)
+        .build_ui_state(
+            |ui, studio: &mut Studio| {
+                let before = studio.scene.clone();
+                studio.shortcuts(ui.ctx());
+                egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| stage(ui, studio));
+                studio.record_frame(before);
+            },
+            studio,
+        );
+    h.run_ok();
+    h
+}
+
+#[test]
+fn a_bigger_field_shows_whole_in_the_same_picture() {
+    let one = harness(Studio::headless_army());
+    let mut four = harness(army_of(4.0));
+    assert_eq!(view(&one).picture, view(&four).picture);
+    assert!((view(&four).unit() - view(&one).unit() / 4.0).abs() < 1e-4);
+    assert!(!has(&four, "Fit"), "nothing to fit: the whole field shows");
+    // A click near the picture's bottom-right corner drops a fighter far past one screen.
+    let corner = view(&four).picture.max - egui::vec2(20.0, 20.0);
+    let want = view(&four).to_field(corner);
+    assert!(want.x > 1000.0 && want.y > 1800.0, "{want}");
+    click_at(&mut four, corner);
+    let found = squads(four.state());
+    assert_eq!(found.len(), 1);
+    assert!(field_place(four.state(), found[0]).distance(want) < 0.5);
+    let setup = four.state().army_run.setup.clone().unwrap();
+    assert_eq!(setup.field, (1080.0, 1920.0));
+    assert!((Vec2::new(setup.squads[0].x, setup.squads[0].y) - want).length() < 0.5);
+}
+
+/// The wheel zooms about the pointer (the world point under it stays there), a middle drag pans, and
+/// a double middle-click or Fit shows the whole field again.
+#[test]
+fn the_wheel_zooms_the_field_about_the_pointer_and_a_middle_drag_pans_it() {
+    let mut h = harness(army_of(3.0));
+    let whole = view(&h);
+    let at = whole.picture.center() + egui::vec2(40.0, 150.0);
+    let held = whole.to_world(at);
+    wheel(&mut h, at, 600.0);
+    let zoomed = view(&h);
+    assert!(h.state().army_stage.zoom.is_some_and(|z| z.zoomed()));
+    assert!(zoomed.unit() > whole.unit() * 2.0, "{} then {}", whole.unit(), zoomed.unit());
+    assert!(
+        zoomed.to_world(at).distance(held) < 1.0,
+        "the point under the pointer stays: {held} {}",
+        zoomed.to_world(at)
+    );
+    assert_eq!(zoomed.picture, whole.picture, "the picture never moves");
+    assert!(zoomed.field.contains_rect(zoomed.picture), "it is all field");
+    assert!(has(&h, "Fit"));
+    // A middle drag moves the field with the pointer, and places nothing.
+    h.hover_at(at);
+    h.step();
+    middle(&mut h, at, true);
+    for k in 1..=5 {
+        h.event(egui::Event::PointerMoved(at + egui::vec2(0.0, -10.0 * k as f32)));
+        h.step();
+    }
+    middle(&mut h, at + egui::vec2(0.0, -50.0), false);
+    h.run_ok();
+    let panned = view(&h);
+    assert!(panned.to_world(at + egui::vec2(0.0, -50.0)).distance(held) < 1.0, "the field moved with it");
+    assert!(squads(h.state()).is_empty(), "a pan places nothing");
+    // A double middle-click shows the whole field again.
+    for _ in 0..2 {
+        middle(&mut h, at, true);
+        middle(&mut h, at, false);
+    }
+    h.run_ok();
+    assert_eq!(h.state().army_stage.zoom, None);
+    assert_eq!(view(&h), whole);
+    // And so does Fit.
+    wheel(&mut h, at, 600.0);
+    assert!(h.state().army_stage.zoom.is_some());
+    h.query_all_by_label("Fit").next().expect("Fit shows when zoomed").click();
+    h.run_ok();
+    assert_eq!(h.state().army_stage.zoom, None);
+    assert!(!has(&h, "Fit"));
+}
+
+#[test]
+fn a_click_on_a_zoomed_field_places_the_fighter_under_the_pointer() {
+    let mut h = harness(army_of(2.0));
+    let at = view(&h).picture.center() + egui::vec2(-60.0, 80.0);
+    wheel(&mut h, at, 500.0);
+    let zoomed = view(&h);
+    assert!(h.state().army_stage.zoom.is_some());
+    let p = zoomed.picture.center() + egui::vec2(30.0, -40.0);
+    let want = zoomed.to_field(p);
+    click_at(&mut h, p);
+    let found = squads(h.state());
+    assert_eq!(found.len(), 1);
+    assert!(field_place(h.state(), found[0]).distance(want) < 0.5);
+    // A drag lays out a squad as big as the drag in field units: zoomed in, a short drag is a small squad.
+    let (from, to) =
+        (zoomed.picture.center() + egui::vec2(-120.0, 100.0), zoomed.picture.center() + egui::vec2(0.0, 130.0));
+    let size = zoomed.to_field(to) - zoomed.to_field(from);
+    drag(&mut h, from, to);
+    let found = squads(h.state());
+    assert_eq!(found.len(), 2);
+    let card = army::squad_card(&h.state().scene, found[1]);
+    assert_eq!((card.wide, card.deep), squad_size(Kind::Spearmen, size));
+}
+
+#[test]
+fn the_field_size_on_the_strip_is_one_undo_step_and_shows_the_whole_field() {
+    let (studio, id) = with_squad(Vec2::new(135.0, 240.0));
+    let mut h = harness(studio);
+    let at = view(&h).picture.center();
+    wheel(&mut h, at, 400.0);
+    assert!(h.state().army_stage.zoom.is_some());
+    let undo = h.state().history.undo.len();
+    let size = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Field size").rect();
+    drag(&mut h, size.center(), size.center() + egui::vec2(60.0, 0.0));
+    let field = Field::of_scene(&h.state().scene);
+    assert!(field.screens > 2.5 && field.screens < 5.5, "{}", field.screens);
+    assert_eq!(h.state().history.undo.len(), undo + 1, "one undo step");
+    assert_eq!(h.state().army_stage.zoom, None, "the whole bigger field shows");
+    // The squad keeps its place in the world: the middle of the bigger field. The battle's setup follows.
+    assert!(field_place(h.state(), id).distance(field.size() / 2.0) < 1e-3);
+    assert_eq!(h.state().army_run.setup.as_ref().unwrap().field, (field.size().x, field.size().y));
+    assert!(h.state_mut().undo());
+    h.run_ok();
+    assert_eq!(Field::of_scene(&h.state().scene), Field::ONE);
+}
+
+/// Over the field, Space held with a drag pans it and leaves the playing and the squads alone; Space
+/// alone still plays or pauses, on its release.
+#[test]
+fn space_and_a_drag_pans_the_field_without_placing_or_playing() {
+    let mut h = harness_with_keys(army_of(3.0));
+    let at = view(&h).picture.center();
+    wheel(&mut h, at, 600.0);
+    let held = view(&h).to_world(at);
+    let playing = h.state().playing;
+    space(&mut h, true, false);
+    button(&mut h, at, true);
+    for k in 1..=5 {
+        h.event(egui::Event::PointerMoved(at + egui::vec2(0.0, -10.0 * k as f32)));
+        space(&mut h, true, true);
+    }
+    button(&mut h, at + egui::vec2(0.0, -50.0), false);
+    space(&mut h, false, false);
+    h.run_steps(2);
+    assert_eq!(h.state().playing, playing);
+    assert!(view(&h).to_world(at + egui::vec2(0.0, -50.0)).distance(held) < 1.0, "the field moved with it");
+    assert!(squads(h.state()).is_empty(), "a pan places nothing");
+    space(&mut h, true, false);
+    space(&mut h, false, false);
+    assert_eq!(h.state().playing, !playing, "Space alone plays or pauses on its release");
 }

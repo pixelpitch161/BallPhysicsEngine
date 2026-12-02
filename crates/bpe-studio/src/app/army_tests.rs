@@ -350,7 +350,7 @@ fn a_squad_made_wider_next_to_the_edge_is_moved_in_with_the_same_edit() {
     studio.scene.things.get_mut(&blue).unwrap().transform.position = glam::Vec2::new(500.0, 600.0);
     studio.scene.card_mut(blue, SlotId::Squad).unwrap().params.set("wide", Value::Int(100));
     studio.record_frame(before);
-    let at = bpe_kit::things::army::to_field(studio.scene.things[&blue].transform.position);
+    let at = bpe_kit::things::army::Field::ONE.to_field(studio.scene.things[&blue].transform.position);
     assert!((at.x - 135.0).abs() < 1e-3, "too wide for the field: in its middle across, {at}");
     let setup = studio.army_run.setup.as_ref().unwrap();
     assert!((setup.squads[0].x - at.x).abs() < 1e-3, "kept where the battle shows it");
