@@ -2748,9 +2748,10 @@ Nothing in `bpe-studio` or the physics changed.
   a few levels at most. Sheets: project files `ballphysics/water-fixes/r6-pictures/`.
 - Speed (`look_speed_with_rock`: two lit rooms in rock, a pool, Best, half size, 6,651 drops), on the cloud's
   software card in release: 458 ms a picture with the rock taking light, 304 ms with its Takes light 0 (about what
-  it cost before R6): half as much again, nearly all the face's marches in the rock round the rooms. The owner's
-  card's number is in the card job's timing step (it runs this measure) from the one card check on main after the
-  water fixes.
+  it cost before R6): half as much again, nearly all the face's marches in the rock round the rooms. On the owner's
+  card (the card job's timing step, which runs this measure; PR #267's run): 4.3 ms a picture with the rock taking
+  light, 3.0 ms with Takes light 0. Every other test that draws passed on the card; only the pinned water look
+  pictures (`golden-water-looks.txt`) moved, as expected, to be refreshed in the card check on main.
 
 ### Known, left for later
 

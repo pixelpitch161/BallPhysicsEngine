@@ -155,5 +155,6 @@ Built as planned (decisions 1 to 7), then changed after the first full-size pict
   (a 40 px wall's far edge about half). Test 13 reads its walled chamber on the back for that reason.
 - **Looks**: Neon's Material `#12101e` to `#48405c`; Molten's Basalt `#241c1a` / `#0e0a09` to `#3a2c26` /
   `#17110f`; every Takes light 1; Lamp-lit rock unchanged.
-- **Speed**: see the notes' "Measured". The owner's card's number comes from the card job's timing step (it now runs
-  `look_speed_with_rock`) in the one card check on main after the water fixes.
+- **Speed** (`look_speed_with_rock`, Best, half size): the cloud's software card 458 ms a picture with the rock taking
+  light, 304 ms with Takes light 0; the owner's card 4.3 ms and 3.0 ms (the card job's timing step, which now runs
+  it).
