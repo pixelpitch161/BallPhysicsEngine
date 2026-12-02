@@ -124,3 +124,69 @@ across the field's 270 units (spacing 5.2, 6.4, 8.5), and the engine turns every
 the start, so a block's extent depends on that facing. A block that doesn't fit is squeezed onto the field by the
 engine (fighters kept at the edge, the push spreading them over a few steps), which looks crowded; part B decides
 whether to cap Wide per kind or move blocks in. Hand-over: `/mnt/project-files/ballphysics/army-mode/part-a-handover.md`.
+
+## Part B: Army scenes in the editor (as built)
+
+Plan: `docs/superpowers/plans/army-mode/part-b-editor.md` (decisions 1 to 38, and its "As built").
+
+- **The scene kind** (`bpe-core`): `SimKind::Army` (`a_scene()` gives "an Army scene" for sentences), two cards
+  `SlotId::Battle` (the root's) and `SlotId::Squad` (`ARMY_ORDER`), shown only in an Army scene; Look, Shader and
+  Grade are never an Army scene's. Scene files are format 14. `EditError::WrongScene` says "An Army scene can't have
+  a ...". Things in an Army scene: Scene settings, Camera (it offers nothing there), Squad, Folder.
+- **The kit** (`bpe-kit/src/things/army/`, `modules/army/`): the Squad thing (`army_squad`, no settings of its own),
+  the Battle card (`army.battle`: Luck 1..999999, Squads can run away, off) and the Squad card (`army.squad`: Side,
+  Kind, Wide 1..100, Deep 1..50). `new_army_scene` (settings with Battle, 60 s, the camera; no squads),
+  `add_squad` (named "Blue spearmen", "Blue spearmen 2", and fitted), `name_and_fit`, `fit_squads` (every squad
+  moved in so its whole block is on the field; the editor runs it on each recorded edit, so a squad is never kept
+  where the battle doesn't show it). `field.rs`: the field is the 1080 x 1920 screen, 4 world units a field unit
+  (`to_field`, `to_world`, `fit`: moved in from an edge, never with its middle nearer one than 8 field units
+  (`field::EDGE`, as the battle's `Setup::mended` has it), or in the middle along a side it is too big for; a test
+  pins `fit` to the battle's own places). Fitting is sticky: a squad made wider and narrower again stays moved in.
+  **Wide against the field** (part A's question): Wide stays 1 to 100 for every kind; a block wider than the field
+  stands in its middle across, and the battle squeezes it on (it looks crowded). A block turned at the start to face
+  a diagonal enemy may still reach past an edge for the same reason.
+  `setup_of(scene, resolved)` turns the scene into the engine's `Setup` (squads in tree order, disabled ones left
+  out) and the squad ids in the same order.
+- **The picture** (`things/army/draw.rs`, `look.rs`): `army_frame(resolved, battle, frame)` draws the battle as
+  sprites (the grass as the background gradient top to bottom, 16 soft patches, the fallen fading out over 20 s,
+  shadows, each fighter's marks, arrows rising and landing on their line). The field fills a 9:16 video and stands
+  whole in the middle of any other shape. Text and the placing aids never go into the frame.
+- **Refused for now, in plain words**: export (`bpe_cli::NO_ARMY_EXPORT`, in the CLI and greyed in the editor),
+  Grade (greyed, and the editor leaves Grade mode with `NO_ARMY_GRADE`), videos (`NO_ARMY_VIDEO`: not kept, and a
+  new video from an Army scene starts empty), pictures, songs and fonts dropped (`NO_ARMY_DROPS`), keyframes (the
+  timeline says why). No sound: `has_sound` is false for any scene but Balls.
+- **The editor** (`bpe-studio/src/army_mode/`): `Studio::army()`, `balls()`; `Centre::Army` shows the stage. The
+  chooser has a third tile, Army (one step: a name and Create Army scene). The toolbar shows an "Army scene" chip and
+  the **Show what squads are doing** switch (the editor's own, never in a video); no grid. The inspector shows a
+  squad's Position only (no turn, no riding), the Battle and Squad cards have no Remove, and nothing can be keyed.
+- **The stage** (`stage.rs`): a strip (Side: Blue | Red, Spearmen | Archers | Riders, Back to setup when a battle
+  shows; under them one line of what is happening, cut short rather than wrapped so the field never moves), then
+  the field as the video shows it. **Setup** is the playhead at the start and not playing: only then is a click a
+  fighter, a drag a squad as big as the drag (`placing.rs`: past 5 field units; Wide and Deep from the drag's size
+  over the kind's spacing), a press on a squad picks it and a drag moves it (fitted, one undo step), and Escape
+  lets a drag go with no change. The picked squad has a dashed white box; the ghost shows the would-be fighters and
+  "9 × 3 = 27 spearmen".
+- **The battle job** (`run.rs`): `ArmyRun` holds the setup the scene makes (followed on every change, even during a
+  drag, before the held-runs check), its start (`Battle::new`, drawn in Setup and used to hit-test squads) and,
+  once the playhead leaves the start, a `BattleJob`: a low-priority thread with the `Setup` alone, stepping towards
+  the step asked for in 40 ms stretches and publishing a clone; asked for an earlier step it starts again from the
+  setup (a battle always replays the same). Any change to the setup drops the job and goes back to Setup; a rename,
+  the length, bloom or exposure leave the battle where it is. The playhead waits for the job (`army_next` and
+  `next_time`: at most `LEAD` = 6 steps past the last step shown, never past the video's end), and asks the job for
+  the very step it lands on (asked for a later step and then an earlier one, the job would replay from the start).
+  So a big battle plays slower and the window never waits (the job copies a battle before it takes the lock). When
+  the battle shown is more than the lead from the playhead either way, the field says "Working out the battle…
+  12 s". Step 0 always shows the start. Opening any other scene drops the job.
+- **The words** (`status.rs`): "Place squads on both sides to see a fight.", "Setup. Blue 85, Red 98." (with "This
+  many may play slower than real time." past `SLOW_FIGHTERS` = 15,000 fighters or `SLOW_SQUADS` = 2,500 squads, from
+  part A's measurements, which match on Aedan's PC: 4,800 fighters in two blocks take about 1 ms a step), "Fighting.
+  Blue 181, Red 72. 8 s.", "Paused. …", "Blue won." / "Red won." / "Nobody is left.", and "The video ended before the
+  fight was over. Make the video longer to see the end." Over the field: each squad's one word with Show what squads
+  are doing on, and the winner.
+- **Tests**: `bpe-kit` `things::army` and `modules::army`; `bpe-studio` `app::army_tests`, `army_mode::tests`,
+  `army_mode::run`, `army_mode::placing`, `army_mode::status`,
+  `inspector::tests::the_inspector_shows_only_what_an_army_scene_has`,
+  `water_mode::chooser::tests::army_is_one_click_and_create`; `bpe-cli` `an_army_scene_is_refused_in_plain_words`.
+  Full-size pictures: `LOOK_ONLY=army` (the example setup at 0, 8 and 20 s).
+- **Next** (Aedan tests first): the Mind, then saving a video (lift `NO_ARMY_EXPORT`, `army_frame` is already what a
+  video would draw), then sound.

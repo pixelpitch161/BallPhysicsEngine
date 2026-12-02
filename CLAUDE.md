@@ -8,7 +8,7 @@ TikTok, Reels and Shorts. The owner is a music producer on Windows 11 who is not
 | --- | --- |
 | Editor crate / binary | `bpe-studio` / `ball-studio-next` |
 | Command-line renderer | `bpe-cli` / `bpe-render-next` |
-| Scenes | the editor opens on the Balls or Water chooser; Balls gives a blank project (Scene settings + Camera), Water a Water scene (`docs/notes/water.md`); built-in scenes open from the Scenes window (`bpe-kit/src/library/`) |
+| Scenes | the editor opens on the Balls, Water or Army chooser; Balls gives a blank project (Scene settings + Camera), Water a Water scene (`docs/notes/water.md`), Army an empty Army scene (`docs/notes/army.md`); built-in scenes open from the Scenes window (`bpe-kit/src/library/`) |
 | Area notes | `docs/notes/` (one file per area, the detail this guide leaves out) |
 
 The shipped `bin\ball-studio.exe` on the owner's PC is built from **`bpe-studio`** (`-p bpe-studio`), even though
@@ -68,7 +68,7 @@ Each area's detailed notes are in `docs/notes/`; its design is in `docs/superpow
 | Liquid thing (GPU liquid, fill and pours, colour mixing, walls band, drops drawn from the card) | `liquid.md` | `specs/2026-11-17-liquid-thing-design.md`, `plans/liquid/` |
 | Video arrangement (several scenes in one video, transitions, the mix) | `video.md` | `specs/2026-11-24-video-arrangement-design.md`, `plans/video/` |
 | Water mode (a scene is Balls or Water, the chooser, Water things and cards, the Water stage) | `water.md` | `specs/2026-11-24-water-mode-design.md`, `plans/water-mode/`; the December review's fixes: `specs/2026-12-01-water-review-fixes-design.md`, `plans/water-fixes/` |
-| Army mode (a scene of squads that fight on their own; the `bpe-army` engine) | `army.md` | `specs/2026-12-01-army-first-build-design.md`, `plans/army-mode/` |
+| Army mode (a scene of squads that fight on their own; the `bpe-army` engine; Army scenes in the editor) | `army.md` | `specs/2026-12-01-army-first-build-design.md`, `plans/army-mode/` |
 | Checks, picture tests, this guide | this file, `checks.md` (CI layout, focused test runs) | `plans/2026-11-08-safety-nets-lean-guide.md`, `plans/2026-11-21-faster-checks.md` |
 
 ## Crate map
@@ -91,7 +91,7 @@ Dependencies go bottom to top. `docs/notes/engine.md`, `sound.md` and `editor.md
   (part 2b; `docs/notes/water.md`, parts 2a, C1, C3, C2, 2b).
 - `bpe-army`: Army mode's own battle engine, on the processor: a `Setup` of squads (spearmen, archers, riders; Blue
   and Red) becomes a `Battle` that steps itself at 60 steps a second in field units (270 x 480), the same on every
-  computer (`docs/notes/army.md`). Not wired into the program yet (Army part B).
+  computer (`docs/notes/army.md`). The editor's Army scenes play it on a thread of their own (part B).
 - `bpe-kit`: every plugin: one folder per thing kind in `src/things/`, per card kind in `src/modules/`, rule blocks
   in `src/rules/`, the text engine in `src/text/`, paint and gradients in `src/paint/`, starting cards in
   `starters.rs`, test scenes in `scenes.rs`.

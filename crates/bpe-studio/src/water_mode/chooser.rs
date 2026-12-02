@@ -42,7 +42,12 @@ impl NewScene {
     /// An empty Army scene.
     #[cfg(test)]
     pub fn army() -> Self {
-        Self { sim: SimKind::Army, look: ReadyLook::Plain, name: bpe_kit::things::army::NEW_NAME.into() }
+        Self {
+            sim: SimKind::Army,
+            look: ReadyLook::Plain,
+            room: StartingRoom::AllRock,
+            name: bpe_kit::things::army::NEW_NAME.into(),
+        }
     }
 }
 
