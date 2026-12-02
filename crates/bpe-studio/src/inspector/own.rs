@@ -206,6 +206,7 @@ pub(super) fn own_grid(
         vary: vary.as_ref(),
         offers: Some(&offers),
         rails: None,
+        knobs: None,
     };
     let out = settings_grid(ui, grid, defs, get, &grid_cx);
     fold_groups(inspector, (id, None), &out.folds);

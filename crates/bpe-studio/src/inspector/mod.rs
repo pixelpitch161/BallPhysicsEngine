@@ -117,6 +117,8 @@ mod header;
 mod own;
 mod physics;
 mod placement;
+/// A Water Pour's flow presets.
+mod sand_presets;
 mod slots;
 mod surface;
 #[cfg(test)]
@@ -124,7 +126,6 @@ mod tests;
 /// A Water Liquid's Use a liquid menu.
 mod use_liquid;
 mod water_lamp;
-/// A Water Pour's flow presets.
 mod water_pour;
 
 use edits::*;
@@ -303,6 +304,9 @@ pub fn show(
         }
         if thing.kind == bpe_kit::things::water::POUR {
             water_pour::presets(ui, (scene, reg), id, time, &mut edits);
+        }
+        if thing.kind == bpe_kit::things::sand::SAND {
+            sand_presets::start_from(ui, (scene, reg), id, time, &mut edits);
         }
         ui.add_space(6.0);
 

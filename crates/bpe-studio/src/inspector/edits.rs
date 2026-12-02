@@ -86,6 +86,10 @@ pub(crate) enum Edit {
     /// A ready-made flow's Width, Speed and Rate put on every selected Water Tap (keys at the
     /// playhead where keyed), as an undo step of its own (Water review fixes R5).
     PourPreset(bpe_kit::modules::water::PourPreset),
+    /// A preset's or saved feel's six knobs (Grain size, Size mix, Corners, Grip, Rolling, Bounce)
+    /// put on every selected Sand (keys at the playhead where keyed), as an undo step of its own
+    /// (Sand S2).
+    SandPreset(bpe_sand::SandKind),
 }
 
 /// Where thing `id`'s Picture setting is: `None` for its own, else the first of its cards that has
@@ -255,6 +259,20 @@ pub(super) fn apply(
                     }
                     for (key, n) in [("width", width), ("speed", speed), ("rate", rate)] {
                         let a = Address::on(t, SlotId::Main, key);
+                        any |= set_or_key(scene, reg, &a, Value::Number(n.into()), time, &mut inspector.keyed_edit);
+                    }
+                }
+                inspector.own_step |= any;
+                any
+            }
+            Edit::SandPreset(kind) => {
+                let mut any = false;
+                for t in reached(scene, selected, id, None) {
+                    if scene.things.get(&t).is_none_or(|th| th.kind != bpe_kit::things::sand::SAND) {
+                        continue;
+                    }
+                    for (slot, key, n) in super::sand_presets::knobs_of(&kind) {
+                        let a = Address::on(t, slot, key);
                         any |= set_or_key(scene, reg, &a, Value::Number(n.into()), time, &mut inspector.keyed_edit);
                     }
                 }

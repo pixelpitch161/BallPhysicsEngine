@@ -279,6 +279,7 @@ pub(super) fn grid(
         vary: None,
         offers: Some(&offers),
         rails,
+        knobs: None,
     };
     let out = settings_grid(ui, ("grade panel", id.0), defs, get, &cx);
     for (key, value) in out.changes {
