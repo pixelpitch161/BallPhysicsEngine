@@ -197,3 +197,47 @@ fn handing_work_on_and_saved_strips_keep_the_picture() {
         }
     });
 }
+
+#[test]
+fn the_picture_copied_into_a_texture_is_the_srgb_picture() {
+    with_engine(|engine| {
+        let scene = scenes::prism();
+        let (w, h) = (128, 96);
+        engine.draw(&scene, &FrameDesc::new(&scene, w, h, 4));
+        let want = engine.picture_srgb8();
+        let device = engine.device().clone();
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test picture"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        engine.picture_into(&texture);
+        let bytes = u64::from(w * h * 4);
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test read"),
+            size: bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        engine.queue().submit([encoder.finish()]);
+        staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let got = staging.slice(..).get_mapped_range().expect("mapped").to_vec();
+        assert!(want.iter().any(|b| *b > 0), "the prism's light shows");
+        assert!(got == want, "the texture holds the sRGB picture byte for byte");
+    });
+}

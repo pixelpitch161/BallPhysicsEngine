@@ -250,12 +250,9 @@ impl SlotId {
             | SlotId::Heat => sim == SimKind::Water,
             SlotId::Battle | SlotId::Squad => sim == SimKind::Army,
             SlotId::SandWorld | SlotId::Grains | SlotId::SandFeel | SlotId::SandColour => sim == SimKind::Sand,
-            SlotId::Table
-            | SlotId::LightAir
-            | SlotId::Engine
-            | SlotId::Source
-            | SlotId::Spectrum
-            | SlotId::Medium => sim == SimKind::Light,
+            SlotId::Table | SlotId::LightAir | SlotId::Engine | SlotId::Source | SlotId::Spectrum | SlotId::Medium => {
+                sim == SimKind::Light
+            }
         }
     }
 

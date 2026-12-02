@@ -128,6 +128,8 @@ const C_TO: usize = 6;
 const C_GROUPS: usize = 8;
 /// `options` bit 1 (`OPT_NO_HAND_ON` in `trace/params.wgsl`): every root finishes on its own thread.
 const OPT_NO_HAND_ON: u32 = 2;
+/// A picture copied into a texture ([`LightEngine::picture_into`]) is a multiple of this many pixels wide.
+pub const PICTURE_ALIGN: u32 = 64;
 /// Events a test ray writes at most.
 pub const PROBE_EVENTS: usize = 32;
 const PROBE_WORDS: usize = 8;
@@ -356,6 +358,10 @@ impl LightEngine {
 
     pub fn device(&self) -> &wgpu::Device {
         &self.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
     }
 
     fn storage<T: bytemuck::Pod>(&self, label: &str, data: &[T]) -> wgpu::Buffer {
@@ -745,6 +751,34 @@ impl LightEngine {
         self.run_resolve();
         let (w, h) = self.size;
         self.read(self.out8.as_ref().expect("drawn"), u64::from(w) * u64::from(h) * 4)
+    }
+
+    /// Resolves the sums and copies the picture as dithered sRGB8 (the bytes [`picture_srgb8`](Self::picture_srgb8)
+    /// reads) into `texture`, an `Rgba8Unorm` texture of the picture's size made with `COPY_DST` (the editor's stage
+    /// shows it). Nothing is read back: the copy is queued after the resolve on the engine's queue.
+    ///
+    /// # Panics
+    /// When the picture's width is not a multiple of [`PICTURE_ALIGN`] (a copied row must be 256 bytes aligned) or the
+    /// texture is another size.
+    pub fn picture_into(&mut self, texture: &wgpu::Texture) {
+        let (w, h) = self.size;
+        assert!(
+            w % PICTURE_ALIGN == 0,
+            "a picture copied into a texture is a multiple of {PICTURE_ALIGN} wide, not {w}"
+        );
+        assert_eq!((texture.width(), texture.height()), (w, h), "the texture is the picture's size");
+        self.run_resolve();
+        let mut encoder =
+            self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light picture copy") });
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: self.out8.as_ref().expect("drawn"),
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            },
+            texture.as_image_copy(),
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([encoder.finish()]);
     }
 
     /// Resolves the sums into the linear Rgba16Float picture (for the shared finish).
