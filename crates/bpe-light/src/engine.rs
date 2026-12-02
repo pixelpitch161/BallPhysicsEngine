@@ -170,7 +170,6 @@ pub struct LightEngine {
     room: u32,
     /// Speed-ups turned off (`Params::options`).
     options: u32,
-    hand_on: u32,
 }
 
 fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -311,7 +310,6 @@ impl LightEngine {
             groups,
             room,
             options: 0,
-            hand_on: 0,
         }
     }
 
@@ -320,11 +318,6 @@ impl LightEngine {
     #[doc(hidden)]
     pub fn set_options(&mut self, options: u32) {
         self.options = options;
-    }
-
-    /// TEMPORARY (speed part): the work after which a thread hands its tasks on (0: the program's own).
-    pub fn set_hand_on(&mut self, work: u32) {
-        self.hand_on = work;
     }
 
     fn pipeline(&self, entry: &str) -> wgpu::ComputePipeline {
@@ -516,7 +509,6 @@ impl LightEngine {
         let mut longest: f64 = 0.0;
         let (mut records_all, mut handed_on, mut most_work) = (0u64, 0u64, 0u32);
         params.options = self.options;
-        params._pad[0] = self.hand_on;
         // The picture never depends on how the roots are batched (each record carries its own seed, and whole
         // numbers add up the same in any order), so the batch follows the card: a root is one thread, and a thread
         // alone is slow (its steps wait on memory one after another), so the card is quick only with many roots at

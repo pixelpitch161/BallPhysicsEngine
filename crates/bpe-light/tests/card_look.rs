@@ -112,10 +112,6 @@ fn card_look() {
     let mut engine = LightEngine::new(device, queue);
     let mut log = String::new();
 
-    if part("profile") {
-        profile(&mut engine, &out);
-    }
-
     if part("steps") {
         steps(&mut engine, &out);
     }
@@ -283,40 +279,4 @@ fn film(engine: &mut LightEngine, out: &Path) {
     );
     eprintln!("{line}");
     std::fs::write(out.join("film.txt"), line).expect("film.txt");
-}
-
-/// TEMPORARY (speed part): where the Lighthouse's time goes, batch by batch.
-fn profile(engine: &mut LightEngine, out: &Path) {
-    // SAFETY of the test: only this test runs in the process (--test-threads=1).
-    let scene = scenes::lighthouse(0.03, 0.0);
-    let mut log = String::new();
-    timed(engine, &scene, &frame(&scene, FULL, Draw::Strips, 1, 0));
-    for (size, samples, hand_on, runs) in [
-        (STAGE, 4, 256, 3),
-        (STAGE, 4, 128, 3),
-        (STAGE, 4, 64, 3),
-        (STAGE, 4, 512, 3),
-        (FULL, 64, 256, 2),
-        (FULL, 64, 128, 2),
-        (FULL, 64, 512, 2),
-    ] {
-        engine.set_hand_on(hand_on);
-        let mut f = frame(&scene, size, Draw::Strips, samples, 0);
-        f.scatter_samples = 8;
-        for _ in 0..runs {
-            let t = Instant::now();
-            let st = engine.draw(&scene, &f);
-            let _ = engine.picture_texture();
-            engine.device().poll(wgpu::PollType::wait_indefinitely()).ok();
-            let ms = t.elapsed().as_secs_f64() * 1e3;
-            let line = format!(
-                "{}x{}\t{samples} samples\thand on {hand_on}\t{ms:.1} ms\tbatches {}\thanded on {}\tmost work {}",
-                size.0, size.1, st.batches, st.handed_on, st.most_work
-            );
-            eprintln!("{line}");
-            let _ = writeln!(log, "{line}");
-        }
-    }
-    engine.set_hand_on(0);
-    std::fs::write(out.join("profile.txt"), &log).expect("profile.txt");
 }

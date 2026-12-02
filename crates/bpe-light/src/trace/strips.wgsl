@@ -685,9 +685,9 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
 // same work), its own record seed sequence, and its saved strip. The picture is the one thread's, but for strips
 // that the full stack of one thread could not split (a fresh thread has room) and saved strips a full set of slots
 // sent back to the light (the same numbers but for rounding).
-const HAND_ON: u32 = 256u;
+const HAND_ON: u32 = 64u;
 // Hand-ons one root's work passes through at most; past it a task finishes on its thread.
-const HAND_ON_DEPTH: u32 = 24u;
+const HAND_ON_DEPTH: u32 = 48u;
 // root, task (a, b, ch, sp, n, draw_from, mask, depth, slot or not), seed sequence, work, lane tasks, hand-ons, the
 // saved strip's step, three paths of three float vectors and three whole numbers each.
 const SPILL_WORDS: u32 = 68u;
@@ -821,7 +821,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         g_job_count = 0u;
         if (top == 0u || !work_left()) { break; }
-        if (top >= 2u && g_work - work_from >= select(HAND_ON, P.pad4, P.pad4 > 0u) && g_hand_ons < HAND_ON_DEPTH
+        if (top >= 2u && g_work - work_from >= HAND_ON && g_hand_ons < HAND_ON_DEPTH
             && (P.options & OPT_NO_HAND_ON) == 0u) {
             // Each task its own seed sequence, from this thread's.
             for (var i = 0u; i < top; i = i + 1u) { spill_task(root, stack[i], pcg(g_dither ^ pcg(i + 0x2545f491u))); }

@@ -1,2 +1,2 @@
-profile
-# run 5: hand-on sweep on the tidied engine
+measure,pictures,film
+# run 6: the milestone speed table on the finished engine
