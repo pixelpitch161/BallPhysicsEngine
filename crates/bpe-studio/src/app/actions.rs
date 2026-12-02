@@ -39,7 +39,7 @@ impl Studio {
                 let sim = self.scene.sim;
                 let wrong = clip.things.iter().any(|t| reg.thing(&t.kind).is_some_and(|k| !k.in_sim(sim)));
                 self.status = if wrong {
-                    format!("Nothing to paste: those things don't go in a {} scene.", sim.name())
+                    format!("Nothing to paste: those things don't go in {}.", sim.a_scene())
                 } else {
                     "Nothing to paste: this scene has its camera already.".into()
                 };

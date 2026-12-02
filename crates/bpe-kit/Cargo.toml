@@ -25,6 +25,7 @@ i_overlay.workspace = true
 rayon = "1"
 # Water mode: the carved course's solid field and a Water scene as the water engine's inputs (part 2b).
 bpe-water.workspace = true
+bpe-army.workspace = true
 wgpu.workspace = true
 # Water mode part 8: a final's take's head.
 ron.workspace = true
@@ -44,3 +45,5 @@ test-scenes = []
 bpe-kit = { path = ".", features = ["test-scenes"] }
 # Water mode part 2a: the water core's test scenes (tests/water_core.rs).
 bpe-water = { workspace = true, features = ["test-scenes"] }
+# Army mode: the engine's example setups (tests/full_size_look.rs).
+bpe-army = { workspace = true, features = ["test-setups"] }

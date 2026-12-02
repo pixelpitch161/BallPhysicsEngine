@@ -53,7 +53,10 @@ impl fmt::Display for EditError {
             EditError::WrongType => write!(f, "That kind of value doesn't fit this setting"),
             EditError::UnknownSetting(k) => write!(f, "There is no setting called \"{k}\" here"),
             EditError::OnlyOne(k) => write!(f, "A scene has only one {k}"),
-            EditError::WrongScene(k, sim) => write!(f, "A {} scene can't have a \"{k}\"", sim.name()),
+            EditError::WrongScene(k, sim) => {
+                let scene = sim.a_scene();
+                write!(f, "{}{} can't have a \"{k}\"", scene[..1].to_uppercase(), &scene[1..])
+            }
             EditError::NotAccepted => write!(f, "That kind of card can't go there"),
             EditError::NoLayer(_) => write!(f, "That layer isn't there any more"),
             EditError::BaseLayer => write!(f, "The bottom layer can't be removed, moved, copied or hidden"),
@@ -826,6 +829,12 @@ mod tests {
         let mut water = Scene { sim: SimKind::Water, ..Scene::empty(&r) };
         let e = water.add_thing(&r, "balls", ThingId::ROOT).unwrap_err();
         assert_eq!(e.to_string(), "A Water scene can't have a \"balls\"");
+        let mut army = Scene { sim: SimKind::Army, ..Scene::empty(&r) };
+        let e = army.add_thing(&r, "balls", ThingId::ROOT).unwrap_err();
+        assert_eq!(e, EditError::WrongScene("balls".into(), SimKind::Army));
+        assert_eq!(e.to_string(), "An Army scene can't have a \"balls\"");
+        assert!(army.add_thing(&r, "pool", ThingId::ROOT).is_err());
+        assert!(army.add_thing(&r, "folder", ThingId::ROOT).is_ok());
         let pool = water.add_thing(&r, "pool", ThingId::ROOT).unwrap();
         assert!(water.add_thing(&r, "folder", ThingId::ROOT).is_ok());
         assert!(water.add_slot(&r, pool, SlotId::Feel, "feel.test").is_ok());

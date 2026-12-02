@@ -70,11 +70,18 @@ pub enum SlotId {
     Heat,
     /// The one card of a Pour, a Drain, a Force or a Lamp.
     Main,
+    /// The slots below are an Army scene's (Army mode part B). After the others, so no other
+    /// slot's place in [`SlotId::ALL`] moves.
+    ///
+    /// The scene's battle (the Battle card): Luck, and whether squads can run away.
+    Battle,
+    /// A Squad's side, kind and size (the Squad card).
+    Squad,
 }
 
 impl SlotId {
     /// Every slot, in the order the inspector shows them. `slot as usize` indexes this list.
-    pub const ALL: [SlotId; 22] = [
+    pub const ALL: [SlotId; 24] = [
         SlotId::Look,
         SlotId::Trail,
         SlotId::Motion,
@@ -97,7 +104,12 @@ impl SlotId {
         SlotId::Mixing,
         SlotId::Heat,
         SlotId::Main,
+        SlotId::Battle,
+        SlotId::Squad,
     ];
+
+    /// An Army scene's slots in the order its cards show.
+    const ARMY_ORDER: [SlotId; 2] = [SlotId::Battle, SlotId::Squad];
 
     /// A Water scene's slots in the order its cards show, for every kind of thing.
     const WATER_ORDER: [SlotId; 13] = [
@@ -141,14 +153,17 @@ impl SlotId {
             SlotId::Mixing => "Mixing",
             SlotId::Heat => "Heat",
             SlotId::Main => "Settings",
+            SlotId::Battle => "Battle",
+            SlotId::Squad => "Squad",
         }
     }
 
     /// Whether a scene of kind `sim` can have a card in this slot. A thing's Look, its effects
-    /// and the scene's grade are in both; every other slot belongs to one kind of scene.
+    /// and the scene's grade are in Balls and Water scenes (an Army scene has none yet); every
+    /// other slot belongs to one kind of scene.
     pub fn in_sim(self, sim: SimKind) -> bool {
         match self {
-            SlotId::Look | SlotId::Shader | SlotId::Grade => true,
+            SlotId::Look | SlotId::Shader | SlotId::Grade => sim != SimKind::Army,
             SlotId::Trail
             | SlotId::Motion
             | SlotId::Bounce
@@ -168,6 +183,7 @@ impl SlotId {
             | SlotId::Mixing
             | SlotId::Heat
             | SlotId::Main => sim == SimKind::Water,
+            SlotId::Battle | SlotId::Squad => sim == SimKind::Army,
         }
     }
 
@@ -176,6 +192,7 @@ impl SlotId {
         match sim {
             SimKind::Balls => &SlotId::ALL[..12],
             SimKind::Water => &SlotId::WATER_ORDER,
+            SimKind::Army => &SlotId::ARMY_ORDER,
         }
     }
 
@@ -193,9 +210,11 @@ mod tests {
 
     #[test]
     fn sound_and_mixer_slots_are_last_and_hidden() {
-        assert_eq!(SlotId::ALL.len(), 22);
+        assert_eq!(SlotId::ALL.len(), 24);
         assert_eq!(SlotId::ALL[12], SlotId::Water);
         assert_eq!(SlotId::ALL[21], SlotId::Main);
+        assert_eq!(SlotId::ALL[22], SlotId::Battle);
+        assert_eq!(SlotId::ALL[23], SlotId::Squad);
         assert_eq!(SlotId::ALL[9], SlotId::Health);
         assert_eq!(SlotId::ALL[10], SlotId::Air);
         assert_eq!(SlotId::ALL[11], SlotId::Grade);
@@ -211,6 +230,19 @@ mod tests {
         assert!(!SlotId::Mixer.in_card_list());
         assert!(SlotId::Look.in_card_list());
         assert!(!SlotId::Trail.in_card_list() && !SlotId::Particles.in_card_list(), "old cards, now Look layers");
+    }
+
+    #[test]
+    fn army_slots_are_army_only() {
+        for s in [SlotId::Battle, SlotId::Squad] {
+            assert!(s.in_sim(SimKind::Army) && !s.in_sim(SimKind::Balls) && !s.in_sim(SimKind::Water), "{s:?}");
+            assert!(s.in_card_list(), "{s:?}");
+        }
+        for s in [SlotId::Look, SlotId::Shader, SlotId::Grade] {
+            assert!(!s.in_sim(SimKind::Army) && s.in_sim(SimKind::Balls) && s.in_sim(SimKind::Water), "{s:?}");
+        }
+        assert_eq!(SlotId::shown_in(SimKind::Army), &[SlotId::Battle, SlotId::Squad]);
+        assert_eq!((SlotId::Battle.name(), SlotId::Squad.name()), ("Battle", "Squad"));
     }
 
     #[test]

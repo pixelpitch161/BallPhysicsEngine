@@ -179,6 +179,7 @@ fn run() -> anyhow::Result<()> {
     options.water = if draft { WaterSource::Draft } else { WaterSource::MakeFinal };
     options.finals = finals;
 
+    bpe_cli::check_exportable(&scene)?;
     let (device, queue) = bpe_gfx::headless_device().context("no graphics device for rendering")?;
     let started = std::time::Instant::now();
     let encoder = if bpe_cli::is_water(&scene) {

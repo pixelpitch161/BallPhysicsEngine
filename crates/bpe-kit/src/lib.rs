@@ -172,6 +172,8 @@ pub fn registry() -> Registry {
     modules::grade::register(&mut r);
     things::water::register(&mut r);
     modules::water::register(&mut r);
+    things::army::register(&mut r);
+    modules::army::register(&mut r);
     r
 }
 
@@ -370,7 +372,7 @@ mod tests {
 
     #[test]
     fn every_addable_thing_has_a_family() {
-        let families = ["Bouncers", "Shapes", "Text", "Lights", "Particles", "Liquids", "Course", "Forces"];
+        let families = ["Bouncers", "Shapes", "Text", "Lights", "Particles", "Liquids", "Course", "Forces", "Army"];
         let alone = ["scene", "folder", "camera", things::water::COURSE];
         let reg = registry();
         for kind in reg.things().filter(|k| !alone.contains(&k.id())) {
@@ -409,8 +411,12 @@ mod tests {
         let reg = registry();
         let first = bpe_core::section_rank("Course").expect("the first Water section");
         let water_only = |group: &str| bpe_core::section_rank(group).is_some_and(|r| r >= first);
-        let things = reg.things().filter(|k| !things::water::KINDS.contains(&k.id()));
-        let cards = reg.modules().filter(|m| !modules::water::CARDS.contains(&m.id()));
+        // (An Army scene's things and cards come after the Water sections, Battle and Squad.)
+        let things =
+            reg.things().filter(|k| !things::water::KINDS.contains(&k.id()) && !things::army::KINDS.contains(&k.id()));
+        let cards = reg
+            .modules()
+            .filter(|m| !modules::water::CARDS.contains(&m.id()) && !modules::army::CARDS.contains(&m.id()));
         let clashes: Vec<String> = things
             .map(|k| (k.id().to_owned(), k.settings()))
             .chain(cards.map(|m| (m.id().to_owned(), m.settings())))
