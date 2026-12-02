@@ -10,7 +10,7 @@ const FILL_LANES: u32 = 64u;
 fn add_px(x: i32, y: i32, v: vec3<f32>) {
     if (x < 0 || y < 0 || x >= i32(P.width) || y >= i32(P.height)) { return; }
     let base = (u32(y) * P.width + u32(x)) * 6u;
-    if (P.profile == 1u) { atomicAdd(&counters[3], 1u); }
+    if (P.profile == 1u) { atomicAdd(&counters[C_PROFILE], 1u); }
     for (var c = 0u; c < 3u; c = c + 1u) {
         let val = v[c] * P.k_scale;
         if (!(val > 0.0)) { continue; }

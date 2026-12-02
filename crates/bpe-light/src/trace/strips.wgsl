@@ -494,7 +494,7 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
         g_work = g_work + 3u;
         if (total(e[0]) <= 0.0 && total(e[1]) <= 0.0 && total(e[2]) <= 0.0) { break; }
         let drawing = 2u * k >= t.draw_from;
-        if (P.profile == 4u && !drawing) { atomicAdd(&counters[3], 3u); }
+        if (P.profile == 4u && !drawing) { atomicAdd(&counters[C_PROFILE], 3u); }
         let drawing_surf = 2u * k + 1u >= t.draw_from;
         // Events before this one are known to the strip's children.
         let known = max(t.n, e[2].events);
@@ -690,10 +690,109 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
     }
 }
 
+// Handing work on. A root runs on one thread, and a thread alone is slow, so a root with much more work than most
+// would keep the whole batch waiting. A thread that has done `HAND_ON` work and has two or more tasks waiting writes
+// them all out (after the records, `SPILL_WORDS` words each) and stops; the next relay pass runs each on a thread of
+// its own, and so on until none are left. A task handed on carries everything its root's thread would have had: the
+// root (which gives the light, the sample and the seeds), the work and task counts so far (so the budgets end the
+// same work), its own record seed sequence, and its saved strip. The picture is the one thread's, but for strips
+// that the full stack of one thread could not split (a fresh thread has room) and saved strips a full set of slots
+// sent back to the light (the same numbers but for rounding).
+const HAND_ON: u32 = 256u;
+// Hand-ons one root's work passes through at most; past it a task finishes on its thread.
+const HAND_ON_DEPTH: u32 = 24u;
+// root, task (a, b, ch, sp, n, draw_from, mask, depth, slot or not), seed sequence, work, lane tasks, hand-ons, the
+// saved strip's step, three paths of three float vectors and three whole numbers each.
+const SPILL_WORDS: u32 = 68u;
+const SPILL_CP: u32 = 20u;
+const SPILL_CPU: u32 = 56u;
+
+var<private> g_hand_ons: u32;
+
+fn spill_at(e: u32) -> u32 { return P.record_cap * REC_WORDS + e * SPILL_WORDS; }
+
+fn spill_task(root: u32, t: Task, dither: u32) {
+    let e = atomicAdd(&counters[C_SPILLS], 1u);
+    if (e >= P.spill_cap) { cp_free(t.slot); return; }
+    let b = spill_at(e);
+    out_words[b] = root;
+    out_words[b + 1u] = bitcast<u32>(t.a);
+    out_words[b + 2u] = bitcast<u32>(t.b);
+    out_words[b + 3u] = t.ch.x;
+    out_words[b + 4u] = t.ch.y;
+    out_words[b + 5u] = t.sp.x;
+    out_words[b + 6u] = t.sp.y;
+    out_words[b + 7u] = t.n;
+    out_words[b + 8u] = t.draw_from;
+    out_words[b + 9u] = t.mask;
+    out_words[b + 10u] = t.depth;
+    out_words[b + 11u] = select(0u, 1u, t.slot != NO_SLOT);
+    out_words[b + 12u] = dither;
+    out_words[b + 13u] = g_work;
+    for (var l = 0u; l < 4u; l = l + 1u) { out_words[b + 14u + l] = g_lane_tasks[l]; }
+    out_words[b + 18u] = g_hand_ons + 1u;
+    if (t.slot != NO_SLOT) {
+        out_words[b + 19u] = g_cpu[t.slot * 4u + 3u].x;
+        for (var v = 0u; v < CP_VECS; v = v + 1u) {
+            let f = g_cp[t.slot * CP_VECS + v];
+            for (var c = 0u; c < 4u; c = c + 1u) { out_words[b + SPILL_CP + 4u * v + c] = bitcast<u32>(f[c]); }
+        }
+        for (var j = 0u; j < 3u; j = j + 1u) {
+            let w = g_cpu[t.slot * 4u + j];
+            for (var c = 0u; c < 3u; c = c + 1u) { out_words[b + SPILL_CPU + 3u * j + c] = w[c]; }
+        }
+        cp_free(t.slot);
+    }
+}
+
+// Takes handed-on task `e` back: its root, and the task with its saved strip (if any) in slot 0.
+fn take_spilled(e: u32, t: ptr<function, Task>) -> u32 {
+    let b = spill_at(e);
+    let root = out_words[b];
+    var slot = NO_SLOT;
+    if (out_words[b + 11u] == 1u) {
+        slot = cp_take();
+        g_cpu[slot * 4u + 3u] = vec4<u32>(out_words[b + 19u], 0u, 0u, 0u);
+        for (var v = 0u; v < CP_VECS; v = v + 1u) {
+            var f = vec4<f32>(0.0);
+            for (var c = 0u; c < 4u; c = c + 1u) { f[c] = bitcast<f32>(out_words[b + SPILL_CP + 4u * v + c]); }
+            g_cp[slot * CP_VECS + v] = f;
+        }
+        for (var j = 0u; j < 3u; j = j + 1u) {
+            var w = vec4<u32>(0u);
+            for (var c = 0u; c < 3u; c = c + 1u) { w[c] = out_words[b + SPILL_CPU + 3u * j + c]; }
+            g_cpu[slot * 4u + j] = w;
+        }
+    }
+    *t = Task(bitcast<f32>(out_words[b + 1u]), bitcast<f32>(out_words[b + 2u]),
+              vec2<u32>(out_words[b + 3u], out_words[b + 4u]), vec2<u32>(out_words[b + 5u], out_words[b + 6u]),
+              out_words[b + 7u], out_words[b + 8u], out_words[b + 9u], out_words[b + 10u], slot);
+    g_dither = out_words[b + 12u];
+    g_work = out_words[b + 13u];
+    for (var l = 0u; l < 4u; l = l + 1u) { g_lane_tasks[l] = out_words[b + 14u + l]; }
+    g_hand_ons = out_words[b + 18u];
+    return root;
+}
+
+// The tracing pass: the batch's roots (relay pass 0), then the tasks handed on by the pass before.
 @compute @workgroup_size(64)
 fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let root = P.root_offset + gid.x;
-    if (gid.x >= P.batch_roots || root >= P.total_roots) { return; }
+    let relay = atomicLoad(&counters[C_PASS]);
+    g_cp_free = (1u << CP_SLOTS) - 1u;
+    g_lane_tasks = vec4<u32>(0u);
+    g_job_count = 0u;
+    g_work = 0u;
+    g_hand_ons = 0u;
+    var first: Task;
+    var root = 0u;
+    if (relay == 0u) {
+        root = P.root_offset + gid.x;
+        if (gid.x >= P.batch_roots || root >= P.total_roots) { return; }
+    } else {
+        let e = atomicLoad(&counters[C_FROM]) + gid.x;
+        if (e >= atomicLoad(&counters[C_TO])) { return; }
+        root = take_spilled(e, &first);
+    }
     var li = 0u;
     for (var i = 0u; i < P.n_lights; i = i + 1u) {
         let l = lights[i];
@@ -713,18 +812,18 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let root_seed = pcg(P.pass_seed ^ pcg(root * 2654435769u + 17u));
     g_slice = j;
     g_sample_seed = pcg(P.pass_seed ^ pcg(li * 7919u + s + 0x9e3779b9u));
-    g_dither = pcg(root_seed ^ 1540483477u);
     let a0 = f32(j) / f32(l.slices);
     let b0 = f32(j + 1u) / f32(l.slices);
+    if (relay == 0u) {
+        g_dither = pcg(root_seed ^ 1540483477u);
+        first = Task(a0, b0, vec2<u32>(0u), vec2<u32>(0u), 0u, 0u, 15u, 0u, NO_SLOT);
+    }
+    let work_from = g_work;
     var stack: array<Task, 32>;
     var top = 0u;
-    g_lane_tasks = vec4<u32>(0u);
-    g_job_count = 0u;
-    g_work = 0u;
     // Lines: the root's one task only queues its paths (they are followed below, like a strip's lone paths). Queued
     // here instead, before the loop, the software card's compiler made a program that crashed.
-    g_cp_free = (1u << CP_SLOTS) - 1u;
-    push(&stack, &top, Task(a0, b0, vec2<u32>(0u), vec2<u32>(0u), 0u, 0u, 15u, 0u, NO_SLOT));
+    push(&stack, &top, first);
     // Lone paths first, then the next task; the one place lone paths are followed.
     loop {
         for (var job = 0u; job < g_job_count; job = job + 1u) {
@@ -736,6 +835,12 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         g_job_count = 0u;
         if (top == 0u || !work_left()) { break; }
+        if (top >= 2u && g_work - work_from >= HAND_ON && g_hand_ons < HAND_ON_DEPTH && (P.pad4 & 256u) != 0u) {
+            // Each task its own seed sequence, from this thread's.
+            for (var i = 0u; i < top; i = i + 1u) { spill_task(root, stack[i], pcg(g_dither ^ pcg(i + 0x2545f491u))); }
+            top = 0u;
+            break;
+        }
         top = top - 1u;
         let t = stack[top];
         for (var k = 0u; k < 4u; k = k + 1u) {
@@ -743,6 +848,20 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         run_task(t, l, smp, lanes, root_seed, &stack, &top);
     }
-    atomicMax(&counters[1], g_work);
-    atomicAdd(&counters[2], g_work);
+    atomicMax(&counters[C_MOST], g_work - work_from);
+    atomicAdd(&counters[C_TOTAL], g_work - work_from);
+    if (P.profile != 0u) { atomicMax(&counters[C_PASS_MOST + min(relay, 15u)], g_work - work_from); }
+}
+
+// Sets up the next relay pass: its window is the tasks handed on since the last window, and its workgroups cover it.
+@compute @workgroup_size(1)
+fn relay_main() {
+    let first = atomicLoad(&counters[C_TO]);
+    let past = max(min(atomicLoad(&counters[C_SPILLS]), P.spill_cap), first);
+    atomicStore(&counters[C_FROM], first);
+    atomicStore(&counters[C_TO], past);
+    atomicStore(&counters[C_GROUPS], (past - first + 63u) / 64u);
+    atomicStore(&counters[C_GROUPS + 1u], 1u);
+    atomicStore(&counters[C_GROUPS + 2u], 1u);
+    atomicAdd(&counters[C_PASS], 1u);
 }

@@ -293,13 +293,13 @@ fn profile(engine: &mut LightEngine, out: &Path) {
     let mut log = String::new();
     timed(engine, &scene, &frame(&scene, FULL, Draw::Strips, 1, 0));
     for (size, samples, variant, runs) in [
-        (FULL, 8, "0", 2),
-        (FULL, 8, "16", 2),
-        (FULL, 64, "0", 2),
-        (FULL, 64, "16", 2),
-        (STAGE, 4, "0", 3),
         (STAGE, 4, "16", 3),
-        (FULL, 256, "16", 1),
+        (STAGE, 4, "272", 5),
+        (FULL, 8, "16", 2),
+        (FULL, 8, "272", 2),
+        (FULL, 64, "16", 2),
+        (FULL, 64, "272", 2),
+        (FULL, 256, "272", 1),
     ] {
         unsafe { std::env::set_var("BPE_LIGHT_VARIANT", variant) };
         let mut f = frame(&scene, size, Draw::Strips, samples, 0);

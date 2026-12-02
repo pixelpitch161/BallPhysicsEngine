@@ -101,12 +101,25 @@ pub fn batch_roots(width: u32, height: u32) -> u32 {
 }
 /// Records one batch's tracing may write (a strip's fill of up to 16 sub-lines, a line, a point); a batch that writes
 /// more is sent again in halves. Words a record takes and the words before the first (`trace/deposit.wgsl`).
-pub const RECORD_CAP: u32 = 1 << 22;
+pub const RECORD_CAP: u32 = 1 << 21;
 const REC_WORDS: u32 = 20;
-/// Where the tracing pass stops counting records (`REC_COUNT_MOST` in `trace/deposit.wgsl`), far past the room.
-const REC_COUNT_MOST: u32 = 1 << 30;
-/// Rounds one root's records are sent in at most; a root with more keeps the first rounds' light.
-const ROUNDS_MOST: u32 = 64;
+/// Words a task handed on takes (`SPILL_WORDS` in `trace/strips.wgsl`), and the tasks there is room for: one for
+/// every [`SPILL_PER`] records.
+const SPILL_WORDS: u32 = 68;
+const SPILL_PER: u32 = 8;
+/// Relay passes sent after the roots before the processor looks whether more are needed (an empty one costs next to
+/// nothing).
+const RELAY_ROUND: u32 = 8;
+/// Relay passes one batch may take; tasks still waiting after them are dropped (a root's hand-ons stop at
+/// `HAND_ON_DEPTH` in `trace/strips.wgsl`, so this is never reached).
+const RELAY_MOST: u32 = 64;
+/// The counters' words (`C_*` in `trace/params.wgsl`).
+const COUNTER_WORDS: usize = 32;
+const C_RECORDS: usize = 0;
+const C_SPILLS: usize = 4;
+const C_TO: usize = 6;
+const C_GROUPS: usize = 8;
+const C_PASS_MOST: usize = 16;
 /// Events a test ray writes at most.
 pub const PROBE_EVENTS: usize = 32;
 const PROBE_WORDS: usize = 8;
@@ -121,6 +134,7 @@ pub struct LightEngine {
     trace_pipeline_layout: wgpu::PipelineLayout,
     /// Made when first needed: a software card takes a minute or more to build each.
     trace: Option<wgpu::ComputePipeline>,
+    relay: Option<wgpu::ComputePipeline>,
     probe: Option<wgpu::ComputePipeline>,
     fill_layout: wgpu::BindGroupLayout,
     fill_pipeline_layout: wgpu::PipelineLayout,
@@ -130,6 +144,8 @@ pub struct LightEngine {
     /// The tracing pass's counters (`trace/params.wgsl`): records written, the most work a root did, all roots' work,
     /// and (measuring only) pixels the fill pass wrote.
     counters: wgpu::Buffer,
+    /// The next relay pass's workgroups, copied from the counters.
+    groups: wgpu::Buffer,
     resolve_layout: wgpu::BindGroupLayout,
     resolve: wgpu::ComputePipeline,
     /// The sums, six words a pixel.
@@ -176,10 +192,11 @@ fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 
 impl LightEngine {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
-        // As many records as one storage binding of the device holds, up to `RECORD_CAP`.
+        // As many records (and tasks handed on) as one storage binding of the device holds, up to `RECORD_CAP`.
         let limits = device.limits();
         let binding = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
-        let room = (binding / (u64::from(REC_WORDS) * 4)).min(u64::from(RECORD_CAP)) as u32;
+        let per_record = u64::from(REC_WORDS) * 4 + u64::from(SPILL_WORDS) * 4 / u64::from(SPILL_PER);
+        let room = (binding / per_record).min(u64::from(RECORD_CAP)) as u32;
         let trace_src = include_str!(concat!(env!("OUT_DIR"), "/light.wgsl"));
         let resolve_src = include_str!(concat!(env!("OUT_DIR"), "/resolve.wgsl"));
         let trace_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -247,8 +264,14 @@ impl LightEngine {
         });
         let counters = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("light counters"),
-            size: 16,
+            size: COUNTER_WORDS as u64 * 4,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let groups = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("light relay groups"),
+            size: 12,
+            usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Self {
@@ -258,6 +281,7 @@ impl LightEngine {
             trace_module,
             trace_pipeline_layout: layout,
             trace: None,
+            relay: None,
             probe: None,
             resolve_layout,
             resolve,
@@ -275,6 +299,7 @@ impl LightEngine {
             fill: None,
             records: None,
             counters,
+            groups,
             room,
         }
     }
@@ -309,7 +334,10 @@ impl LightEngine {
             .get_or_insert_with(|| {
                 self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("light records"),
-                    size: (u64::from(self.room) * u64::from(REC_WORDS)).max(4) * 4,
+                    size: (u64::from(self.room) * u64::from(REC_WORDS)
+                        + u64::from(self.room / SPILL_PER) * u64::from(SPILL_WORDS))
+                    .max(4)
+                        * 4,
                     usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 })
@@ -443,11 +471,16 @@ impl LightEngine {
         if self.trace.is_none() {
             self.trace = Some(self.pipeline("trace_main"));
         }
+        if self.relay.is_none() {
+            self.relay = Some(self.pipeline("relay_main"));
+        }
         if self.fill.is_none() {
             self.fill = Some(self.make_pipeline(&self.fill_pipeline_layout, "fill_main"));
         }
         let cap = self.room;
+        let spill_cap = cap / SPILL_PER;
         params.record_cap = cap;
+        params.spill_cap = spill_cap;
         let total = params.total_roots;
         let start = Instant::now();
         let uniform = self.uniform(&params);
@@ -467,11 +500,14 @@ impl LightEngine {
         let most = self.batch.unwrap_or(MOST_BATCH_ROOTS).max(1);
         let mut batches = 0;
         let mut longest: f64 = 0.0;
+        let profile = std::env::var("BPE_LIGHT_PROFILE").unwrap_or_default();
+        params.profile = profile.parse().unwrap_or(0);
+        params._pad[0] = std::env::var("BPE_LIGHT_VARIANT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
         // The picture never depends on how the roots are batched (each record carries its own seed, and whole
         // numbers add up the same in any order), so the batch follows the card: a root is one thread, and a thread
         // alone is slow (its steps wait on memory one after another), so the card is quick only with many roots at
         // once. After each batch the next is doubled while tracing took under half of `BATCH_MS`, halved when it took
-        // longer, and kept to half the record room at the records per root just seen; a batch whose records overflow
+        // longer, and kept to half the room at the records and hand-ons per root just seen; a batch that overflows
         // the room is sent again as two halves. A frame starts from the size the last one ended on.
         let mut size = self.last_batch.unwrap_or(first).min(most);
         let mut next = 0;
@@ -487,100 +523,121 @@ impl LightEngine {
                 None => break,
             };
             let t = Instant::now();
-            let mut skip = 0u32;
-            loop {
-                params.root_offset = offset;
-                params.n_records = 0;
-                params.record_skip = skip;
-                params.batch_roots = n;
-                params.profile = std::env::var("BPE_LIGHT_PROFILE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-                params._pad[0] = std::env::var("BPE_LIGHT_VARIANT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-                self.queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
+            params.root_offset = offset;
+            params.n_records = 0;
+            params.batch_roots = n;
+            self.queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
+            // The roots, then relay passes in rounds until no task is left waiting.
+            let mut relays = 0;
+            let head = loop {
                 let mut encoder =
                     self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light trace") });
-                encoder.clear_buffer(&self.counters, 0, None);
-                {
+                if relays == 0 {
+                    encoder.clear_buffer(&self.counters, 0, None);
+                }
+                if relays == 0 {
                     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                         label: Some("light trace"),
                         timestamp_writes: None,
                     });
-                    pass.set_pipeline(self.trace.as_ref().expect("made"));
                     pass.set_bind_group(0, &group, &[]);
+                    pass.set_pipeline(self.trace.as_ref().expect("made"));
                     pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
                 }
-                self.queue.submit([encoder.finish()]);
-                let written = u32::from_le_bytes(self.read(&self.counters, 4)[..4].try_into().expect("four bytes"));
-                if written > cap && n > 1 {
-                    // Too many records for the room: nothing was added to the picture; send the two halves instead.
-                    let half = n / 2;
-                    again.push((offset + half, n - half));
-                    again.push((offset, half));
-                    size = half;
-                    break;
-                }
-                let profile = std::env::var("BPE_LIGHT_PROFILE").unwrap_or_default();
-                let trace_ms = t.elapsed().as_secs_f64() * 1000.0;
-                if profile != "2" && !profile.is_empty() && skip == 0 {
-                    let head: Vec<u32> = bytemuck::cast_slice(&self.read(&self.counters, 16)).to_vec();
-                    eprint!(
-                        "BATCH roots {n} trace {trace_ms:.2} ms records {written} work most {} total {} replay {}",
-                        head[1], head[2], head[3]
-                    );
-                }
-                if let Ok(path) = std::env::var("BPE_LIGHT_DUMP") {
-                    let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-                    let words = self.read(&records, u64::from(written.min(cap)) * u64::from(REC_WORDS) * 4);
-                    let _ = std::fs::write(path, words);
-                }
-                if profile == "2" && skip == 0 && written <= cap {
-                    let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-                    let tt = t.elapsed().as_secs_f64() * 1000.0;
-                    let words: Vec<u32> =
-                        bytemuck::cast_slice(&self.read(&records, u64::from(written) * u64::from(REC_WORDS) * 4))
-                            .to_vec();
-                    profile_records(&words, written, params.pixel, n, tt);
-                }
-                if skip == 0 {
-                    let mut want = u64::from(size);
-                    if trace_ms > BATCH_MS {
-                        want = u64::from(n / 2);
-                    } else if trace_ms < BATCH_MS * 0.5 && n >= size {
-                        want *= 2;
-                    }
-                    if written > 0 {
-                        want = want.min(u64::from(cap / 2) * u64::from(n) / u64::from(written));
-                    }
-                    size = want.clamp(1, u64::from(most)) as u32;
-                }
-                let count = written.saturating_sub(skip).min(cap);
-                if count > 0 {
-                    params.n_records = count;
-                    self.queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
-                    let mut encoder = self
-                        .device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light fill") });
+                // A buffer can't be both a pass's storage and where its workgroups come from, so the relay's three
+                // numbers are copied out between passes.
+                for _ in 0..RELAY_ROUND {
                     {
                         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                            label: Some("light fill"),
+                            label: Some("light relay"),
                             timestamp_writes: None,
                         });
-                        pass.set_pipeline(self.fill.as_ref().expect("made"));
-                        pass.set_bind_group(0, &fill_group, &[]);
-                        pass.dispatch_workgroups(count.min(65_535), count.div_ceil(65_535), 1);
+                        pass.set_bind_group(0, &group, &[]);
+                        pass.set_pipeline(self.relay.as_ref().expect("made"));
+                        pass.dispatch_workgroups(1, 1, 1);
                     }
-                    self.queue.submit([encoder.finish()]);
-                    // One batch at a time on the card: the next waits until this one is done.
-                    let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-                    if profile != "2" && !profile.is_empty() && skip == 0 {
-                        let fill_ms = t.elapsed().as_secs_f64() * 1000.0 - trace_ms;
-                        let head: Vec<u32> = bytemuck::cast_slice(&self.read(&self.counters, 16)).to_vec();
-                        eprintln!(" fill {fill_ms:.2} ms pixel writes {}", head[3]);
-                    }
+                    encoder.copy_buffer_to_buffer(&self.counters, (C_GROUPS * 4) as u64, &self.groups, 0, 12);
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("light trace"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_bind_group(0, &group, &[]);
+                    pass.set_pipeline(self.trace.as_ref().expect("made"));
+                    pass.dispatch_workgroups_indirect(&self.groups, 0);
                 }
-                // One root with more records than the room: again, keeping the next room's worth.
-                skip += cap;
-                if written <= skip || written >= REC_COUNT_MOST || skip >= cap * ROUNDS_MOST {
-                    break;
+                self.queue.submit([encoder.finish()]);
+                relays += RELAY_ROUND;
+                let head: Vec<u32> =
+                    bytemuck::cast_slice(&self.read(&self.counters, COUNTER_WORDS as u64 * 4)).to_vec();
+                let waiting = head[C_TO] < head[C_SPILLS].min(spill_cap);
+                if !waiting || relays >= RELAY_MOST || head[C_RECORDS] > cap || head[C_SPILLS] > spill_cap {
+                    break head;
+                }
+            };
+            let written = head[C_RECORDS];
+            if (written > cap || head[C_SPILLS] > spill_cap) && n > 1 {
+                // Too many records or tasks handed on for the room: nothing was added to the picture; send the two
+                // halves instead.
+                let half = n / 2;
+                again.push((offset + half, n - half));
+                again.push((offset, half));
+                size = half;
+                continue;
+            }
+            let trace_ms = t.elapsed().as_secs_f64() * 1000.0;
+            if profile != "2" && !profile.is_empty() {
+                let passes: Vec<u32> = head[C_PASS_MOST..].iter().copied().take_while(|&w| w > 0).collect();
+                eprint!(
+                    "BATCH roots {n} trace {trace_ms:.2} ms records {written} work most {} total {} count {} \
+                     hand-ons {} relays {relays} pass most {passes:?}",
+                    head[1], head[2], head[3], head[C_SPILLS]
+                );
+            }
+            if let Ok(path) = std::env::var("BPE_LIGHT_DUMP") {
+                let words = self.read(&records, u64::from(written.min(cap)) * u64::from(REC_WORDS) * 4);
+                let _ = std::fs::write(path, words);
+            }
+            if profile == "2" && written <= cap {
+                let tt = t.elapsed().as_secs_f64() * 1000.0;
+                let words: Vec<u32> =
+                    bytemuck::cast_slice(&self.read(&records, u64::from(written) * u64::from(REC_WORDS) * 4)).to_vec();
+                profile_records(&words, written, params.pixel, n, tt);
+            }
+            let mut want = u64::from(size);
+            if trace_ms > BATCH_MS {
+                want = u64::from(n / 2);
+            } else if trace_ms < BATCH_MS * 0.5 && n >= size {
+                want *= 2;
+            }
+            if written > 0 {
+                want = want.min(u64::from(cap / 2) * u64::from(n) / u64::from(written));
+            }
+            if head[C_SPILLS] > 0 {
+                want = want.min(u64::from(spill_cap / 2) * u64::from(n) / u64::from(head[C_SPILLS]));
+            }
+            size = want.clamp(1, u64::from(most)) as u32;
+            let count = written.min(cap);
+            if count > 0 {
+                params.n_records = count;
+                self.queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
+                let mut encoder =
+                    self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light fill") });
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("light fill"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(self.fill.as_ref().expect("made"));
+                    pass.set_bind_group(0, &fill_group, &[]);
+                    pass.dispatch_workgroups(count.min(65_535), count.div_ceil(65_535), 1);
+                }
+                self.queue.submit([encoder.finish()]);
+                // One batch at a time on the card: the next waits until this one is done.
+                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                if profile != "2" && !profile.is_empty() {
+                    let fill_ms = t.elapsed().as_secs_f64() * 1000.0 - trace_ms;
+                    let head: Vec<u32> = bytemuck::cast_slice(&self.read(&self.counters, 16)).to_vec();
+                    eprintln!(" fill {fill_ms:.2} ms pixel writes {}", head[3]);
                 }
             }
             batches += 1;

@@ -6,8 +6,8 @@
 //
 // Records go wherever a counter puts them, but each carries its own seed (the thread's own sequence, so the same root
 // always writes the same records) and the sums are whole numbers, so the order never changes the picture. When a
-// batch writes more records than there is room for, the processor sends it again in halves, and a single root with
-// more than the room in rounds (`record_skip`).
+// batch writes more records than there is room for, the processor sends it again in halves (one root's work budget
+// keeps its records far below the room).
 
 const REC_WORDS: u32 = 20u;
 // Sub-lines one record of a strip's fill holds at most when its sub-lines walk different axes.
@@ -42,13 +42,9 @@ fn put_record(kind: u32, j0: u32, j1: u32, k: u32, share: f32, a0: vec2<f32>, b0
               b1: vec2<f32>, ca0: vec3<f32>, ca1: vec3<f32>, keep0: f32, keep1: f32) {
     g_dither = pcg(g_dither);
     g_work = g_work + 1u;
-    // A root with more records than the room alone is sent in rounds, each keeping the next `record_cap` of them
-    // (one thread writes its records in the same order every time).
-    // The count stops short of wrapping round; the processor sees a full count as overflow.
-    if (atomicLoad(&counters[0]) >= REC_COUNT_MOST) { return; }
-    var slot = atomicAdd(&counters[0], 1u);
-    if (slot < P.record_skip) { return; }
-    slot = slot - P.record_skip;
+    // The count stops short of wrapping round; the processor sees a count past the room as overflow.
+    if (atomicLoad(&counters[C_RECORDS]) >= REC_COUNT_MOST) { return; }
+    let slot = atomicAdd(&counters[C_RECORDS], 1u);
     if (slot >= P.record_cap) { return; }
     let b = slot * REC_WORDS;
     out_words[b] = kind | (k << 1u);

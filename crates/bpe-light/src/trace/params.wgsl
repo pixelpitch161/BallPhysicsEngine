@@ -11,7 +11,7 @@ struct Params {
     mode: u32, nearest: u32, samples: u32, slices: u32,
     paths_per_root: u32, scatter_samples: u32, pass_seed: u32, root_offset: u32,
     total_roots: u32, n_rays: u32, ray_offset: u32, n_records: u32,
-    record_cap: u32, record_skip: u32, batch_roots: u32, pose_base: u32,
+    record_cap: u32, spill_cap: u32, batch_roots: u32, pose_base: u32,
     profile: u32, pad4: u32, pad5: u32, pad6: u32,
 }
 
@@ -60,8 +60,24 @@ const TABLE_SILVER: u32 = 1203u;
 @group(0) @binding(5) var<storage, read> materials: array<Material>;
 @group(0) @binding(6) var<storage, read> lights: array<Light>;
 @group(0) @binding(7) var<storage, read> tables: array<f32>;
-// The tracing pass's output: the records of light to add (`deposit.wgsl`), or a test ray's events.
+// The tracing pass's output: the records of light to add (`deposit.wgsl`) and after them the tasks handed on
+// (`strips.wgsl`), or a test ray's events.
 @group(0) @binding(8) var<storage, read_write> out_words: array<u32>;
-// The tracing pass's counters: 0 records written, 1 the most work one root did, 2 all roots' work, 3 (measuring only)
-// pixels written by the fill pass.
+// The tracing passes' counters (`C_*`). The relay's three dispatch numbers sit among them, so the processor can start
+// each relay pass without reading anything back.
 @group(0) @binding(10) var<storage, read_write> counters: array<atomic<u32>>;
+// Records written.
+const C_RECORDS: u32 = 0u;
+// Measuring only: the most work one thread did, all threads' work, and a count of the measured thing.
+const C_MOST: u32 = 1u;
+const C_TOTAL: u32 = 2u;
+const C_PROFILE: u32 = 3u;
+// Tasks handed on; the relay pass's window of them (first, past the last); the relay pass's number (0: the roots).
+const C_SPILLS: u32 = 4u;
+const C_FROM: u32 = 5u;
+const C_TO: u32 = 6u;
+const C_PASS: u32 = 7u;
+// The next relay pass's workgroups (x, y, z), read by the card itself.
+const C_GROUPS: u32 = 8u;
+// Measuring only: the most work one thread did in relay pass `i` (from `C_PASS_MOST`, 16 of them).
+const C_PASS_MOST: u32 = 16u;

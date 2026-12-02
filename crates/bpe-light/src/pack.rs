@@ -72,8 +72,9 @@ pub struct GParams {
     pub n_records: u32,
     /// Records the tracing pass may write; past it the processor sends the batch again in halves.
     pub record_cap: u32,
-    /// Records a root sent in rounds skips (those an earlier round added).
-    pub record_skip: u32,
+    /// Handed-on tasks the tracing passes may write after the records' room; past it the processor sends the batch
+    /// again in halves.
+    pub spill_cap: u32,
     /// Roots in this batch (the last workgroup's spare threads do nothing).
     pub batch_roots: u32,
     /// Where the poses start in the tables (four numbers each: position, angle, scale).

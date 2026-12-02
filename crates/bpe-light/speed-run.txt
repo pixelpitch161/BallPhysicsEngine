@@ -1,2 +1,2 @@
 profile
-# run 3: record room from the device, saved strips
+# run 4: record room from the device, saved strips (16), tasks handed on (256)

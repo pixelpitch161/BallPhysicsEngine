@@ -69,7 +69,7 @@ fn saved_strips_match() {
     for scene in [scenes::prism(), scenes::lighthouse(0.03, 0.0), scenes::rgb_lasers()] {
         let mut f = FrameDesc::new(&scene, 270, 480, 8);
         f.scatter_samples = 4;
-        unsafe { std::env::set_var("BPE_LIGHT_VARIANT", "0") };
+        unsafe { std::env::set_var("BPE_LIGHT_VARIANT", std::env::var("SP_BASE").unwrap_or("0".into())) };
         engine.draw(&scene, &f);
         let a = engine.raw_sums();
         unsafe { std::env::set_var("BPE_LIGHT_VARIANT", std::env::var("SP_V").unwrap_or("16".into())) };
@@ -87,7 +87,7 @@ fn saved_strips_match() {
         let c = engine.raw_sums();
         let again = b.iter().zip(&c).filter(|(x, y)| x != y).count();
         let ta: f64 = engine.sums().iter().map(|v| v[1]).sum();
-        unsafe { std::env::set_var("BPE_LIGHT_VARIANT", "0") };
+        unsafe { std::env::set_var("BPE_LIGHT_VARIANT", std::env::var("SP_BASE").unwrap_or("0".into())) };
         engine.draw(&scene, &f);
         let tb: f64 = engine.sums().iter().map(|v| v[1]).sum();
         eprintln!("SAVED differing words {diff} of {}, saved twice differs {again}; totals {ta} vs {tb}", a.len());
