@@ -72,11 +72,16 @@ pub struct GParams {
     pub n_records: u32,
     /// Records the tracing pass may write; past it the processor sends the batch again in halves.
     pub record_cap: u32,
-    /// Records a root sent in rounds skips (those an earlier round added).
-    pub record_skip: u32,
+    /// Handed-on tasks the tracing passes may write after the records' room; past it the processor sends the batch
+    /// again in halves.
+    pub spill_cap: u32,
     /// Roots in this batch (the last workgroup's spare threads do nothing).
     pub batch_roots: u32,
-    pub _pad: u32,
+    /// Where the poses start in the tables (four numbers each: position, angle, scale).
+    pub pose_base: u32,
+    /// Speed-ups turned off, for the tests that compare with them (`OPT_*` in `trace/params.wgsl`).
+    pub options: u32,
+    pub _pad: [u32; 3],
 }
 
 #[repr(C)]
@@ -424,7 +429,7 @@ pub fn k_scale(scene: &LightScene, roots: Roots, view: View, height: u32) -> f32
 
 /// The frame's card tables. `mode`: 0 strips, 1 lines, 2 probe.
 pub fn pack(scene: &LightScene, view: View, width: u32, height: u32, roots: Roots) -> Packed {
-    let (tables, spectra) = tables(scene);
+    let (mut tables, spectra) = tables(scene);
     let mut pieces = Vec::new();
     let mut segs = Vec::new();
     let mut poses = Vec::new();
@@ -520,8 +525,11 @@ pub fn pack(scene: &LightScene, view: View, width: u32, height: u32, roots: Root
         samples: roots.samples,
         slices: roots.slices,
         total_roots: root_first,
+        pose_base: tables.len() as u32,
         ..GParams::default()
     };
+    // The poses go at the end of the tables: the card has room for eight storage buffers in one program.
+    tables.extend(poses.iter().flat_map(|p| [p.x, p.y, p.angle, p.scale]));
     Packed { params, pieces, segs, poses, nodes, materials, lights, tables }
 }
 

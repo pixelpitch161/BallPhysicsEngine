@@ -140,3 +140,60 @@ fn blended_and_nearest_moments_differ_only_when_pieces_move() {
         }
     });
 }
+
+/// The Lighthouse at a size where its slowest roots hand work on (270 x 480, 2 samples).
+fn lighthouse_frame() -> (LightScene, FrameDesc) {
+    let scene = scenes::lighthouse(0.03, 0.0);
+    let mut f = FrameDesc::new(&scene, 270, 480, 2);
+    f.draw = Draw::Strips;
+    (scene, f)
+}
+
+/// The largest gap between two pictures' pixels (any of X, Y, Z) as a share of the brightest, and the gap in total
+/// light as a share of it.
+fn picture_gap(a: &[[f64; 3]], b: &[[f64; 3]]) -> (f64, f64) {
+    let top = a.iter().flatten().fold(0.0f64, |m, &v| m.max(v));
+    let worst = a.iter().zip(b).flat_map(|(p, q)| (0..3).map(move |i| (p[i] - q[i]).abs())).fold(0.0, f64::max);
+    let (ta, tb): (f64, f64) = (a.iter().map(|s| s[1]).sum(), b.iter().map(|s| s[1]).sum());
+    (worst / top, (ta - tb).abs() / ta)
+}
+
+#[test]
+fn the_picture_does_not_depend_on_the_batches() {
+    let (scene, f) = lighthouse_frame();
+    with_engine(|engine| {
+        let stats = engine.draw(&scene, &f);
+        let whole = engine.raw_sums();
+        engine.set_batch_roots(Some(64));
+        let small = engine.draw(&scene, &f);
+        let in_small_batches = engine.raw_sums();
+        engine.set_batch_roots(None);
+        assert!(small.batches > stats.batches, "{} batches against {}", small.batches, stats.batches);
+        assert!(whole == in_small_batches, "the batches changed the picture");
+    });
+}
+
+/// Handing work on and saved strips change which thread runs a task and how a reflected strip gets back to the
+/// glass, not the light: only record seeds (dither) and rounding differ.
+#[test]
+fn handing_work_on_and_saved_strips_keep_the_picture() {
+    let (scene, f) = lighthouse_frame();
+    with_engine(|engine| {
+        let on = engine.draw(&scene, &f);
+        let with_both = engine.sums();
+        assert!(on.handed_on > 0, "no work was handed on");
+        for (option, name) in [(2, "handing on"), (1, "saved strips")] {
+            engine.set_options(option);
+            let off = engine.draw(&scene, &f);
+            let without = engine.sums();
+            engine.set_options(0);
+            if option == 2 {
+                assert_eq!(off.handed_on, 0);
+                assert!(off.most_work > on.most_work, "{} against {}", off.most_work, on.most_work);
+            }
+            let (worst, total) = picture_gap(&without, &with_both);
+            eprintln!("{name}: worst pixel {worst:.2e} of the brightest, total {total:.2e}");
+            assert!(worst < 1e-4 && total < 1e-6, "{name} changed the picture: {worst:.2e}, {total:.2e}");
+        }
+    });
+}

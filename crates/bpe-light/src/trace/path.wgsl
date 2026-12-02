@@ -66,19 +66,19 @@ fn xyz_of(p: Path) -> vec3<f32> {
 fn record(p: Path, kind: u32, id: i32) {
     if (P.mode != MODE_PROBE || g_written >= PROBE_EVENTS) { return; }
     let base = (g_ray * PROBE_EVENTS + g_written) * PROBE_WORDS;
-    atomicStore(&out_words[base], bitcast<u32>(p.pos.x));
-    atomicStore(&out_words[base + 1u], bitcast<u32>(p.pos.y));
-    atomicStore(&out_words[base + 2u], kind);
-    atomicStore(&out_words[base + 3u], bitcast<u32>(id));
-    atomicStore(&out_words[base + 4u], bitcast<u32>(total(p)));
-    atomicStore(&out_words[base + 5u], bitcast<u32>(p.fs));
-    atomicStore(&out_words[base + 6u], bitcast<u32>(p.time));
-    atomicStore(&out_words[base + 7u], bitcast<u32>(p.medium));
+    out_words[base] = bitcast<u32>(p.pos.x);
+    out_words[base + 1u] = bitcast<u32>(p.pos.y);
+    out_words[base + 2u] = kind;
+    out_words[base + 3u] = bitcast<u32>(id);
+    out_words[base + 4u] = bitcast<u32>(total(p));
+    out_words[base + 5u] = bitcast<u32>(p.fs);
+    out_words[base + 6u] = bitcast<u32>(p.time);
+    out_words[base + 7u] = bitcast<u32>(p.medium);
     g_written = g_written + 1u;
 }
 
-// The segment a path just travelled and the light per metre it shows at its two ends.
-struct Trip { a: vec2<f32>, b: vec2<f32>, ca: vec3<f32>, cb: vec3<f32> }
+// The segment a path just travelled, the light per metre it shows at its start and the share of that left at its end.
+struct Trip { a: vec2<f32>, b: vec2<f32>, ca: vec3<f32>, keep: f32 }
 
 // Moves the path `t` along, thinning it by the medium's haze and `extra` (per metre); returns what it showed.
 fn travel(p: ptr<function, Path>, t: f32, extra: f32) -> Trip {
@@ -86,13 +86,12 @@ fn travel(p: ptr<function, Path>, t: f32, extra: f32) -> Trip {
     let ca = xyz_of(*p) * vis;
     let keep = exp(-(medium_thin((*p).medium) + extra) * t);
     (*p).energy = (*p).energy * keep;
-    let cb = xyz_of(*p) * vis;
     let a = (*p).pos;
     let b = a + (*p).dir * t;
     let nm = (*p).lanes[hero(*p)];
     (*p).time = (*p).time + t * group_index((*p).medium, nm, a + (*p).dir * (0.5 * t), (*p).moment) / C_M_PER_NS;
     (*p).pos = b;
-    return Trip(a, b, ca, cb);
+    return Trip(a, b, ca, keep);
 }
 
 fn rnd(p: Path, salt: u32) -> f32 { return rand3(p.seed, p.events, salt); }
@@ -333,11 +332,11 @@ fn follow(p: ptr<function, Path>) {
             (*p).dir = d_mid;
             if (hit.id != NONE) {
                 let trip = travel(p, hit.t, 0.0);
-                if (P.mode != MODE_PROBE) { deposit_line(trip.a, trip.b, trip.ca, trip.cb); }
+                if (P.mode != MODE_PROBE) { deposit_line(trip.a, trip.b, trip.ca, trip.keep); }
                 if (!lone_surface(p, hit)) { break; }
             } else {
                 let trip = travel(p, GRADED_STEP, 0.0);
-                if (P.mode != MODE_PROBE) { deposit_line(trip.a, trip.b, trip.ca, trip.cb); }
+                if (P.mode != MODE_PROBE) { deposit_line(trip.a, trip.b, trip.ca, trip.keep); }
                 (*p).dir = normalize(tv + g * GRADED_STEP);
             }
             continue;
@@ -351,7 +350,7 @@ fn follow(p: ptr<function, Path>) {
                 let d = -log(1.0 - u) / density;
                 if (d < hit.t) {
                     let trip = travel(p, d, 0.0);
-                    if (P.mode != MODE_PROBE) { deposit_line(trip.a, trip.b, trip.ca, trip.cb); }
+                    if (P.mode != MODE_PROBE) { deposit_line(trip.a, trip.b, trip.ca, trip.keep); }
                     (*p).dir = smoke_turn((*p).dir, rnd(*p, SALT_SCATTER_DIR));
                     (*p).scatters = (*p).scatters + 1u;
                     record(*p, EV_SCATTER, (*p).medium);
@@ -360,13 +359,13 @@ fn follow(p: ptr<function, Path>) {
                 }
             } else {
                 let trip = travel(p, hit.t, density);
-                if (P.mode != MODE_PROBE) { deposit_line(trip.a, trip.b, trip.ca, trip.cb); }
+                if (P.mode != MODE_PROBE) { deposit_line(trip.a, trip.b, trip.ca, trip.keep); }
                 if (!lone_surface(p, hit)) { break; }
                 continue;
             }
         }
         let trip = travel(p, hit.t, 0.0);
-        if (P.mode != MODE_PROBE) { deposit_line(trip.a, trip.b, trip.ca, trip.cb); }
+        if (P.mode != MODE_PROBE) { deposit_line(trip.a, trip.b, trip.ca, trip.keep); }
         if (!lone_surface(p, hit)) { break; }
     }
 }
