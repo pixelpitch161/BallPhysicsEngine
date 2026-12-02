@@ -419,6 +419,25 @@ fn pockets() {
                     }
                 }
             }
+            // (And the squares the seal walled off beside the open air: the room along the water's
+            // own face is open air, not a hole.)
+            if seal > 0 {
+                let edge: Vec<usize> = (0..cols * rows).filter(|&i| reached[i]).collect();
+                for i in edge {
+                    let (c, r) = ((i % cols) as i64, (i / cols) as i64);
+                    for dy in -seal..=seal {
+                        for dx in -seal..=seal {
+                            let (x, y) = (c + dx, r + dy);
+                            if x >= 0 && y >= 0 && (x as usize) < cols && (y as usize) < rows {
+                                let j = y as usize * cols + x as usize;
+                                if open[j] && !full[j] {
+                                    reached[j] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let (mut holes, mut old, mut oldest, mut with_air) = (0usize, 0usize, 0u32, 0usize);
             let (mut empty, mut empty_old, mut empty_oldest) = (0usize, 0usize, 0u32);
             // (Only under `from`: the tap's mouth keeps holes of its own, a thin film's, which part R4
