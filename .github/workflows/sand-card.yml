@@ -1,0 +1,135 @@
+# Sand on the owner's card: how fast each grain size is made there (`pace`), the review clips (`clips`), or the
+# full-size look check's pictures (`look`), from a branch. Start it from Actions ("Sand on the owner's card", "Run
+# workflow"), naming the branch and what to run; the pace table, the mp4s or the pictures come back as the run's
+# artifact. A pull request can start one too, by a label: sand-card-pace, sand-card-clips, sand-card-look,
+# sand-card-finest (the clip of extremely fine sand) or sand-card-long-pour (a 1 px heap poured 30 s, its pace every
+# 5 s); a workflow only Actions can start must be on main first, a label works from the branch. See
+# docs/notes/sand.md.
+name: Sand on the owner's card
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: The branch to measure
+        type: string
+        required: true
+      what:
+        description: pace (how fast each size is made), clips (the review videos) or look (full-size pictures)
+        type: choice
+        options: [pace, clips, look]
+        default: pace
+      settings:
+        description: Extra settings, NAME=value pairs separated by spaces (for example SAND_SIZES=10,30 or LOOK_ONLY=beach)
+        type: string
+        required: false
+        default: ""
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  group: sand-card-${{ inputs.branch || github.head_ref }}-${{ inputs.what || github.event.label.name }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
+jobs:
+  sand:
+    name: Sand ${{ inputs.what || github.event.label.name }} on the owner's graphics card
+    # (A fork's pull request never runs on the owner's computer, as in ci.yml.)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (startsWith(github.event.label.name, 'sand-card-') &&
+      github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, Windows, bpe-gpu]
+    timeout-minutes: 120
+    defaults:
+      run:
+        # Windows PowerShell with the script policy lifted for this step only (the runner account's default policy
+        # refuses the step scripts the runner writes).
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.branch || github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: What to run
+        env:
+          WHAT: ${{ inputs.what }}
+          SETTINGS: ${{ inputs.settings }}
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          $what = $env:WHAT
+          $settings = $env:SETTINGS
+          if (-not $what) {
+            switch ($env:LABEL) {
+              'sand-card-pace' { $what = 'pace' }
+              'sand-card-clips' { $what = 'clips' }
+              'sand-card-look' { $what = 'look' }
+              'sand-card-finest' { $what = 'clips'; $settings = 'SAND_CLIPS=heap-extremely-fine SAND_FINEST_PACE=1' }
+              # A heap of 1 px sand poured for 30 s: does its pace hold as it grows.
+              'sand-card-long-pour' { $what = 'pace'; $settings = 'SAND_SETUPS=heap SAND_SIZES=1 SAND_PACE_SECONDS=30 SAND_PACE_WALL=1800 SAND_PACE_EVERY=5' }
+              default { throw "no run for the label $env:LABEL" }
+            }
+          }
+          # (On one line each: a line break in them would write lines of its own to GITHUB_ENV.)
+          $what = "$what" -replace '[\r\n]', ' '
+          $settings = "$settings" -replace '[\r\n]', ' '
+          Add-Content -Path $env:GITHUB_ENV -Value "SAND_WHAT=$what"
+          Add-Content -Path $env:GITHUB_ENV -Value "SAND_SETTINGS=$settings"
+      - name: Rust (the version in rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Build files folder
+        run: |
+          if (-not $env:BPE_GPU_TARGET) { throw "BPE_GPU_TARGET is missing from the runner's .env" }
+          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_DIR=$env:BPE_GPU_TARGET\sand-card"
+          $out = Join-Path $env:RUNNER_TEMP 'sand-out'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Add-Content -Path $env:GITHUB_ENV -Value "SAND_OUT=$out"
+      - name: Which card
+        run: vulkaninfo --summary | Select-String -Pattern 'deviceName|driverName|driverInfo'
+      - name: Run
+        run: |
+          $env:WHAT = $env:SAND_WHAT
+          $env:SETTINGS = $env:SAND_SETTINGS
+          # The runner's own ffmpeg (on its PATH) makes the clips.
+          $env:SAND_FFMPEG = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
+          if ($env:WHAT -eq 'clips' -and -not $env:SAND_FFMPEG) { throw "ffmpeg is not on the runner's PATH" }
+          foreach ($pair in ($env:SETTINGS -split '\s+' | Where-Object { $_ -match '^(SAND|LOOK)_[A-Z_]+=' })) {
+            $name, $value = $pair -split '=', 2
+            Set-Item -Path "env:$name" -Value $value
+          }
+          # Through cmd, so anything printed to stderr joins the output without PowerShell treating it as an error.
+          if ($env:WHAT -eq 'look') {
+            $env:LOOK_OUT = $env:SAND_OUT
+            $out = cmd /c "cargo test --release -p bpe-sand --features test-scenes --test look -- --ignored --nocapture 2>&1"
+            $code = $LASTEXITCODE
+            # The quarters are cut from the whole pictures afterwards; leaving them out keeps the artifact small.
+            Get-ChildItem -Path $env:SAND_OUT -Filter '*-q?.png' | Remove-Item
+          } elseif ($env:WHAT -eq 'pace' -or $env:WHAT -eq 'clips') {
+            $out = cmd /c "cargo test --release -p bpe-sand --features test-scenes --test shots -- --ignored --nocapture --test-threads=1 $env:WHAT 2>&1"
+            $code = $LASTEXITCODE
+          } else {
+            throw "what: pace, clips or look"
+          }
+          $out
+          $out | Where-Object { "$_" -match 'sand (pace|clip|look):' } | ForEach-Object { "$_" } |
+            Set-Content -Path (Join-Path $env:SAND_OUT "sand-$env:WHAT.txt")
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Sand $env:WHAT on the owner's card"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+          $out | Where-Object { "$_" -match 'sand (pace|clip|look):' } | ForEach-Object { "$_" } |
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+          if ($code -ne 0) { exit $code }
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: sand-${{ env.SAND_WHAT }}
+          path: ${{ env.SAND_OUT }}
+          retention-days: 7

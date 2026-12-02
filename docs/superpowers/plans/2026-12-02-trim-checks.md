@@ -152,3 +152,10 @@ would have failed softly every run); the server is now started and checked in th
 server can't start fails every compile); the download retries; the idle limit is two hours instead of never; main
 pushes compare with the last passing push instead of `before` (cancelled waiting runs and failed runs); the
 concurrency comment's reason. Left: the nightly being first in line when the PC was off (above).
+
+## Merged with Sand S1 (#272)
+
+Sand S1 landed on main while this was in review and added "Sand speed on the owner's card" to the card job (a
+continue-on-error pace table, on every change that picks `bpe-sand`). It is a timing like the others, so it follows
+trim A too: `timings == 'true' && sand == 'true'`. A branch can still be measured on demand with the
+`sand-card-pace` label (`sand-card.yml`).

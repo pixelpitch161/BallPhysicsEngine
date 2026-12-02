@@ -62,6 +62,7 @@ jobs:
       fork: ${{ steps.where.outputs.fork }}
       goldens_sound: ${{ steps.pick.outputs.goldens_sound }}
       goldens_army: ${{ steps.pick.outputs.goldens_army }}
+      sand: ${{ steps.pick.outputs.sand }}
       windows: ${{ steps.pick.outputs.windows }}
       card: ${{ steps.pick.outputs.card }}
       timings: ${{ steps.pick.outputs.timings }}
@@ -415,6 +416,24 @@ jobs:
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Army speed on the owner's PC"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
           $out | Where-Object { "$_" -match 'army speed:' } | ForEach-Object { "$_" } |
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+      # Sand mode's engine on the card: how fast each grain size is made (physics and take), a short run of each.
+      # A timing like the two above: nightly, or a manual run that ticks "timings" (or the sand-card-pace label).
+      - name: Sand speed on the owner's card
+        if: needs.changes.outputs.timings == 'true' && needs.changes.outputs.sand == 'true' && !cancelled()
+        continue-on-error: true
+        env:
+          SAND_PACE_SECONDS: "2"
+          SAND_PACE_WALL: "30"
+        run: |
+          $env:SAND_OUT = Join-Path $env:RUNNER_TEMP 'sand-pace'
+          # Through cmd, so anything printed to stderr joins the output without PowerShell treating it as an error.
+          $out = cmd /c "cargo test --release -p bpe-sand --features test-scenes --test shots -- --ignored --nocapture --test-threads=1 pace 2>&1"
+          $out
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Sand speed on the owner's card"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+          $out | Where-Object { "$_" -match 'sand pace:' } | ForEach-Object { "$_" } |
             Add-Content -Path $env:GITHUB_STEP_SUMMARY
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
       # How much the build store saved: compile requests, hits and misses into the job summary. Then its server stops.

@@ -105,10 +105,12 @@ Design `docs/superpowers/specs/2026-11-22-gpu-picture-checks-design.md`, plan
   does nothing; a failed nightly runs again the next night). Two merges that break a picture only together show up
   in the nightly, or in the next pull request's card check. From 2026-11-24 to 12-02 after-merge card checks mostly
   caught crashes at a test's end, not clashes.
-- **Timings only when asked**: "Timings on the card" and "Army speed on the owner's PC" never fail and took 9 of
-  the job's 23 minutes (`water_final`'s ignored timing tests alone 511 s), so they run only in the nightly and in a
-  manual run (Actions, CI, "Run workflow") with "Also run the speed timings on the card" ticked (`timings=true`).
-  "Refresh GPU pictures" starts CI without it.
+- **Timings only when asked**: "Timings on the card", "Army speed on the owner's PC" and "Sand speed on the owner's
+  card" never fail; the first took 9 of the job's 23 minutes (`water_final`'s ignored timing tests alone 511 s), so
+  they run only in the nightly and in a manual run (Actions, CI, "Run workflow") with "Also run the speed timings on
+  the card" ticked (`timings=true`; Sand's also needs `bpe-sand` picked). "Refresh GPU pictures" starts CI without
+  it. For Sand, the "Sand on the owner's card" workflow (`sand-card.yml`, label `sand-card-pace` on a pull request)
+  still measures a branch on demand.
 - **Build store** (`sccache` 0.10.0, step "Build store (sccache)"): every branch builds in the card's one build
   files folder, so a job after another branch's rebuilt every workspace library (about 4 minutes). sccache keeps
   compiled libraries by their contents in `F:\bpe-gpu\target\sccache\cache` (10 GB, oldest dropped first; under

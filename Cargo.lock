@@ -309,6 +309,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "bpe-sand"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bpe-core",
+ "bpe-gfx",
+ "bpe-sand",
+ "bpe-water",
+ "bytemuck",
+ "glam",
+ "lz4_flex",
+ "png",
+ "pollster 1.0.1",
+ "wgpu",
+]
+
+[[package]]
 name = "bpe-settings-derive"
 version = "0.1.0"
 dependencies = [
