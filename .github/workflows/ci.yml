@@ -1,21 +1,32 @@
 # Checks every pull request and every push to main: formatting, lint, the tests (the ones that draw on the owner's
-# graphics card, the rest on Linux), the release goldens and the Windows cross-build. A pull request runs only what its changes can affect (the "What
-# changed" job); a push to main and a manual run check everything. See docs/notes/checks.md.
+# graphics card, the rest on Linux), the release goldens and the Windows cross-build. A pull request and a push to
+# main run only what their changes can affect (the "What changed" job); a manual run checks everything. A push to
+# main skips the owner's graphics card: the nightly run checks main there (with the speed timings) instead.
+# See docs/notes/checks.md.
 name: CI
 
 on:
   pull_request:
   push:
     branches: [main]
+  # Each night, 10:17 UTC (2:17 AM in Los Angeles in winter): everything on main, the card and its timings too,
+  # unless main hasn't moved since the last nightly that passed. Off the hour, where scheduled starts bunch up.
+  schedule:
+    - cron: "17 10 * * *"
   workflow_dispatch:
     inputs:
       github_machines:
         description: Run on GitHub's machines even when the owner's PC is on
         type: boolean
         default: false
+      timings:
+        description: Also run the speed timings on the card
+        type: boolean
+        default: false
 
+# The nightly has a group of its own: in main's group a merge arriving while it waited for the card would cancel it.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Every job runs on Ubuntu 24.04 (GitHub's machines, or WSL Ubuntu 24.04 on the owner's PC), the cloud containers'
@@ -32,12 +43,17 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  # Which crates a pull request touches, plus every crate that depends on them; notes and docs alone need no build.
-  # A shared file (Cargo.lock, the workspace Cargo.toml, rust-toolchain.toml, CI, assets) runs everything.
+  # Which crates a pull request or a merge into main touches, plus every crate that depends on them; notes and docs
+  # alone need no build. A shared file (Cargo.lock, the workspace Cargo.toml, rust-toolchain.toml, CI, assets) runs
+  # everything. Also whether the owner's graphics card checks this run, and whether it runs the speed timings.
   changes:
     name: What changed
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # actions: read for the nightly, which looks up the last nightly that passed.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       code: ${{ steps.pick.outputs.code }}
       filter: ${{ steps.pick.outputs.filter }}
@@ -46,6 +62,8 @@ jobs:
       goldens_sound: ${{ steps.pick.outputs.goldens_sound }}
       goldens_army: ${{ steps.pick.outputs.goldens_army }}
       windows: ${{ steps.pick.outputs.windows }}
+      card: ${{ steps.pick.outputs.card }}
+      timings: ${{ steps.pick.outputs.timings }}
       runner: ${{ steps.where.outputs.runner }}
       shards: ${{ steps.where.outputs.shards }}
       profile: ${{ steps.where.outputs.profile }}
@@ -54,14 +72,52 @@ jobs:
         with:
           # A pull request checks out its merge commit; its first parent is the branch it merges into.
           fetch-depth: 2
+      # A pull request: against the branch it merges into. A push to main: against the commit before the push (fetched
+      # on its own; anything unexpected checks everything). The nightly: nothing when main is where the last nightly
+      # that passed checked it, else everything. A manual run: everything.
       - name: Pick the checks
         id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          TIMINGS_ASKED: ${{ inputs.timings || false }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          if [ "${{ github.event_name }}" = pull_request ]; then
-            python3 .github/scripts/affected.py HEAD^1 > picked.txt
-          else
-            python3 .github/scripts/affected.py --all > picked.txt
+          case "$EVENT" in
+            pull_request)
+              python3 .github/scripts/affected.py HEAD^1 > picked.txt ;;
+            push)
+              if [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] &&
+                git fetch --no-tags --depth=1 origin "$BEFORE"; then
+                python3 .github/scripts/affected.py "$BEFORE" > picked.txt
+              else
+                echo "No commit before this push to compare with: checking everything."
+                python3 .github/scripts/affected.py --all > picked.txt
+              fi ;;
+            schedule)
+              last=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=schedule&status=success&per_page=1" \
+                --jq '.workflow_runs[0].head_sha // ""' || true)
+              if [ -n "$last" ] && [ "$last" = "$(git rev-parse HEAD)" ]; then
+                echo "Main hasn't moved since the last nightly that passed ($last): nothing to check."
+                python3 .github/scripts/affected.py < /dev/null > picked.txt
+              else
+                python3 .github/scripts/affected.py --all > picked.txt
+              fi ;;
+            *)
+              python3 .github/scripts/affected.py --all > picked.txt ;;
+          esac
+          code=$(sed -n 's/^code=//p' picked.txt)
+          # The card checks every pull request, the nightly and a manual run; a merge into main waits for the nightly.
+          card=false
+          if [ "$code" = true ] && [ "$EVENT" != push ]; then card=true; fi
+          # The timings only write numbers down and never fail: on the card in the nightly, or a manual run that asks.
+          timings=false
+          if [ "$card" = true ] &&
+            { [ "$EVENT" = schedule ] || { [ "$EVENT" = workflow_dispatch ] && [ "$TIMINGS_ASKED" = true ]; }; }; then
+            timings=true
           fi
+          { echo "card=$card"; echo "timings=$timings"; } >> picked.txt
           cat picked.txt
           cat picked.txt >> "$GITHUB_OUTPUT"
           { echo '```'; cat picked.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -105,8 +161,13 @@ jobs:
             where="GitHub's machines"
           fi
           echo "Heavy jobs run on $where: $why." | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "The tests that draw always run on the owner's graphics card (they wait while the PC is off)." \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$EVENT" = push ]; then
+            echo "A merge into main skips the owner's graphics card: the nightly run checks main there." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The tests that draw always run on the owner's graphics card (they wait while the PC is off)." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
 
   fmt:
     name: Format
@@ -223,13 +284,14 @@ jobs:
 
   # The tests that draw, on the owner's graphics card (an AMD RX 9070 XT, native Windows): every test except the
   # goldens pinned to Ubuntu's maths library (the gpu profile in .config/nextest.toml), then the pictures pinned to
-  # the card in release, then timings. There is no fallback: while the PC is off this job waits in the queue.
-  # The pinned pictures are refreshed with the "Refresh GPU pictures" workflow (gpu-pictures.yml).
+  # the card in release, then (nightly, or a manual run that asks) timings. There is no fallback: while the PC is off
+  # this job waits in the queue. It checks pull requests, the nightly and manual runs; a merge into main waits for
+  # the nightly. The pinned pictures are refreshed with the "Refresh GPU pictures" workflow (gpu-pictures.yml).
   # See docs/notes/checks.md, "The owner's graphics card".
   gpu-pictures:
     name: Pictures (owner's graphics card)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.fork == 'false'
+    if: needs.changes.outputs.card == 'true' && needs.changes.outputs.fork == 'false'
     runs-on: [self-hosted, Windows, bpe-gpu]
     timeout-minutes: 90
     defaults:
@@ -262,6 +324,41 @@ jobs:
           }
       - name: Which card
         run: vulkaninfo --summary | Select-String -Pattern 'deviceName|driverName|driverInfo'
+      # Every branch builds in the one build files folder, so switching branches rebuilt every workspace library.
+      # sccache keeps compiled libraries by their contents in F:\bpe-gpu\sccache (10 GB, oldest dropped first), so a
+      # branch coming back finds its pieces. Linked programs (the test programs, the editor, build scripts) always
+      # build. Pinned and checked by SHA-256; anything going wrong leaves RUSTC_WRAPPER unset and the job builds as
+      # before. Not used by "Refresh GPU pictures", which holds a write token and keeps its own build files.
+      - name: Build store (sccache)
+        continue-on-error: true
+        run: |
+          $ver = '0.10.0'
+          $zipSha = '6d8823b5c13e0dba776d88c537229256ecb2f01a1d775b507fd141cb55d30578'
+          $exeSha = 'f3eff6014d973578498dbabcf1510fec2a624043d4035e15f2dc660fb35200d7'
+          $name = "sccache-v$ver-x86_64-pc-windows-msvc"
+          $root = Join-Path (Split-Path -Parent $env:BPE_GPU_TARGET) 'sccache'
+          $exe = Join-Path $root "$name\sccache.exe"
+          if (-not (Test-Path $exe) -or (Get-FileHash -Algorithm SHA256 $exe).Hash -ne $exeSha) {
+            New-Item -ItemType Directory -Force -Path $root | Out-Null
+            $zip = Join-Path $root "$name.zip"
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -UseBasicParsing -OutFile $zip `
+              -Uri "https://github.com/mozilla/sccache/releases/download/v$ver/$name.zip"
+            if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $zipSha) {
+              Remove-Item $zip
+              throw "The sccache download doesn't match its checksum."
+            }
+            Expand-Archive -Path $zip -DestinationPath $root -Force
+            Remove-Item $zip
+            if ((Get-FileHash -Algorithm SHA256 $exe).Hash -ne $exeSha) { throw "sccache.exe doesn't match its checksum." }
+          }
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "sccache doesn't start." }
+          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_DIR=$root\cache"
+          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_CACHE_SIZE=10G"
+          # One server for the whole job (the long test step would idle it out), stopped by "Build store hits".
+          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_IDLE_TIMEOUT=0"
+          Add-Content -Path $env:GITHUB_ENV -Value "RUSTC_WRAPPER=$exe"
       # Below normal (the tests inherit it), so the Linux checks running beside this job on the same processor, some
       # of which time themselves against real time, aren't crowded out. The runner itself stays at normal priority.
       - name: Tests on the card
@@ -271,8 +368,10 @@ jobs:
       - name: Pictures pinned to the card (release)
         if: needs.changes.outputs.goldens_kit == 'true' && !cancelled()
         run: cargo test --release -p bpe-kit --test unlit_pictures --test lit_flat_pinned --test golden_liquid
+      # The timings and the Army speed only write numbers into the job summary and never fail, so they run in the
+      # nightly and in a manual run that ticks "timings", not on every pull request (they took 9 of the job's 23 min).
       - name: Timings on the card
-        if: needs.changes.outputs.goldens_kit == 'true' && !cancelled()
+        if: needs.changes.outputs.timings == 'true' && !cancelled()
         continue-on-error: true
         run: |
           # Through cmd, so the timings printed to stderr join the output without PowerShell treating them as errors.
@@ -287,7 +386,7 @@ jobs:
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
       # Army mode's engine runs on the processor: how many fighters step at full speed on the owner's PC.
       - name: Army speed on the owner's PC
-        if: needs.changes.outputs.goldens_army == 'true' && !cancelled()
+        if: needs.changes.outputs.timings == 'true' && !cancelled()
         continue-on-error: true
         run: |
           # Through cmd, so anything printed to stderr joins the output without PowerShell treating it as an error.
@@ -298,8 +397,21 @@ jobs:
           $out | Where-Object { "$_" -match 'army speed:' } | ForEach-Object { "$_" } |
             Add-Content -Path $env:GITHUB_STEP_SUMMARY
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+      # How much the build store saved: compile requests, hits and misses into the job summary. Then its server stops.
+      - name: Build store hits
+        if: always() && env.RUSTC_WRAPPER != ''
+        continue-on-error: true
+        run: |
+          $stats = & $env:RUSTC_WRAPPER --show-stats
+          $stats
+          & $env:RUSTC_WRAPPER --stop-server | Out-Null
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Build store (sccache) on the owner's PC"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+          $stats | Where-Object { "$_" -match '^(Compile requests|Compile requests executed|Cache hits|Cache misses|Non-cacheable calls|Cache size)\s' } |
+            ForEach-Object { "$_" } | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
 
-  # The one name to look for: green only when every test machine and the card passed.
+  # The one name to look for: green only when every test machine and the card passed (or the card had no turn).
   test:
     name: Tests
     if: always()
@@ -319,8 +431,9 @@ jobs:
             echo "A pull request from a fork: the tests that draw run only on the owner's PC, never for a fork."
             exit 1
           fi
+          # Skipped is fine only when the card had no turn: no code, or a merge into main (the nightly checks it).
           test "${{ needs.gpu-pictures.result }}" = success ||
-            { test "${{ needs.gpu-pictures.result }}" = skipped && test "${{ needs.changes.outputs.code }}" = false; }
+            { test "${{ needs.gpu-pictures.result }}" = skipped && test "${{ needs.changes.outputs.card }}" = false; }
 
   release-goldens:
     name: Goldens (release)
