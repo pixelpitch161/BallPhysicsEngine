@@ -72,11 +72,9 @@ fn mean_slope(gpu: &Arc<SandGpu>, preset: Preset, size: f32, rate: f32, k: f32, 
 fn heaps_stand_at_the_sketchs_slopes() {
     let Some(gpu) = card() else { return };
     // (knobs, size, the sketch's Rate, the hand-over's 6-seed mean)
-    for (preset, size, rate, want) in [
-        (Preset::BeachSand, 18.4, 0.5, 27.3),
-        (Preset::BeachSand, 28.4, 0.6, 24.2),
-        (Preset::Rocky, 28.4, 0.65, 30.4),
-    ] {
+    for (preset, size, rate, want) in
+        [(Preset::BeachSand, 18.4, 0.5, 27.3), (Preset::BeachSand, 28.4, 0.6, 24.2), (Preset::Rocky, 28.4, 0.65, 30.4)]
+    {
         let got = mean_slope(&gpu, preset, size, rate, 3.0, &SEEDS);
         assert!((got - want).abs() < 4.0, "{preset:?} at {size} px stands at {got:.1} degrees, the sketch at {want}");
     }
@@ -100,8 +98,12 @@ fn a_mixed_pour_sends_big_grains_to_the_foot() {
     let grains = rested(&gpu, &kind, 0.5, 3.0);
     let resting: Vec<&GrainOut> = grains.iter().filter(|g| g.alive && g.at.y < 905.0).collect();
     let tops = column_tops(&grains, -540.0, 18.4, 59, 900.0, 36.0);
-    let (peak_c, peak_top) =
-        tops.iter().enumerate().skip(2).take(55).fold((0, f32::INFINITY), |a, (c, t)| if *t < a.1 { (c, *t) } else { a });
+    let (peak_c, peak_top) = tops
+        .iter()
+        .enumerate()
+        .skip(2)
+        .take(55)
+        .fold((0, f32::INFINITY), |a, (c, t)| if *t < a.1 { (c, *t) } else { a });
     let peak_x = -540.0 + 18.4 * (peak_c as f32 + 0.5);
     let height = 900.0 - peak_top;
     // The surface: grains within two of the biggest grains of their column's top.
@@ -111,8 +113,7 @@ fn a_mixed_pour_sends_big_grains_to_the_foot() {
         g.at.y - tops[c] < deep
     };
     let mean = |v: Vec<&&GrainOut>| v.iter().map(|g| g.size).sum::<f32>() / v.len().max(1) as f32;
-    let foot: Vec<&&GrainOut> =
-        resting.iter().filter(surface).filter(|g| (g.at.x - peak_x).abs() > 390.0).collect();
+    let foot: Vec<&&GrainOut> = resting.iter().filter(surface).filter(|g| (g.at.x - peak_x).abs() > 390.0).collect();
     let top: Vec<&&GrainOut> = resting.iter().filter(surface).filter(|g| g.at.y < peak_top + 0.25 * height).collect();
     let (foot_n, top_n) = (foot.len(), top.len());
     let (at_foot, at_top) = (mean(foot), mean(top));

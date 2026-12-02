@@ -126,7 +126,7 @@ fn sand_looks_right_at_full_size() {
         d.draw(&run.sand.buffers(), &view, &look);
         let pixels = d.read();
         thumbs.push((name.to_string(), save_all(&dir, name, &pixels)));
-        eprintln!("{name}: {} grains, {:.0} s to play and draw", run.sand.count(), at.elapsed().as_secs_f32());
+        println!("sand look: {name} {} grains, {:.0} s to play and draw", run.sand.count(), at.elapsed().as_secs_f32());
         if name != "hourglass" {
             // The heap left alone: two frames a frame apart, and what changed between them.
             run.stop_pouring();
@@ -140,7 +140,7 @@ fn sand_looks_right_at_full_size() {
             save_all(&dir, &format!("{name}-still-b"), &b);
             let (diff, share) = difference(&a, &b);
             save_png(&dir.join(format!("{name}-still-diff.png")), W, H, &diff).unwrap();
-            eprintln!("{name}: {:.3} % of pixels changed between two still frames", 100.0 * share);
+            println!("sand look: {name} {:.3} % of pixels changed between two still frames", 100.0 * share);
         }
     }
     let columns = (thumbs.len() as u32).clamp(1, 6);

@@ -162,11 +162,8 @@ pub fn heap_scaled(kinds: &[SandKind], rate: f32, k: f32) -> Scene {
     let at = |x: f32, y: f32| Vec2::new((x - 180.0) * k, FLOOR - (620.0 - y) * k);
     let line = |a: Vec2, b: Vec2| Solid::Line { a, b, thickness: 6.0 * k };
     let (floor_l, floor_r) = (at(-20.0, 623.0), at(380.0, 623.0));
-    s.solids = vec![
-        line(floor_l, floor_r),
-        line(at(3.0, -20.0), at(3.0, 623.0)),
-        line(at(357.0, -20.0), at(357.0, 623.0)),
-    ];
+    s.solids =
+        vec![line(floor_l, floor_r), line(at(3.0, -20.0), at(3.0, 623.0)), line(at(357.0, -20.0), at(357.0, 623.0))];
     s.spouts.push(Spout {
         kind: 0,
         at: at(180.0, 130.0),
@@ -197,11 +194,13 @@ pub fn steps(kinds: &[SandKind], rate: f32) -> Scene {
     s
 }
 
-/// Hourglass: a top bulb filled and settled, draining through a neck `neck` px wide (the sketch's
-/// glass, its neck from sketch y 300 to 340); the fill's outline closes the neck until frame 0.
+/// Hourglass: a top bulb filled and settled, draining through a neck `neck` px wide between the
+/// walls' faces (the sketch's glass, its neck from sketch y 300 to 340; the sketch's `nw` is between
+/// the walls' middles, each wall 3 sketch px either side of its middle); the fill's outline closes
+/// the neck until frame 0.
 pub fn hourglass(kinds: &[SandKind], neck: f32, fullness: f32) -> Scene {
     let mut s = base("hourglass", kinds);
-    let nw = neck / 3.0;
+    let nw = neck / 3.0 + 2.0 * 3.0;
     let cx = 180.0;
     let (l, r, top, bot, ny0, ny1) = (34.0, 326.0, 26.0, 614.0, 300.0, 340.0);
     let glass = [(l, top), (l, 170.0), (cx - nw / 2.0, ny0), (cx - nw / 2.0, ny1), (l, 470.0), (l, bot)];

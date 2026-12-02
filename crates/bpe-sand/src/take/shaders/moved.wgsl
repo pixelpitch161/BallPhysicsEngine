@@ -1,6 +1,9 @@
 // The grains a take's moment keeps: each grain's pose quantized (place in 1/scale px, angle in
 // 1/65,536 of a turn) and compared with the last one kept; the changed ones (and the newly gone)
-// packed in serial order by a running count over workgroups, and kept.
+// packed in serial order by a running count over workgroups, and kept. A round grain (one circle:
+// its kind's shapes are, or it is the small grains' round shape) is drawn the same at any angle,
+// so its turning alone isn't a change: a still heap's awake surface turns by a fraction of a
+// quantum each frame, and would otherwise be kept again every frame.
 
 struct Grain {
     pose: vec4<f32>,
@@ -9,7 +12,8 @@ struct Grain {
 };
 
 struct Params {
-    // grains, 1 for a key moment (every living grain kept), blocks of 256, 0
+    // grains, 1 for a key moment (every living grain kept), blocks of 256, the round kinds (a bit
+    // each)
     n: vec4<u32>,
     // quanta a pixel, quanta of angle a radian, 0, 0
     q: vec4<f32>,
@@ -22,6 +26,9 @@ struct Params {
 @group(0) @binding(3) var<storage, read_write> sums: array<u32>;
 // [0].x the count kept; then (serial, qx, qy, qa | gone << 16)
 @group(0) @binding(4) var<storage, read_write> out: array<vec4<u32>>;
+
+// The small grains' round shape (`numbers::SHAPES`).
+const ROUND: u32 = 32u;
 
 var<workgroup> part: array<u32, 256>;
 
@@ -43,7 +50,9 @@ fn changed(i: u32) -> vec4<u32> {
         return vec4<u32>(select(0u, 1u, k.w != 2u), 0u, 0u, 1u << 16u);
     }
     let q = quantized(g);
-    let moved = pm.n.y == 1u || k.w != 1u || any(q != k.xyz);
+    let shape = (g.info.x >> 8u) & 255u;
+    let round = shape == ROUND || ((pm.n.w >> (g.info.x & 31u)) & 1u) == 1u;
+    let moved = pm.n.y == 1u || k.w != 1u || any(q.xy != k.xy) || (!round && q.z != k.z);
     return vec4<u32>(select(0u, 1u, moved), q.x, q.y, q.z);
 }
 

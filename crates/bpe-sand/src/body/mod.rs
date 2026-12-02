@@ -576,10 +576,17 @@ impl Sand {
         }
         // The frame's overflow and fastest start at nothing.
         queue.write_buffer(&self.grown.atoms, 8 * 4, bytemuck::cast_slice(&[0u32, 0u32]));
+        // Sleepers changed outside the frames (a restart, a new size of table): the still grid is made
+        // before the steps, which must see them.
+        let still_first = self.still_dirty;
         if self.still_dirty {
             queue.write_buffer(&self.grown.atoms, 11 * 4, bytemuck::bytes_of(&1u32));
             self.still_dirty = false;
         }
+        // Sleeping and waking are once a whole frame of steps: slow motion's part frames end one only
+        // when they pass a whole frame's steps, so four quarter frames play as one frame.
+        let whole = u64::from(self.steps.max(1));
+        let frame_ends = (self.steps_done + u64::from(steps)) / whole > self.steps_done / whole;
         let device = &self.gpu.device;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sand frame") });
         {
@@ -592,6 +599,9 @@ impl Sand {
             if self.relist {
                 self.dispatch(&mut pass, P::ListReset, 1);
                 self.dispatch(&mut pass, P::Relist, per_grain);
+            }
+            if still_first {
+                self.still_grid(&mut pass);
             }
             if !born.is_empty() {
                 self.moving_grid(&mut pass, moving);
@@ -607,17 +617,13 @@ impl Sand {
                 self.parity = 1 - self.parity;
             }
             // The frame's end.
-            self.moving_grid(&mut pass, moving);
-            self.dispatch(&mut pass, P::TopsClear, self.cols.div_ceil(256));
-            self.dispatch(&mut pass, P::Touch, per_grain);
-            self.dispatch(&mut pass, P::Sleep, per_grain);
-            self.dispatch(&mut pass, P::StillArgs, 1);
-            self.indirect(&mut pass, P::CountS, 16);
-            self.indirect(&mut pass, P::SumAS, 20);
-            self.indirect(&mut pass, P::SumBS, 24);
-            self.indirect(&mut pass, P::SumCS, 28);
-            self.indirect(&mut pass, P::ScatterS, 16);
-            self.indirect(&mut pass, P::OrderS, 16);
+            if frame_ends {
+                self.moving_grid(&mut pass, moving);
+                self.dispatch(&mut pass, P::TopsClear, self.cols.div_ceil(256));
+                self.dispatch(&mut pass, P::Touch, per_grain);
+                self.dispatch(&mut pass, P::Sleep, per_grain);
+                self.still_grid(&mut pass);
+            }
             self.dispatch(&mut pass, P::Report, 1);
         }
         self.wake_all = false;
@@ -633,6 +639,17 @@ impl Sand {
         clock.sent(played, done.clone());
         drop(clock);
         self.last = Some(done);
+    }
+
+    /// The still grid made again, if any grain slept or woke since it was made.
+    fn still_grid(&self, pass: &mut wgpu::ComputePass<'_>) {
+        self.dispatch(pass, P::StillArgs, 1);
+        self.indirect(pass, P::CountS, 16);
+        self.indirect(pass, P::SumAS, 20);
+        self.indirect(pass, P::SumBS, 24);
+        self.indirect(pass, P::SumCS, 28);
+        self.indirect(pass, P::ScatterS, 16);
+        self.indirect(pass, P::OrderS, 16);
     }
 
     fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, p: P, x: u32) {
@@ -757,6 +774,10 @@ impl Sand {
         // Packed grains settle lower than they were packed (rows of the largest grain close up), so
         // a settled fill is topped up with grains in the room left, up to three times.
         let largest = self.kinds.iter().map(|k| k.largest()).fold(1.0f32, f32::max);
+        self.wait();
+        let first = self.sync_count();
+        // Which fill each grain born here came from, by serial from `first`.
+        let mut owners: Vec<usize> = Vec::new();
         for pass in 0..FILL_PASSES {
             let mut taken = crate::pour::Discs::new(largest);
             let mut held = 0usize;
@@ -768,6 +789,7 @@ impl Sand {
                 }
             }
             let mut born = Vec::new();
+            let mut from = Vec::new();
             for (k, f) in fills.iter().enumerate() {
                 let kind = (f.kind as usize).min(self.kinds.len() - 1);
                 born.extend(crate::pour::pack(
@@ -780,11 +802,13 @@ impl Sand {
                     pass,
                     &mut taken,
                 ));
+                from.resize(born.len(), k);
             }
             if born.is_empty() || (pass > 0 && born.len() * 50 < held) {
                 break;
             }
-            self.add(&born);
+            let added = self.add(&born) as usize;
+            owners.extend_from_slice(&from[..added.min(from.len())]);
             for f in 0..FILL_SETTLE {
                 self.play(self.steps, &[]);
                 if f % 15 == 14 {
@@ -795,12 +819,33 @@ impl Sand {
                 }
             }
         }
+        self.level_fills(fills, first, &owners);
         self.put_field(&course);
         self.wake_all = true;
         self.relist = true;
         self.still_dirty = true;
         self.steps_done = 0;
         self.frames = 0;
+    }
+
+    /// A settled fill's colour levels by where its grains came to rest: `level + bands · height / 100`
+    /// over its outline's bottom (packing set them by where they were placed, and grains settle by
+    /// different amounts, so bands would come out uneven).
+    fn level_fills(&mut self, fills: &[Fill], first: u32, owners: &[usize]) {
+        if owners.is_empty() {
+            return;
+        }
+        self.wait();
+        let end = first + owners.len() as u32;
+        let mut grains = self.read_range(first, end);
+        let bottoms: Vec<f32> =
+            fills.iter().map(|f| f.outline.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max)).collect();
+        for (g, &k) in grains.iter_mut().zip(owners) {
+            let f = &fills[k];
+            let level = crate::pour::level_at(f.level, f.bands / 100.0, bottoms[k] - g.pose[1]);
+            g.info[0] = (g.info[0] & 0xffff) | (u32::from(level) << 16);
+        }
+        self.gpu.queue.write_buffer(&self.grown.grains, u64::from(first) * GRAIN_BYTES, bytemuck::cast_slice(&grains));
     }
 
     /// Each grain's neighbours in walking order (the moving grid made first), for tests.

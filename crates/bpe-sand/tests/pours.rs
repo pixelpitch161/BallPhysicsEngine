@@ -90,7 +90,8 @@ fn born_grains_never_overlap() {
         assert!(worst < 0.02, "a grain was born {worst} of a size into another");
         before = grains.len();
     }
-    assert!(before > 500, "{before} grains");
+    // (The spout's mouth caps it at about two grains a frame: the sketch's cap.)
+    assert!(before > 300, "{before} grains");
 }
 
 /// A spout buried by its own heap stops pouring, and nothing jumps.
@@ -209,7 +210,8 @@ fn the_grain_limit_stops_the_spouts() {
     let mut sand = Sand::new(gpu, &f, GRAVITY, &kinds);
     sand.set_most_grains(5_000);
     sand.set_spouts(&[Spout { at: Vec2::new(0.0, -600.0), width: 200.0, rate: 300_000.0, ..Spout::default() }]);
-    for _ in 0..120 {
+    // (Its mouth lets about twenty grains a frame through: the limit is reached in about 220 frames.)
+    for _ in 0..300 {
         sand.frame();
     }
     sand.wait();

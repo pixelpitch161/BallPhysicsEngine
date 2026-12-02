@@ -1,6 +1,7 @@
 //! Measures of a body read back (tests, the measuring runs): the columns' tops, a heap's slope as
 //! the sketch measures it, the sleepers, grains through a neck.
 
+use bpe_core::maths::Maths;
 use glam::Vec2;
 
 use crate::grain::GrainOut;
@@ -58,7 +59,7 @@ pub fn heap_slope(tops: &[f32], width: f32, size: f32) -> Option<f32> {
         let (sx, sy) = points.iter().fold((0.0, 0.0), |(a, b), p| (a + p.0, b + p.1));
         let (sxx, sxy) = points.iter().fold((0.0, 0.0), |(a, b), p| (a + p.0 * p.0, b + p.0 * p.1));
         let k = (n * sxy - sx * sy) / (n * sxx - sx * sx);
-        Some(k.abs().atan().to_degrees() as f32)
+        Some(k.abs().det_atan().to_degrees() as f32)
     };
     let sides: Vec<f32> =
         [if peak > c0 { fit(c0, peak - 1) } else { None }, fit(peak + 1, c1)].into_iter().flatten().collect();
@@ -74,7 +75,7 @@ pub fn still_count(grains: &[GrainOut]) -> usize {
 pub fn steepest(tops: &[f32], width: f32, span: usize) -> f32 {
     let span = span.max(1);
     tops.windows(span + 1)
-        .map(|w| ((w[span] - w[0]).abs() / (span as f32 * width)).atan().to_degrees())
+        .map(|w| ((w[span] - w[0]).abs() / (span as f32 * width)).det_atan().to_degrees())
         .fold(0.0, f32::max)
 }
 

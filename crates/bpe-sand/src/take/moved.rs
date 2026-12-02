@@ -116,8 +116,13 @@ impl Moved {
         let (device, queue) = (gpu.device(), gpu.queue());
         self.room(device, queue, n.max(1));
         let blocks = n.div_ceil(256);
+        // The kinds whose every shape is one circle in its middle: drawn the same at any angle.
+        let round = sand.shapes().iter().enumerate().fold(0u32, |m, (k, shapes)| {
+            let one = shapes.all().iter().all(|s| s.circles.len() == 1 && s.circles[0].at == glam::Vec2::ZERO);
+            if one && k < 32 { m | 1 << k } else { m }
+        });
         let params =
-            Params { n: [n, u32::from(key), blocks, 0], q: [per_px, 65_536.0 / std::f32::consts::TAU, 0.0, 0.0] };
+            Params { n: [n, u32::from(key), blocks, round], q: [per_px, 65_536.0 / std::f32::consts::TAU, 0.0, 0.0] };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         let grains = sand.buffers().grains;
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {

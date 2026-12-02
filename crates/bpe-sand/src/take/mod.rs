@@ -108,7 +108,7 @@ impl TakeWriter {
             self.moved = Some(moved::Moved::new(sand.gpu().device()));
         }
         let second = frame / 60;
-        let key = frame % 60 == 0;
+        let key = frame.is_multiple_of(60);
         if key {
             self.close_second()?;
             self.chunk = Some(ChunkWriter::new(&self.dir, second)?);
@@ -126,7 +126,7 @@ impl TakeWriter {
         let bytes = codec::encode(frame, key, count, &kept, &mut self.last);
         self.chunk.as_mut().expect("a chunk is open").push(Moment { frame, steps: 0, of: 1 }, &bytes)?;
         self.moment_bytes.push(bytes.len() as u64);
-        if frame % POINT_EVERY == 0 && frame > 0 {
+        if frame.is_multiple_of(POINT_EVERY) && frame > 0 {
             self.bytes += point::write_point(&self.dir, frame, &sand.state())?;
         }
         self.frames += 1;

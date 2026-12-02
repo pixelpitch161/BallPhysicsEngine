@@ -165,7 +165,11 @@ fn clips() {
     // Extremely fine sand only when it is made fast enough (the pace run's number, if given).
     let finest: f32 = num("SAND_FINEST_PACE", 0.0);
     if finest > 0.0 && finest < 60.0 {
-        todo.push(("heap-extremely-fine".to_string(), setup("heap", &SandKind::preset(Preset::ExtremelyFine)), Palette::Natural));
+        todo.push((
+            "heap-extremely-fine".to_string(),
+            setup("heap", &SandKind::preset(Preset::ExtremelyFine)),
+            Palette::Natural,
+        ));
     }
     for (name, scene, palette) in todo {
         if !only.is_empty() && !only.contains(&name) {

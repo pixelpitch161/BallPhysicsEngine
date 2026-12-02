@@ -1,5 +1,6 @@
 //! The grains drawn (`docs/superpowers/plans/sand-mode/s1-engine.md`, Task 9).
 
+use bpe_core::maths::Maths;
 use std::sync::Arc;
 
 use bpe_sand::draw::palette::{self, SHADES};
@@ -8,8 +9,8 @@ use bpe_sand::numbers::GRAVITY;
 use bpe_sand::scenes;
 use bpe_sand::take::{TakeReader, TakeWriter};
 use bpe_sand::{Grain, Palette, Preset, Sand, SandDraw, SandDrawGpu, SandGpu, SandKind, SandLook, Shapes};
-use bpe_water::draw::View;
 use bpe_water::SolidField;
+use bpe_water::draw::View;
 use glam::Vec2;
 
 struct Card {
@@ -161,8 +162,8 @@ fn a_rock_covers_its_hull_and_no_more() {
     let rock = Grain { angle, ..grain(at, size, 0, shape, 0) };
     let view = View::screen(1.0);
     let look = black(1);
-    let pixels = draw(&card, &[kind.clone()], &[rock], &view, &look);
-    let (cs, sn) = (angle.cos(), angle.sin());
+    let pixels = draw(&card, &[kind], &[rock], &view, &look);
+    let (cs, sn) = (angle.det_cos(), angle.det_sin());
     let hull: Vec<Vec2> = shapes
         .get(shape, size)
         .hull
@@ -243,7 +244,7 @@ fn a_moment_draws_as_the_body_does() {
         SandKind { size: 30.0, ..SandKind::preset(Preset::Rocky) },
     ];
     let mut scene = scenes::heap(&kinds, 0.5 * scenes::SKETCH_RATE);
-    let mut rocks = scene.spouts[0].clone();
+    let mut rocks = scene.spouts[0];
     rocks.kind = 1;
     rocks.at.x += 200.0;
     rocks.width = 90.0;

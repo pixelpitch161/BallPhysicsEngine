@@ -123,6 +123,7 @@ impl Discs {
 /// The frame's birth candidates of every spout, in spout order. `t` is the scene time at the frame's
 /// start and `span` its length (seconds), `frame` the frame's number (for chance), `gravity` the
 /// course's. `pouring[k]` carries spout `k` (resized to the spouts).
+#[allow(clippy::too_many_arguments)]
 pub fn candidates(
     spouts: &[Spout],
     kinds: &[SandKind],
@@ -151,7 +152,8 @@ pub fn candidates(
         let Some(kind) = kinds.get(spout.kind as usize) else { continue };
         let shapes_k = &shapes[spout.kind as usize];
         let on = t + span > spout.start && t < spout.stop;
-        if !on || !(spout.rate > 0.0) || !(span > 0.0) {
+        // (A rate or span that isn't a number counts as none.)
+        if !on || spout.rate.is_nan() || spout.rate <= 0.0 || span.is_nan() || span <= 0.0 {
             continue;
         }
         state.owed += spout.rate * span;

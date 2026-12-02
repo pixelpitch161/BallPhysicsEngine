@@ -1,6 +1,7 @@
 //! Contacts: the push, the sideways spring, rolling, walls (`docs/superpowers/plans/sand-mode/s1-engine.md`,
 //! Task 4).
 
+use bpe_core::maths::Maths;
 use std::sync::Arc;
 
 use bpe_sand::numbers::{GRAVITY, SPEED_CAP, damping, hash4, unit};
@@ -92,8 +93,8 @@ fn a_dropped_grain_bounces_as_its_bounce_says() {
 /// A slope from the left down to the right, `degrees` steep, through the middle: the solid under it.
 fn slope(degrees: f32, half: f32) -> (Solid, Vec2, Vec2) {
     let a = degrees.to_radians();
-    let along = Vec2::new(a.cos(), a.sin());
-    let down = Vec2::new(-a.sin(), a.cos());
+    let along = Vec2::new(a.det_cos(), a.det_sin());
+    let down = Vec2::new(-a.det_sin(), a.det_cos());
     let points = vec![-along * half, along * half, along * half + down * 400.0, -along * half + down * 400.0];
     (Solid::Polygon { points, filled: true, thickness: 0.0 }, along, down)
 }
@@ -217,7 +218,7 @@ fn nothing_passes_through_a_thin_wall() {
     }
     sand.wait();
     let grains = sand.read();
-    let below: Vec<&GrainOut> = grains.iter().filter(|g| !g.alive || !(g.at.y < 600.0)).collect();
+    let below: Vec<&GrainOut> = grains.iter().filter(|g| !g.alive || g.at.y.is_nan() || g.at.y >= 600.0).collect();
     assert!(below.is_empty(), "{} grains passed the wall, the first {:?}", below.len(), below[0]);
     assert!(grains.iter().filter(|g| g.at.y > 560.0).count() > 1000, "the sand reached the wall");
 }
@@ -272,7 +273,7 @@ fn springs_that_do_not_fit_are_counted() {
         let h = |s: u32| unit(hash4(9, i, s, 0));
         let a = h(1) * std::f32::consts::TAU;
         let r = 20.0 + 10.0 * h(2);
-        born.push(grain(Vec2::new(a.cos(), a.sin()) * r, 1.0, 0));
+        born.push(grain(Vec2::new(a.det_cos(), a.det_sin()) * r, 1.0, 0));
     }
     sand.add(&born);
     sand.frame();

@@ -35,7 +35,8 @@ fn a_run_repeats_to_the_bit() {
         run.run_to(4.0);
         ends.push(run.sand.state());
     }
-    assert!(ends[0].grains.len() > 1000, "{}", ends[0].grains.len());
+    // (The spout's mouth lets about three grains a frame through: the sketch's cap.)
+    assert!(ends[0].grains.len() > 500, "{}", ends[0].grains.len());
     assert!(ends[0].grains.iter().any(|g| g.info[1] & 2 != 0), "some grains sleep");
     assert_eq!(words(&ends[0]), words(&ends[1]));
     assert_eq!(ends[0], ends[1]);
@@ -69,7 +70,7 @@ fn slow_motion_frames_add_up() {
     // A size whose frame takes a whole number of quarters.
     let kinds = (0..200)
         .map(|k| [SandKind { size: 5.0 + 0.05 * k as f32, ..SandKind::preset(Preset::CoarseSand) }])
-        .find(|k| clock_for(k, &[Shapes::make(&k[0])]).0 % 4 == 0)
+        .find(|k| clock_for(k, &[Shapes::make(&k[0])]).0.is_multiple_of(4))
         .expect("a size whose steps divide by 4");
     let layout = Sand::field_layout(&kinds, Vec2::splat(-800.0), Vec2::splat(800.0));
     let field = SolidField::build(layout, &[]);

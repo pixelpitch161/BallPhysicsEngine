@@ -1,6 +1,6 @@
 //! Takes on disk (`docs/superpowers/plans/sand-mode/s1-engine.md`, Task 8).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bpe_sand::scenes::{self, Running, SKETCH_RATE};
@@ -22,11 +22,13 @@ fn folder(name: &str) -> PathBuf {
     dir
 }
 
-/// The body's quantized poses now, as a take keeps them (NaN where gone).
+/// The body's quantized poses now, as a take keeps them (NaN where gone; the angle NaN for a round
+/// grain, whose turning alone a take doesn't keep).
 fn quantized(sand: &Sand) -> Vec<[f32; 3]> {
     let l = sand.layout();
     let per = per_px((l.cols - 1) as f32 * l.cell, (l.rows - 1) as f32 * l.cell);
     let unit = std::f32::consts::TAU / 65_536.0;
+    let shapes = sand.shapes().to_vec();
     sand.read()
         .iter()
         .map(|g| {
@@ -34,20 +36,29 @@ fn quantized(sand: &Sand) -> Vec<[f32; 3]> {
                 return [f32::NAN; 3];
             }
             let q = quantize(g.at, g.angle, per);
-            [q[0] as f32 / per, q[1] as f32 / per, f32::from(q[2] as u16 as i16) * unit]
+            let round = shapes[g.kind as usize].get(g.shape, g.size).circles.len() == 1;
+            let angle = if round { f32::NAN } else { f32::from(q[2] as u16 as i16) * unit };
+            [q[0] as f32 / per, q[1] as f32 / per, angle]
         })
         .collect()
 }
 
+/// Two moments' poses alike: places to the bit, angles where both sides keep one.
 fn same(a: &[[f32; 3]], b: &[[f32; 3]]) -> bool {
     a.len() == b.len()
-        && a.iter()
-            .zip(b)
-            .all(|(p, q)| p.iter().zip(q).all(|(x, y)| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan())))
+        && a.iter().zip(b).all(|(p, q)| {
+            let alike = |x: f32, y: f32| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan());
+            alike(p[0], q[0]) && alike(p[1], q[1]) && (p[2].is_nan() || q[2].is_nan() || alike(p[2], q[2]))
+        })
+}
+
+/// Beach sand and gravel (round grains, and grains with corners whose angle a take keeps).
+fn mixed() -> Vec<SandKind> {
+    vec![SandKind { size: 8.0, ..SandKind::preset(Preset::BeachSand) }, SandKind::preset(Preset::Gravel)]
 }
 
 /// Makes a take of `run` for `frames` frames, keeping what the body held at each.
-fn make(run: &mut Running, dir: &PathBuf, frames: u32) -> Vec<Vec<[f32; 3]>> {
+fn make(run: &mut Running, dir: &Path, frames: u32) -> Vec<Vec<[f32; 3]>> {
     let mut writer = TakeWriter::new(dir).unwrap();
     let mut seen = Vec::new();
     writer.push(&run.sand).unwrap();
@@ -74,7 +85,7 @@ fn make(run: &mut Running, dir: &PathBuf, frames: u32) -> Vec<Vec<[f32; 3]>> {
 fn a_take_plays_back_what_was_made() {
     let Some(gpu) = card() else { return };
     let dir = folder("back");
-    let mut run = scenes::steps(&kinds(), 0.5 * SKETCH_RATE).start(&gpu);
+    let mut run = scenes::steps(&mixed(), 0.5 * SKETCH_RATE).start(&gpu);
     let seen = make(&mut run, &dir, 180);
     let mut reader = TakeReader::open(&dir).unwrap();
     assert_eq!(reader.frames(), 181);
@@ -96,7 +107,7 @@ fn a_take_plays_back_what_was_made() {
 fn any_moment_can_be_read_first() {
     let Some(gpu) = card() else { return };
     let dir = folder("first");
-    let mut run = scenes::steps(&kinds(), 0.5 * SKETCH_RATE).start(&gpu);
+    let mut run = scenes::steps(&mixed(), 0.5 * SKETCH_RATE).start(&gpu);
     make(&mut run, &dir, 160);
     let mut in_order = TakeReader::open(&dir).unwrap();
     for f in 0..150 {
@@ -136,7 +147,9 @@ fn a_still_heap_costs_almost_nothing() {
     writer.finish().unwrap();
     let change = bytes[1..60].iter().max().copied().unwrap();
     eprintln!("still heap of {} grains: key {} bytes, changes at most {change}", state.grains.len(), bytes[0]);
-    assert!(change * 100 < bytes[0], "a change moment is {change} bytes, the key {}", bytes[0]);
+    // (A quarter of a heap this small is its awake surface, where about ten grains a frame creep past a
+    // sixteenth of a pixel.)
+    assert!(change * 50 < bytes[0], "a change moment is {change} bytes, the key {}", bytes[0]);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -145,7 +158,7 @@ fn a_still_heap_costs_almost_nothing() {
 fn a_restart_point_from_the_take_plays_on_the_same() {
     let Some(gpu) = card() else { return };
     let dir = folder("point");
-    let mut run = scenes::steps(&kinds(), 0.5 * SKETCH_RATE).start(&gpu);
+    let mut run = scenes::steps(&mixed(), 0.5 * SKETCH_RATE).start(&gpu);
     let seen = make(&mut run, &dir, 180);
     let reader = TakeReader::open(&dir).unwrap();
     let point = reader.point(120).unwrap();
