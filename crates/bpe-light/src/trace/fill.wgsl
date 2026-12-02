@@ -10,6 +10,7 @@ const FILL_LANES: u32 = 64u;
 fn add_px(x: i32, y: i32, v: vec3<f32>) {
     if (x < 0 || y < 0 || x >= i32(P.width) || y >= i32(P.height)) { return; }
     let base = (u32(y) * P.width + u32(x)) * 6u;
+    if (P.profile == 1u) { atomicAdd(&counters[3], 1u); }
     for (var c = 0u; c < 3u; c = c + 1u) {
         let val = v[c] * P.k_scale;
         if (!(val > 0.0)) { continue; }
@@ -78,7 +79,7 @@ fn walk_column(w: Walk, c: i32, ca: vec3<f32>, cb: vec3<f32>) {
     }
 }
 
-fn get_f(i: u32) -> f32 { return bitcast<f32>(atomicLoad(&out_words[i])); }
+fn get_f(i: u32) -> f32 { return bitcast<f32>(out_words[i]); }
 fn get_v2(i: u32) -> vec2<f32> { return vec2<f32>(get_f(i), get_f(i + 1u)); }
 fn get_v3(i: u32) -> vec3<f32> { return vec3<f32>(get_f(i), get_f(i + 1u), get_f(i + 2u)); }
 
@@ -86,11 +87,12 @@ fn get_v3(i: u32) -> vec3<f32> { return vec3<f32>(get_f(i), get_f(i + 1u), get_f
 fn fill_main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let rec = wg.x + wg.y * 65535u;
     if (rec >= P.n_records) { return; }
-    let b = REC_BASE + rec * REC_WORDS;
-    let kind = atomicLoad(&out_words[b]);
-    let seed = atomicLoad(&out_words[b + 1u]);
-    let a0 = get_v2(b + 8u);
-    let ca0 = get_v3(b + 16u);
+    let b = rec * REC_WORDS;
+    let head = out_words[b];
+    let kind = head & 1u;
+    let seed = out_words[b + 1u];
+    let a0 = get_v2(b + 4u);
+    let ca0 = get_v3(b + 12u);
     if (kind == REC_POINT) {
         if (lane != 0u) { return; }
         g_dither = seed;
@@ -106,24 +108,94 @@ fn fill_main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_ind
         add_px(x0 + 1, y0 + 1, k * t.x * t.y);
         return;
     }
-    let j0 = atomicLoad(&out_words[b + 2u]);
-    let j1 = atomicLoad(&out_words[b + 3u]);
-    let k = atomicLoad(&out_words[b + 4u]);
-    let share = get_f(b + 5u);
-    let b0 = get_v2(b + 10u);
-    let a1 = get_v2(b + 12u);
-    let b1 = get_v2(b + 14u);
-    let cb0 = get_v3(b + 19u);
-    let ca1 = get_v3(b + 22u);
-    let cb1 = get_v3(b + 25u);
-    for (var j = j0; j < j1; j = j + 1u) {
-        let f = (f32(j) + 0.5) / f32(k);
-        let w = walk_of(mix(a0, a1, f), mix(b0, b1, f));
-        let ca = mix(ca0, ca1, f) * share;
-        let cb = mix(cb0, cb1, f) * share;
-        for (var c = w.c0 + i32(lane); c <= w.c1; c = c + i32(FILL_LANES)) {
-            g_dither = pcg(seed ^ pcg(j * 2654435761u ^ u32(c)));
-            walk_column(w, c, ca, cb);
+    let k = head >> 1u;
+    let jw = out_words[b + 2u];
+    let j0 = jw & 0xffffu;
+    let j1 = jw >> 16u;
+    let share = get_f(b + 3u);
+    let b0 = get_v2(b + 6u);
+    let a1 = get_v2(b + 8u);
+    let b1 = get_v2(b + 10u);
+    let ca1 = get_v3(b + 15u);
+    let cb0 = ca0 * get_f(b + 18u);
+    let cb1 = ca1 * get_f(b + 19u);
+    let wf = walk_of(mix(a0, a1, (f32(j0) + 0.5) / f32(k)), mix(b0, b1, (f32(j0) + 0.5) / f32(k)));
+    let wl = walk_of(mix(a0, a1, (f32(j1) - 0.5) / f32(k)), mix(b0, b1, (f32(j1) - 0.5) / f32(k)));
+    if (wf.major != wl.major || j1 - j0 == 1u) {
+        // Sub-lines that walk along different axes: each its own walk, as lines.
+        for (var j = j0; j < j1; j = j + 1u) {
+            let f = (f32(j) + 0.5) / f32(k);
+            let w = walk_of(mix(a0, a1, f), mix(b0, b1, f));
+            let ca = mix(ca0, ca1, f) * share;
+            let cb = mix(cb0, cb1, f) * share;
+            for (var c = w.c0 + i32(lane); c <= w.c1; c = c + i32(FILL_LANES)) {
+                g_dither = pcg(seed ^ pcg(j * 2654435761u ^ u32(c)));
+                walk_column(w, c, ca, cb);
+            }
         }
+        return;
     }
+    // Every sub-line walks the same axis: a thread takes a column and adds up every sub-line's share of each pixel in
+    // it before writing, so a pixel is written once a column however many sub-lines cross it.
+    let major = wf.major;
+    let minor = 1u - major;
+    let c_lo = min(wf.c0, wl.c0);
+    let c_hi = max(wf.c1, wl.c1);
+    // Sub-lines in the order they lie across the column (rows rising), so each row is finished before the next.
+    let rising = 0.5 * (wl.pa[minor] + wl.pb[minor]) >= 0.5 * (wf.pa[minor] + wf.pb[minor]);
+    let n = j1 - j0;
+    for (var c = c_lo + i32(lane); c <= c_hi; c = c + i32(FILL_LANES)) {
+        var cur = -2147483647;
+        var acc0 = vec3<f32>(0.0);
+        var acc1 = vec3<f32>(0.0);
+        for (var i = 0u; i < n; i = i + 1u) {
+            var j = j0 + i;
+            if (!rising) { j = j1 - 1u - i; }
+            let f = (f32(j) + 0.5) / f32(k);
+            let w = walk_of(mix(a0, a1, f), mix(b0, b1, f));
+            if (c < w.c0 || c > w.c1) { continue; }
+            let x0 = max(f32(c), w.lo[major]);
+            let x1 = min(f32(c) + 1.0, w.hi);
+            let len = x1 - x0;
+            if (len <= 0.0) { continue; }
+            let xm = 0.5 * (x0 + x1);
+            let ym = w.lo[minor] + (xm - w.lo[major]) * w.slope;
+            let along = clamp((xm - w.pa[major]) / (w.pb[major] - w.pa[major]), 0.0, 1.0);
+            let v = mix(mix(ca0, ca1, f), mix(cb0, cb1, f), along) * (share * len * w.per);
+            let r = ym - 0.5;
+            let r0 = floor(r);
+            let t = r - r0;
+            let y0 = i32(r0);
+            if (y0 == cur) {
+                acc0 = acc0 + v * (1.0 - t);
+                acc1 = acc1 + v * t;
+            } else if (y0 == cur + 1) {
+                put_row(seed, major, c, cur, acc0);
+                acc0 = acc1 + v * (1.0 - t);
+                acc1 = v * t;
+                cur = y0;
+            } else if (y0 == cur - 1) {
+                put_row(seed, major, c, cur + 1, acc1);
+                acc1 = acc0 + v * t;
+                acc0 = v * (1.0 - t);
+                cur = y0;
+            } else {
+                put_row(seed, major, c, cur, acc0);
+                put_row(seed, major, c, cur + 1, acc1);
+                acc0 = v * (1.0 - t);
+                acc1 = v * t;
+                cur = y0;
+            }
+        }
+        put_row(seed, major, c, cur, acc0);
+        put_row(seed, major, c, cur + 1, acc1);
+    }
+}
+
+// One pixel of a column's added-up light (`major` 0: column `c` is x, `row` is y), its rounding dither hashed from
+// the record's seed and the pixel.
+fn put_row(seed: u32, major: u32, c: i32, row: i32, v: vec3<f32>) {
+    if (!(v.x > 0.0 || v.y > 0.0 || v.z > 0.0)) { return; }
+    g_dither = pcg(seed ^ pcg(u32(c) * 2654435761u ^ pcg(u32(row) + 0x5bd1e995u)));
+    if (major == 0u) { add_px(c, row, v); } else { add_px(row, c, v); }
 }

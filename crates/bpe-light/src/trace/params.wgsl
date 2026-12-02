@@ -11,7 +11,8 @@ struct Params {
     mode: u32, nearest: u32, samples: u32, slices: u32,
     paths_per_root: u32, scatter_samples: u32, pass_seed: u32, root_offset: u32,
     total_roots: u32, n_rays: u32, ray_offset: u32, n_records: u32,
-    record_cap: u32, record_skip: u32, batch_roots: u32, pad3: u32,
+    record_cap: u32, record_skip: u32, batch_roots: u32, pose_base: u32,
+    profile: u32, pad4: u32, pad5: u32, pad6: u32,
 }
 
 struct Piece {
@@ -55,10 +56,12 @@ const TABLE_SILVER: u32 = 1203u;
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> pieces: array<Piece>;
 @group(0) @binding(2) var<storage, read> segs: array<Seg>;
-@group(0) @binding(3) var<storage, read> poses: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read> nodes: array<Node>;
 @group(0) @binding(5) var<storage, read> materials: array<Material>;
 @group(0) @binding(6) var<storage, read> lights: array<Light>;
 @group(0) @binding(7) var<storage, read> tables: array<f32>;
 // The tracing pass's output: the records of light to add (`deposit.wgsl`), or a test ray's events.
-@group(0) @binding(8) var<storage, read_write> out_words: array<atomic<u32>>;
+@group(0) @binding(8) var<storage, read_write> out_words: array<u32>;
+// The tracing pass's counters: 0 records written, 1 the most work one root did, 2 all roots' work, 3 (measuring only)
+// pixels written by the fill pass.
+@group(0) @binding(10) var<storage, read_write> counters: array<atomic<u32>>;

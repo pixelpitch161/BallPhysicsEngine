@@ -13,16 +13,22 @@ const OUTSIDE: i32 = -20;
 
 struct XPose { pos: vec2<f32>, c: f32, s: f32, scale: f32 }
 
+// Pose key `i` (position, angle, scale), from the tables.
+fn pose_key(i: u32) -> vec4<f32> {
+    let b = P.pose_base + 4u * i;
+    return vec4<f32>(tables[b], tables[b + 1u], tables[b + 2u], tables[b + 3u]);
+}
+
 fn pose_of(first: u32, count: u32, moment: f32) -> XPose {
-    var k = poses[first];
+    var k = pose_key(first);
     if (count > 1u) {
         let f = clamp(moment, 0.0, 1.0) * f32(count - 1u);
         if (P.nearest == 1u) {
-            k = poses[first + min(u32(round(f)), count - 1u)];
+            k = pose_key(first + min(u32(round(f)), count - 1u));
         } else {
             let i = min(u32(floor(f)), count - 2u);
             let t = f - f32(i);
-            k = mix(poses[first + i], poses[first + i + 1u], t);
+            k = mix(pose_key(first + i), pose_key(first + i + 1u), t);
         }
     }
     return XPose(k.xy, cos(k.z), sin(k.z), k.w);

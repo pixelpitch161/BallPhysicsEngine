@@ -86,6 +86,11 @@ pub const BATCH_ROOTS: u32 = 4096;
 pub const BATCH_PIXELS: u32 = 540 * 960;
 /// The fewest roots in one batch.
 pub const BATCH_FEWEST: u32 = 256;
+/// The most roots in one batch.
+pub const MOST_BATCH_ROOTS: u32 = 1 << 17;
+/// Milliseconds one batch's tracing should take at most (Windows resets a card whose work runs about two seconds;
+/// the batch after a slower one is halved).
+pub const BATCH_MS: f64 = 300.0;
 
 /// The roots one batch sends for a picture of `width × height`: by the picture's size only, never the clock, so the
 /// work is the same every run.
@@ -96,9 +101,8 @@ pub fn batch_roots(width: u32, height: u32) -> u32 {
 }
 /// Records one batch's tracing may write (a strip's fill of up to 16 sub-lines, a line, a point); a batch that writes
 /// more is sent again in halves. Words a record takes and the words before the first (`trace/deposit.wgsl`).
-pub const RECORD_CAP: u32 = 1 << 18;
-const REC_WORDS: u32 = 28;
-const REC_BASE: u32 = 4;
+pub const RECORD_CAP: u32 = 1 << 19;
+const REC_WORDS: u32 = 20;
 /// Where the tracing pass stops counting records (`REC_COUNT_MOST` in `trace/deposit.wgsl`), far past the room.
 const REC_COUNT_MOST: u32 = 1 << 30;
 /// Rounds one root's records are sent in at most; a root with more keeps the first rounds' light.
@@ -123,6 +127,9 @@ pub struct LightEngine {
     fill: Option<wgpu::ComputePipeline>,
     /// The tracing pass's records, made on the first frame.
     records: Option<wgpu::Buffer>,
+    /// The tracing pass's counters (`trace/params.wgsl`): records written, the most work a root did, all roots' work,
+    /// and (measuring only) pixels the fill pass wrote.
+    counters: wgpu::Buffer,
     resolve_layout: wgpu::BindGroupLayout,
     resolve: wgpu::ComputePipeline,
     /// The sums, six words a pixel.
@@ -180,10 +187,11 @@ impl LightEngine {
             source: wgpu::ShaderSource::Wgsl(resolve_src.into()),
         });
         let mut entries = vec![uniform_entry(0)];
-        for b in 1..=7 {
+        for b in [1, 2, 4, 5, 6, 7] {
             entries.push(storage_entry(b, true));
         }
         entries.push(storage_entry(8, false));
+        entries.push(storage_entry(10, false));
         let trace_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("light trace"),
             entries: &entries,
@@ -195,7 +203,7 @@ impl LightEngine {
         });
         let fill_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("light fill"),
-            entries: &[uniform_entry(0), storage_entry(8, false), storage_entry(9, false)],
+            entries: &[uniform_entry(0), storage_entry(8, false), storage_entry(9, false), storage_entry(10, false)],
         });
         let fill_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("light fill"),
@@ -233,6 +241,12 @@ impl LightEngine {
             compilation_options: Default::default(),
             cache: None,
         });
+        let counters = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("light counters"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
             device,
             queue,
@@ -256,6 +270,7 @@ impl LightEngine {
             fill_pipeline_layout,
             fill: None,
             records: None,
+            counters,
             room: RECORD_CAP,
         }
     }
@@ -290,7 +305,7 @@ impl LightEngine {
             .get_or_insert_with(|| {
                 self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("light records"),
-                    size: (u64::from(REC_BASE) + u64::from(self.room) * u64::from(REC_WORDS)) * 4,
+                    size: (u64::from(self.room) * u64::from(REC_WORDS)).max(4) * 4,
                     usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 })
@@ -330,20 +345,21 @@ impl LightEngine {
     }
 
     fn bind(&self, uniform: &wgpu::Buffer, packed: &Packed, tables: &[f32], out: &wgpu::Buffer) -> wgpu::BindGroup {
+        // The poses are in the tables (`pack`): the card has room for eight storage buffers in one program.
         let bufs = [
-            self.storage("light pieces", &packed.pieces),
-            self.storage("light segs", &packed.segs),
-            self.storage("light poses", &packed.poses),
-            self.storage("light nodes", &packed.nodes),
-            self.storage("light materials", &packed.materials),
-            self.storage("light lights", &packed.lights),
-            self.storage("light tables", tables),
+            (1, self.storage("light pieces", &packed.pieces)),
+            (2, self.storage("light segs", &packed.segs)),
+            (4, self.storage("light nodes", &packed.nodes)),
+            (5, self.storage("light materials", &packed.materials)),
+            (6, self.storage("light lights", &packed.lights)),
+            (7, self.storage("light tables", tables)),
         ];
         let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }];
-        for (i, b) in bufs.iter().enumerate() {
-            entries.push(wgpu::BindGroupEntry { binding: i as u32 + 1, resource: b.as_entire_binding() });
+        for (binding, b) in &bufs {
+            entries.push(wgpu::BindGroupEntry { binding: *binding, resource: b.as_entire_binding() });
         }
         entries.push(wgpu::BindGroupEntry { binding: 8, resource: out.as_entire_binding() });
+        entries.push(wgpu::BindGroupEntry { binding: 10, resource: self.counters.as_entire_binding() });
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("light trace"),
             layout: &self.trace_layout,
@@ -381,6 +397,7 @@ impl LightEngine {
             view_formats: &[],
         }));
         self.size = (w, h);
+        self.last_batch = None;
     }
 
     /// Clears the sums and draws one pass.
@@ -439,17 +456,20 @@ impl LightEngine {
                 wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 8, resource: records.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 9, resource: self.sums.as_ref().expect("sized").as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 10, resource: self.counters.as_entire_binding() },
             ],
         });
-        let batch = self.batch.unwrap_or_else(|| batch_roots(frame.width, frame.height)).max(1);
+        let first = self.batch.unwrap_or_else(|| batch_roots(frame.width, frame.height)).max(1);
+        let most = self.batch.unwrap_or(MOST_BATCH_ROOTS).max(1);
         let mut batches = 0;
         let mut longest: f64 = 0.0;
         // The picture never depends on how the roots are batched (each record carries its own seed, and whole
-        // numbers add up the same in any order), so the batch follows the records: after each batch the next one is
-        // sized to fill about half the room at the records per root just seen, and a batch whose records overflow
-        // the room is sent again as two halves.
-        // A pass after the first starts from the batch size the last pass ended on.
-        let mut size = if self.passes > 0 { self.last_batch.unwrap_or(batch).min(batch) } else { batch };
+        // numbers add up the same in any order), so the batch follows the card: a root is one thread, and a thread
+        // alone is slow (its steps wait on memory one after another), so the card is quick only with many roots at
+        // once. After each batch the next is doubled while tracing took under half of `BATCH_MS`, halved when it took
+        // longer, and kept to half the record room at the records per root just seen; a batch whose records overflow
+        // the room is sent again as two halves. A frame starts from the size the last one ended on.
+        let mut size = self.last_batch.unwrap_or(first).min(most);
         let mut next = 0;
         let mut again: Vec<(u32, u32)> = Vec::new();
         loop {
@@ -469,10 +489,12 @@ impl LightEngine {
                 params.n_records = 0;
                 params.record_skip = skip;
                 params.batch_roots = n;
+                params.profile = std::env::var("BPE_LIGHT_PROFILE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+                params._pad[0] = std::env::var("BPE_LIGHT_VARIANT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
                 self.queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
                 let mut encoder =
                     self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light trace") });
-                encoder.clear_buffer(&records, 0, Some(16));
+                encoder.clear_buffer(&self.counters, 0, None);
                 {
                     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                         label: Some("light trace"),
@@ -483,7 +505,7 @@ impl LightEngine {
                     pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
                 }
                 self.queue.submit([encoder.finish()]);
-                let written = u32::from_le_bytes(self.read(&records, 4)[..4].try_into().expect("four bytes"));
+                let written = u32::from_le_bytes(self.read(&self.counters, 4)[..4].try_into().expect("four bytes"));
                 if written > cap && n > 1 {
                     // Too many records for the room: nothing was added to the picture; send the two halves instead.
                     let half = n / 2;
@@ -494,26 +516,32 @@ impl LightEngine {
                 }
                 let profile = std::env::var("BPE_LIGHT_PROFILE").unwrap_or_default();
                 let trace_ms = t.elapsed().as_secs_f64() * 1000.0;
-                if profile == "1" && skip == 0 {
-                    let head: Vec<u32> = bytemuck::cast_slice(&self.read(&records, 16)).to_vec();
+                if (profile == "1" || profile == "4") && skip == 0 {
+                    let head: Vec<u32> = bytemuck::cast_slice(&self.read(&self.counters, 16)).to_vec();
                     eprint!(
-                        "BATCH roots {n} trace {trace_ms:.2} ms records {written} work most {} total {}",
-                        head[1], head[2]
+                        "BATCH roots {n} trace {trace_ms:.2} ms records {written} work most {} total {} replay {}",
+                        head[1], head[2], head[3]
                     );
                 }
                 if profile == "2" && skip == 0 && written <= cap {
                     let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
                     let tt = t.elapsed().as_secs_f64() * 1000.0;
-                    let words: Vec<u32> = bytemuck::cast_slice(&self.read(
-                        &records,
-                        (u64::from(REC_BASE) + u64::from(written) * u64::from(REC_WORDS)) * 4,
-                    ))
-                    .to_vec();
-                    profile_records(&words[REC_BASE as usize..], written, params.pixel, n, tt);
+                    let words: Vec<u32> =
+                        bytemuck::cast_slice(&self.read(&records, u64::from(written) * u64::from(REC_WORDS) * 4))
+                            .to_vec();
+                    profile_records(&words, written, params.pixel, n, tt);
                 }
-                if skip == 0 && written > 0 {
-                    let fits = u64::from(cap / 2) * u64::from(n) / u64::from(written);
-                    size = fits.clamp(1, u64::from(batch)) as u32;
+                if skip == 0 {
+                    let mut want = u64::from(size);
+                    if trace_ms > BATCH_MS {
+                        want = u64::from(n / 2);
+                    } else if trace_ms < BATCH_MS * 0.5 && n >= size {
+                        want *= 2;
+                    }
+                    if written > 0 {
+                        want = want.min(u64::from(cap / 2) * u64::from(n) / u64::from(written));
+                    }
+                    size = want.clamp(1, u64::from(most)) as u32;
                 }
                 let count = written.saturating_sub(skip).min(cap);
                 if count > 0 {
@@ -535,7 +563,9 @@ impl LightEngine {
                     // One batch at a time on the card: the next waits until this one is done.
                     let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
                     if profile == "1" && skip == 0 {
-                        eprintln!(" fill {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 - trace_ms);
+                        let fill_ms = t.elapsed().as_secs_f64() * 1000.0 - trace_ms;
+                        let head: Vec<u32> = bytemuck::cast_slice(&self.read(&self.counters, 16)).to_vec();
+                        eprintln!(" fill {fill_ms:.2} ms pixel writes {}", head[3]);
                     }
                 }
                 // One root with more records than the room: again, keeping the next room's worth.
@@ -728,52 +758,37 @@ impl LightEngine {
 
 fn profile_records(w: &[u32], n: u32, pixel: f32, roots: u32, trace_ms: f64) {
     let f = |i: usize| f32::from_bits(w[i]);
-    let (mut quads, mut points, mut sublines, mut writes, mut area, mut lines) = (0u64, 0u64, 0u64, 0f64, 0f64, 0u64);
-    let mut rings = [0f64; 30];
-    let mut by = std::collections::BTreeMap::<u32, f64>::new();
+    let (mut quads, mut points, mut sublines, mut area, mut lines) = (0u64, 0u64, 0u64, 0f64, 0u64);
     let mut wid = [0f64; 16];
-    let mut widn = [0u32; 16];
     for r in 0..n as usize {
         let b = r * REC_WORDS as usize;
-        if w[b] == 1 {
+        if w[b] & 1 == 1 {
             points += 1;
             continue;
         }
         quads += 1;
-        let (j0, j1, k) = (w[b + 2], w[b + 3], w[b + 4]);
+        let k = w[b] >> 1;
+        let (j0, j1) = (w[b + 2] & 0xffff, w[b + 2] >> 16);
         if k == 1 {
             lines += 1;
         }
-        let a0 = Vec2::new(f(b + 8), f(b + 9)) / pixel;
-        let b0 = Vec2::new(f(b + 10), f(b + 11)) / pixel;
-        let a1 = Vec2::new(f(b + 12), f(b + 13)) / pixel;
-        let b1 = Vec2::new(f(b + 14), f(b + 15)) / pixel;
-        for j in j0..j1 {
-            let t = (j as f32 + 0.5) / k as f32;
-            let d = b0.lerp(b1, t) - a0.lerp(a1, t);
-            writes += 2.0 * f64::from(d.x.abs().max(d.y.abs()).ceil());
-            sublines += 1;
-        }
+        sublines += u64::from(j1 - j0);
+        let a0 = Vec2::new(f(b + 4), f(b + 5)) / pixel;
+        let b0 = Vec2::new(f(b + 6), f(b + 7)) / pixel;
+        let a1 = Vec2::new(f(b + 8), f(b + 9)) / pixel;
+        let b1 = Vec2::new(f(b + 10), f(b + 11)) / pixel;
         let quad = 0.5 * ((a0 - b1).perp_dot(b0 - a1)).abs();
-        let dbg = w[b + 6];
-        let key = if dbg == u32::MAX { 99 } else { (dbg & 15).count_ones() * 1000 + ((dbg >> 4) & 15) * 100 + ((dbg >> 16) & 255) };
-        *by.entry(key).or_insert(0.0) += f64::from(quad) * f64::from(j1 - j0) / f64::from(k);
         let share = f64::from(quad) * f64::from(j1 - j0) / f64::from(k);
         area += share;
-        let c = (a0 + b0 + a1 + b1) * 0.25 * pixel;
-        let ring = ((c.length() / 0.02) as usize).min(29);
-        rings[ring] += share;
         let wpx = (a0 - a1).length().max((b0 - b1).length());
         wid[(wpx.max(0.01).log2() + 4.0).clamp(0.0, 15.0) as usize] += share;
-        widn[(wpx.max(0.01).log2() + 4.0).clamp(0.0, 15.0) as usize] += 1;
     }
     eprintln!(
         "PROFILE roots {roots} trace {trace_ms:.1} ms: records {n} (quads {quads}, of them lines {lines}, points {points}), \
-         sub-lines {sublines}, pixel writes {writes:.0}, quad area {area:.0} px, writes/area {:.2}",
-        writes / area.max(1.0)
+         sub-lines {sublines}, quad area {area:.0} px"
     );
-    eprintln!("  area by ring of 2 cm (Mpx): {:?}", rings.iter().map(|a| (a / 1e5).round() / 10.0).collect::<Vec<_>>());
-    eprintln!("  area by strip width 2^(i-4) px (Mpx): {:?}", wid.iter().map(|a| (a / 1e5).round() / 10.0).collect::<Vec<_>>());
-    eprintln!("  records by strip width: {widn:?}");
-    eprintln!("  area by (lanes*1000 + reflections*100 + events), Mpx: {:?}", by.iter().filter(|(_, a)| **a > 2e5).map(|(k, a)| (*k, (a / 1e5).round() / 10.0)).collect::<Vec<_>>());
+    eprintln!(
+        "  area by strip width 2^(i-4) px (Mpx): {:?}",
+        wid.iter().map(|a| (a / 1e5).round() / 10.0).collect::<Vec<_>>()
+    );
 }

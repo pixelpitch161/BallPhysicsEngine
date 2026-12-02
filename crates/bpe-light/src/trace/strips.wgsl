@@ -278,9 +278,31 @@ fn fill(ta: Trip, tb: Trip, wu: f32) {
     let w = max(length(ta.a - tb.a), length(ta.b - tb.b)) / P.pixel;
     let k = u32(clamp(ceil(w / SUBLINE_PX), 1.0, 4096.0));
     let share = wu / f32(k);
-    for (var j = 0u; j < k; j = j + REC_SUBLINES) {
-        put_record(REC_QUAD, j, min(j + REC_SUBLINES, k), k, share, ta.a, ta.b, tb.a, tb.b, ta.ca, ta.cb, tb.ca, tb.cb);
+    // When the first and last sub-lines walk the same axis, the fill pass takes them all as one record.
+    let f0 = 0.5 / f32(k);
+    let f1 = 1.0 - f0;
+    let d0 = mix(ta.b, tb.b, f0) - mix(ta.a, tb.a, f0);
+    let d1 = mix(ta.b, tb.b, f1) - mix(ta.a, tb.a, f1);
+    if ((abs(d0.y) > abs(d0.x)) == (abs(d1.y) > abs(d1.x))) {
+        put_record(REC_QUAD, 0u, k, k, share, ta.a, ta.b, tb.a, tb.b, ta.ca, tb.ca, ta.keep, tb.keep);
+        return;
     }
+    for (var j = 0u; j < k; j = j + REC_SUBLINES) {
+        put_record(REC_QUAD, j, min(j + REC_SUBLINES, k), k, share, ta.a, ta.b, tb.a, tb.b, ta.ca, tb.ca, ta.keep, tb.keep);
+    }
+}
+
+// The share of each lane's light a clear glass surface reflects (`s` prepared for the path's first lane).
+fn lane_reflectance(p: Path, s: Surf) -> vec4<f32> {
+    var out = vec4<f32>(0.0);
+    let cos_i = -dot(p.dir, s.facing);
+    for (var l = 0u; l < 4u; l = l + 1u) {
+        if (lane_on(p, l)) {
+            let f = fresnel(index_of(p.medium, p.lanes[l], p.pos, p.moment), index_of(s.after, p.lanes[l], p.pos, p.moment), cos_i);
+            out[l] = p.fs * f.x + (1.0 - p.fs) * f.y;
+        }
+    }
+    return out;
 }
 
 // A strip to follow. `sp` marks the glass events (by number) where the strip branched and `ch` which way this one
@@ -310,7 +332,8 @@ fn strip_roulette(e: ptr<function, array<Path, 3>>, root_seed: u32) -> bool {
         now = now + total((*e)[i]);
         start = start + (*e)[i].start;
     }
-    let floor_e = ROULETTE_BELOW * start;
+    var floor_e = ROULETTE_BELOW * start;
+    if ((P.pad4 & 1u) != 0u) { floor_e = 0.0; }
     if (now >= floor_e || now <= 0.0) { return now > 0.0; }
     let q = now / floor_e;
     if (rand3(root_seed, (*e)[2].events, SALT_ROULETTE) >= q) { return false; }
@@ -361,6 +384,7 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
         g_work = g_work + 3u;
         if (total(e[0]) <= 0.0 && total(e[1]) <= 0.0 && total(e[2]) <= 0.0) { break; }
         let drawing = 2u * k >= t.draw_from;
+        if (P.profile == 4u && !drawing) { atomicAdd(&counters[3], 3u); }
         let drawing_surf = 2u * k + 1u >= t.draw_from;
         // Events before this one are known to the strip's children.
         let known = max(t.n, e[2].events);
@@ -412,9 +436,7 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
             e[i] = pe;
             sf[i] = surf_prepare(e[i], hit[i]);
         }
-        g_dbg = mask | (countOneBits(ch.x) << 4u) | (t.depth << 8u) | (min(e[2].events, 255u) << 16u) | (countOneBits(sp.x) << 24u);
         if (drawing) { fill(trip[0], trip[1], wu); }
-        g_dbg = 0xffffffffu;
         let next_from = select(t.draw_from, 2u * k + 2u, drawing_surf);
         let what = sf[0].what;
         if (what != sf[1].what || what != sf[2].what) {
@@ -463,47 +485,78 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
             k = k + 1u;
             continue;
         }
-        // Clear glass. Lanes that bend apart become tasks of their own; this one keeps the first.
+        // Clear glass. Light that passes bends each lane its own way, so lanes that bend apart become tasks of their
+        // own (this one keeps the first); light that reflects goes the same way at every wavelength, so a reflected
+        // strip keeps all its lanes.
+        let ev = e[2].events;
+        let replay = ev < t.n && ev < SPLIT_EVENTS && bit_of(sp, ev);
+        var reflect = false;
+        var split = false;
+        var every_lane = false;
         if (sf[2].dispersive == 1u && countOneBits(mask) > 1u) {
-            if (*top + 3u > STACK || !budget_room(mask, *top + 3u)) {
-                // No room for the lanes' own tasks: each edge goes on as lone lines, every lane its own way.
-                if (drawing_surf) {
-                    lines_from_surface(e[0], hit[0], wu * 0.5, 1u);
-                    lines_from_surface(e[1], hit[1], wu * 0.5, 2u);
+            let p0 = sf[2].r;
+            let lanes_extra = countOneBits(mask) - 1u;
+            let branch_here = !replay && ev >= t.n && ev < SPLIT_EVENTS && p0 >= BRANCH_LO && p0 <= 1.0 - BRANCH_LO
+                && *top + lanes_extra + 1u <= STACK && budget_room(mask, *top + lanes_extra + 1u);
+            if (replay && bit_of(ch, ev)) {
+                // The reflected strip of a strip that branched here: every lane reflects together.
+                split = true;
+                reflect = true;
+                every_lane = true;
+            } else {
+                if (*top + lanes_extra > STACK || !budget_room(mask, *top + lanes_extra)) {
+                    // No room for the lanes' own tasks: each edge goes on as lone lines, every lane its own way.
+                    if (drawing_surf) {
+                        lines_from_surface(e[0], hit[0], wu * 0.5, 1u);
+                        lines_from_surface(e[1], hit[1], wu * 0.5, 2u);
+                    }
+                    break;
                 }
-                break;
-            }
-            let h = hero(e[2]);
-            for (var l2 = 0u; l2 < 4u; l2 = l2 + 1u) {
-                if (l2 != h && ((mask >> l2) & 1u) == 1u) {
-                    push(stack, top, Task(t.a, t.b, ch, sp, known, next_from, 1u << l2, t.depth));
+                // Lanes that bend apart decide for themselves where this strip made no choice; where it branched,
+                // they replay its choice (they pass).
+                var lane_n = known;
+                if (branch_here) {
+                    sp = with_bit(sp, ev);
+                    push(stack, top, Task(t.a, t.b, with_bit(ch, ev), sp, ev + 1u, next_from, mask, t.depth));
                 }
-            }
-            mask = 1u << h;
-            for (var i = 0u; i < 3u; i = i + 1u) {
-                var pe = e[i];
-                set_mask(&pe, mask);
-                e[i] = pe;
-                sf[i] = surf_prepare(e[i], hit[i]);
+                if (branch_here || replay) {
+                    split = true;
+                    lane_n = ev + 1u;
+                }
+                let h = hero(e[2]);
+                for (var l2 = 0u; l2 < 4u; l2 = l2 + 1u) {
+                    if (l2 != h && ((mask >> l2) & 1u) == 1u) {
+                        push(stack, top, Task(t.a, t.b, ch, sp, lane_n, next_from, 1u << l2, t.depth));
+                    }
+                }
+                mask = 1u << h;
+                for (var i = 0u; i < 3u; i = i + 1u) {
+                    var pe = e[i];
+                    set_mask(&pe, mask);
+                    e[i] = pe;
+                    sf[i] = surf_prepare(e[i], hit[i]);
+                }
             }
         }
         let p = sf[2].r;
-        var reflect = false;
-        var split = false;
-        if (p >= 1.0) {
+        if (every_lane) {
+            // Each lane keeps its own share of the reflected light.
+            for (var j = 0u; j < 3u; j = j + 1u) { e[j].energy = e[j].energy * lane_reflectance(e[j], sf[j]); }
+        } else if (split) {
+            for (var j = 0u; j < 3u; j = j + 1u) { e[j].energy = e[j].energy * (1.0 - sf[j].r); }
+        } else if (p >= 1.0) {
             reflect = true;
         } else if (p > 0.0) {
-            let i = e[2].events;
-            if (i < t.n && i < SPLIT_EVENTS && bit_of(sp, i)) {
+            if (replay) {
                 // The parent branched here: go the way this task was given.
                 split = true;
-                reflect = bit_of(ch, i);
-            } else if (i >= t.n && i < SPLIT_EVENTS && p >= BRANCH_LO && p <= 1.0 - BRANCH_LO && *top < STACK && room) {
+                reflect = bit_of(ch, ev);
+            } else if (ev >= t.n && ev < SPLIT_EVENTS && p >= BRANCH_LO && p <= 1.0 - BRANCH_LO && *top < STACK && room) {
                 split = true;
-                sp = with_bit(sp, i);
-                push(stack, top, Task(t.a, t.b, with_bit(ch, i), sp, i + 1u, next_from, mask, t.depth));
+                sp = with_bit(sp, ev);
+                push(stack, top, Task(t.a, t.b, with_bit(ch, ev), sp, ev + 1u, next_from, mask, t.depth));
             } else {
-                reflect = rand3(root_seed, i, SALT_CHOICE) < p;
+                reflect = rand3(root_seed, ev, SALT_CHOICE) < p;
             }
             for (var j = 0u; j < 3u; j = j + 1u) {
                 let r = sf[j].r;
@@ -554,7 +607,6 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     g_lane_tasks = vec4<u32>(0u);
     g_job_count = 0u;
     g_work = 0u;
-    g_dbg = 0xffffffffu;
     // Lines: the root's one task only queues its paths (they are followed below, like a strip's lone paths). Queued
     // here instead, before the loop, the software card's compiler made a program that crashed.
     push(&stack, &top, Task(a0, b0, vec2<u32>(0u), vec2<u32>(0u), 0u, 0u, 15u, 0u));
@@ -576,6 +628,6 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         run_task(t, l, smp, lanes, root_seed, &stack, &top);
     }
-    atomicMax(&out_words[1], g_work);
-    atomicAdd(&out_words[2], g_work);
+    atomicMax(&counters[1], g_work);
+    atomicAdd(&counters[2], g_work);
 }

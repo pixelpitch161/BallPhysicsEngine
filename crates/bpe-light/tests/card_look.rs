@@ -285,32 +285,34 @@ fn film(engine: &mut LightEngine, out: &Path) {
     std::fs::write(out.join("film.txt"), line).expect("film.txt");
 }
 
-/// TEMPORARY (speed part): where the Lighthouse's time goes, batch by batch, at several record rooms.
+/// TEMPORARY (speed part): where the Lighthouse's time goes, batch by batch.
 fn profile(engine: &mut LightEngine, out: &Path) {
     // SAFETY of the test: only this test runs in the process (--test-threads=1).
     unsafe { std::env::set_var("BPE_LIGHT_PROFILE", "1") };
     let scene = scenes::lighthouse(0.03, 0.0);
     let mut log = String::new();
     timed(engine, &scene, &frame(&scene, FULL, Draw::Strips, 1, 0));
-    for room in [1u32 << 18, 1 << 20, 1 << 22] {
-        engine.set_record_room(room);
-        for (size, samples, draw) in [
-            (FULL, 1, Draw::Strips),
-            (FULL, 8, Draw::Strips),
-            (STAGE, 4, Draw::Strips),
-            (FULL, 1, Draw::Lines),
-        ] {
-            let mut f = frame(&scene, size, draw, samples, 0);
-            f.scatter_samples = 8;
-            eprintln!("-- room {room} {}x{} {samples} samples {draw:?}", size.0, size.1);
-            timed(engine, &scene, &f);
+    for (size, samples, slices, runs) in [
+        (FULL, 1, 0, 2),
+        (FULL, 8, 0, 2),
+        (FULL, 64, 0, 2),
+        (STAGE, 4, 0, 3),
+        (STAGE, 4, 1732, 3),
+        (STAGE, 4, 3464, 3),
+        (STAGE, 4, 6928, 3),
+        (FULL, 256, 0, 1),
+    ] {
+        let mut f = frame(&scene, size, Draw::Strips, samples, 0);
+        f.scatter_samples = 8;
+        f.slices = slices;
+        eprintln!("-- {}x{} {samples} samples, slices {slices}", size.0, size.1);
+        for _ in 0..runs {
             let (ms, _) = timed(engine, &scene, &f);
-            let line = format!("room {room}\t{}x{}\t{samples} samples\t{draw:?}\t{ms:.1} ms", size.0, size.1);
+            let line = format!("{}x{}\t{samples} samples\tslices {slices}\t{ms:.1} ms", size.0, size.1);
             eprintln!("{line}");
             let _ = writeln!(log, "{line}");
         }
     }
-    engine.set_record_room(1 << 18);
     unsafe { std::env::remove_var("BPE_LIGHT_PROFILE") };
     std::fs::write(out.join("profile.txt"), &log).expect("profile.txt");
 }
