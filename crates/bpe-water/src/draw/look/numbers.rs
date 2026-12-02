@@ -4,7 +4,8 @@ use bpe_core::maths::Maths;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec2;
 
-use super::inputs::{BackLook, ColourFrom, GRADIENT_SAMPLES, GlowFrom, LampKind, Look, MOST_LAMPS, MaterialKind};
+use super::inputs::MaterialKind;
+use super::inputs::{BackLook, ColourFrom, GRADIENT_SAMPLES, GlowFrom, Lamp, LampFalloff, LampKind, Look, MOST_LAMPS};
 use super::inputs::{LiquidLook, MaterialLook};
 use crate::draw::plain::{LEAST_R, LEVEL, LONE_PEAK, MOST_COLOURED, RADIUS, linear3};
 use crate::drops::numbers::MOST_LIQUIDS;
@@ -49,12 +50,34 @@ pub(crate) fn lay_textures(u: &mut LookU, textures: &[(u16, [f32; 4])]) {
     }
 }
 
+/// `lamp` where the part it rides on has taken it: `textures` are the moving parts' maps
+/// ([`crate::Movers::textures`], each taking a world point now to the point the part had there at
+/// its start), and a lamp riding on one of them (its place and aim as at the part's start) goes
+/// where the part went, turned as it turned. A lamp riding on nothing, or on a part with no map
+/// (one that doesn't move), stays as it is.
+pub fn carried(lamp: &Lamp, textures: &[(u16, [f32; 4])]) -> Lamp {
+    let Some(owner) = lamp.rides else { return lamp.clone() };
+    let Some(&(_, [a, b, tx, ty])) = textures.iter().find(|(o, _)| *o == owner) else { return lamp.clone() };
+    let k2 = a * a + b * b;
+    if !(k2 > 1e-12 && k2.is_finite()) {
+        return lamp.clone();
+    }
+    // The map is q = M p + t with M = [[a, -b], [b, a]]: p = M^-1 (q - t), M^-1 = [[a, b], [-b, a]] / k2.
+    let q = lamp.place - Vec2::new(tx, ty);
+    let place = Vec2::new(a * q.x + b * q.y, -b * q.x + a * q.y) / k2;
+    // (M turns by atan2(b, a) from now to the start: the aim now is turned back by it.)
+    let aim = lamp.aim - b.det_atan2(a).to_degrees();
+    Lamp { place, aim, ..lamp.clone() }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct LampU {
     place: [f32; 4],
     colour: [f32; 4],
     aim: [f32; 4],
+    more: [f32; 4],
+    shade: [f32; 4],
 }
 
 /// Matches `LU` in look.wgsl.
@@ -70,6 +93,8 @@ pub(crate) struct LookU {
     pub(crate) shot: [f32; 4],
     pub(crate) spread: [f32; 4],
     pub(crate) time: [f32; 4],
+    pub(crate) sun: [f32; 4],
+    pub(crate) ambient: [f32; 4],
     liquids: [LiquidU; MOST_LIQUIDS],
     lamps: [LampU; MOST_LAMPS],
     materials: [MaterialU; MOST_COLOURED + 1],
@@ -284,20 +309,38 @@ pub(crate) fn look_u(look: &Look, layout: &Layout, placing: &Placing) -> LookU {
             LampKind::Spot => 0.0,
             LampKind::Strip => 1.0,
             LampKind::Sun => 2.0,
+            LampKind::Point => 3.0,
         };
-        let half = (lamp.spread.clamp(1.0, 360.0) * 0.5).to_radians();
+        let falloff = match lamp.falloff {
+            LampFalloff::Gentle => 0.0,
+            LampFalloff::Real => 1.0,
+            LampFalloff::Soft => 2.0,
+            LampFalloff::Linear => 3.0,
+            LampFalloff::None => 4.0,
+        };
+        let sane = |v: f32, or: f32| if v.is_finite() { v } else { or };
+        let half = (sane(lamp.spread, 60.0).clamp(1.0, 360.0) * 0.5).to_radians();
+        let edge = sane(lamp.cone_edge, 9.0).clamp(0.5, 360.0).to_radians();
         u.lamps[n] = LampU {
             place: [lamp.place.x, lamp.place.y, kind, if lamp.shadows { 1.0 } else { 0.0 }],
-            colour: c4(linear3(lamp.colour).map(|v| v * lamp.brightness), lamp.softness.clamp(0.0, 1.0)),
-            aim: [c, s, half, lamp.length.max(1.0)],
+            colour: c4(linear3(lamp.colour).map(|v| v * lamp.brightness), sane(lamp.softness, 0.3).clamp(0.0, 1.0)),
+            aim: [c, s, half, sane(lamp.length, 400.0).max(1.0)],
+            more: [sane(lamp.reach, 600.0).max(1.0), falloff, edge, sane(lamp.shadow_strength, 1.0).clamp(0.0, 1.0)],
+            shade: c4(linear3(lamp.shadow_colour), 0.0),
         };
     }
     let light = &look.light;
     let finite = |v: f32, or: f32| if v.is_finite() { v.max(0.0) } else { or };
     u.light =
         [finite(light.ambient, 1.0), finite(light.bounce, 0.0), finite(light.caustics, 0.0), finite(light.shafts, 0.0)];
+    u.ambient = c4(linear3(light.ambient_colour).map(|v| v * u.light[0]), 0.0);
     let (c_lo, c_hi) = course_box(layout);
     u.course = [c_lo.x, c_lo.y, c_hi.x, c_hi.y];
+    let (s_lo, s_hi) = look
+        .sun_from
+        .filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && lo.cmple(*hi).all())
+        .unwrap_or((c_lo, c_hi));
+    u.sun = [s_lo.x, s_lo.y, s_hi.x, s_hi.y];
     let back_kind = match &look.back {
         BackLook::DarkerRock(darker) => {
             u.back = [0.0, 0.0, 0.0, darker.clamp(0.0, 1.0)];

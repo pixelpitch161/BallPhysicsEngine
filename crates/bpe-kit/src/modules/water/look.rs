@@ -2,7 +2,8 @@
 //! **Back** cards and a Lamp's card. Kept apart from the cards the physics reads, so a change here
 //! never makes a final again (the kit's `build.rs` leaves this file out of the take's print).
 
-use bpe_core::{Choice, Color, Gradient, Settings};
+use bpe_core::{Choice, Color, Gradient, Settings, Target};
+use glam::Vec2;
 
 /// What a Liquid's colour is read from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Choice)]
@@ -184,6 +185,9 @@ pub struct WaterLightCard {
     /// Light that is everywhere, lamp or no lamp: 1 shows every colour as it is.
     #[setting(label = "Ambient", range(0, 1e9), span(0, 2), simple, keyframe, group = "Light")]
     pub ambient: f32,
+    /// The colour of the light that is everywhere.
+    #[setting(label = "Ambient colour", keyframe, group = "Light")]
+    pub ambient_colour: Color,
     /// How much light bounces off the rock and the water onto what is near.
     #[setting(label = "Bounce", range(0, 1e9), span(0, 1), keyframe, group = "Light")]
     pub bounce: f32,
@@ -200,7 +204,14 @@ pub struct WaterLightCard {
 
 impl Default for WaterLightCard {
     fn default() -> Self {
-        Self { ambient: 1.0, bounce: 0.3, caustics: 1.0, shafts: 0.0, quality: LightQuality::Good }
+        Self {
+            ambient: 1.0,
+            ambient_colour: Color::WHITE,
+            bounce: 0.3,
+            caustics: 1.0,
+            shafts: 0.0,
+            quality: LightQuality::Good,
+        }
     }
 }
 
@@ -258,6 +269,24 @@ pub enum LampKind {
     Strip,
     /// Light from far away, the same everywhere.
     Sun,
+    /// Light all round from one point.
+    Point,
+}
+
+/// How a lamp's light fades out to its Reach.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Choice)]
+pub enum LampFalloff {
+    /// Fades slowly and never quite ends.
+    #[default]
+    Gentle,
+    /// Like a real light: bright near it, falling away fast.
+    Real,
+    /// Soft all the way to its Reach.
+    Soft,
+    /// Evenly down to nothing at its Reach.
+    Linear,
+    /// The same all the way to its Reach.
+    None,
 }
 
 /// A Lamp's card.
@@ -285,12 +314,73 @@ pub struct LampCard {
         group = "Lamp"
     )]
     pub length: f32,
-    /// How soft the edges of its light and its shadows are.
-    #[setting(label = "Softness", range(0, 1), span(0, 1), group = "Lamp")]
+    /// How soft its cone's side is.
+    #[setting(
+        label = "Cone edge",
+        when = "kind=spot",
+        range(0, 180),
+        span(0, 90),
+        unit = "°",
+        keyframe,
+        group = "Lamp"
+    )]
+    pub cone_edge: f32,
+    /// How far its light reaches.
+    #[setting(
+        label = "Reach",
+        when = "kind=spot or kind=strip or kind=point",
+        range(1, 1e9),
+        span(50, 3000),
+        unit = "px",
+        keyframe,
+        group = "Lamp"
+    )]
+    pub reach: f32,
+    /// How its light fades out to its Reach.
+    #[setting(label = "Falloff", when = "kind=spot or kind=strip or kind=point", group = "Lamp")]
+    pub falloff: LampFalloff,
+    /// How soft its shadows are.
+    #[setting(label = "Softness", range(0, 1), span(0, 1), keyframe, group = "Lamp")]
     pub softness: f32,
     /// The course and the pieces throw shadows in its light.
-    #[setting(label = "Shadows", group = "Lamp")]
+    #[setting(label = "Shadows", group = "Its shadows")]
     pub shadows: bool,
+    /// The colour its shadows take: black blocks its light.
+    #[setting(label = "Shadow colour", when = "shadows", keyframe, group = "Its shadows")]
+    pub shadow_colour: Color,
+    /// How much of its light its shadows take.
+    #[setting(label = "Shadow strength", when = "shadows", range(0, 1), span(0, 1), keyframe, group = "Its shadows")]
+    pub shadow_strength: f32,
+    /// How far it is from its place.
+    #[setting(label = "Position", unit = "px", keyframe, group = "Its motion")]
+    pub offset: Vec2,
+    /// A moving Piece or Wall it rides on, keeping its place on it (Itself: it stays where it is).
+    #[setting(label = "Rides on", group = "Its motion")]
+    pub rides: Target,
+    /// How much it flickers: 0 steady.
+    #[setting(label = "Flicker", range(0, 1), span(0, 1), keyframe, group = "Its flicker")]
+    pub flicker: f32,
+    /// How fast it flickers.
+    #[setting(
+        label = "Flicker speed",
+        when = "flicker",
+        range(0, 1e9),
+        span(0.1, 30),
+        unit = "Hz",
+        keyframe,
+        group = "Its flicker"
+    )]
+    pub flicker_speed: f32,
+    /// Picks another flicker.
+    #[setting(label = "Flicker seed", when = "flicker", span(0, 100), group = "Its flicker")]
+    pub flicker_seed: u32,
+    /// Put by a look where the course had no room yet: moved into the first room carved, once,
+    /// unless it has been moved from where the look put it (never shown).
+    #[setting(label = "Waits for room", when = "thing=nothing", group = "Lamp")]
+    pub waits_for_room: bool,
+    /// Where the look put it (never shown).
+    #[setting(label = "Put at", when = "thing=nothing", unit = "px", group = "Lamp")]
+    pub put_at: Vec2,
 }
 
 impl Default for LampCard {
@@ -302,8 +392,20 @@ impl Default for LampCard {
             aim: 90.0,
             spread: 60.0,
             length: 400.0,
+            cone_edge: 9.0,
+            reach: 600.0,
+            falloff: LampFalloff::Gentle,
             softness: 0.3,
             shadows: true,
+            shadow_colour: Color::rgb(0, 0, 0),
+            shadow_strength: 1.0,
+            offset: Vec2::ZERO,
+            rides: Target::Me,
+            flicker: 0.0,
+            flicker_speed: 8.0,
+            flicker_seed: 0,
+            waits_for_room: false,
+            put_at: Vec2::ZERO,
         }
     }
 }

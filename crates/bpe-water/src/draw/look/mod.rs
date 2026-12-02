@@ -21,9 +21,10 @@ use glam::Vec2;
 
 pub use gpu::LookGpu;
 pub use inputs::{
-    BackLook, BackPicture, ColourFrom, EXTRAS, FinishLook, GRADIENT_SAMPLES, GlowFrom, Lamp, LampKind, LightLook,
-    LiquidLook, Look, MOST_LAMPS, MaterialKind, MaterialLook, Quality, ThingCodes,
+    BackLook, BackPicture, ColourFrom, EXTRAS, FinishLook, GRADIENT_SAMPLES, GlowFrom, Lamp, LampFalloff, LampKind,
+    LightLook, LiquidLook, Look, MOST_LAMPS, MaterialKind, MaterialLook, Quality, ThingCodes,
 };
+pub use numbers::carried;
 
 use gpu::{COVERAGE, PICTURE, WHO};
 use numbers::{BoxU, Grid, Placing};
@@ -429,6 +430,17 @@ impl LookDraw {
     }
 
     fn draw_times(&mut self, drops: &DropBuffers, view: &View, look: &Look, times: u32) {
+        // (A lamp riding on a moving part goes where the part has taken it.)
+        let moved;
+        let look = if look.lamps.iter().any(|l| l.rides.is_some()) {
+            moved = Look {
+                lamps: look.lamps.iter().map(|l| numbers::carried(l, &self.textures)).collect(),
+                ..look.clone()
+            };
+            &moved
+        } else {
+            look
+        };
         let gpu = self.gpu.clone();
         let (device, queue) = (gpu.device(), gpu.queue());
         let (width, height) = self.plain.size_of(view);
@@ -613,6 +625,7 @@ impl LookDraw {
                     entry(10, self.uniform.as_entire_binding()),
                     entry(18, tex(&n.all[0])),
                     entry(26, map.numbers.as_entire_binding()),
+                    entry(35, tex(&n.all[3])),
                 ],
             );
             let targets = [attach(&map.light_view), attach(&map.way_view), attach(&map.free_view)];

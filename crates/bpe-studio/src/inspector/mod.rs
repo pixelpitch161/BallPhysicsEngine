@@ -119,6 +119,7 @@ mod surface;
 mod tests;
 /// A Water Liquid's Use a liquid menu.
 mod use_liquid;
+mod water_lamp;
 
 use edits::*;
 pub(crate) use edits::{Edit, clear_keys, set_or_key};
@@ -290,6 +291,9 @@ pub fn show(
         header::show(ui, inspector, (id, &thing), kind, lw, &mut edits);
         if thing.kind == bpe_kit::things::water::LIQUID {
             use_liquid::menu(ui, &mut edits);
+        }
+        if thing.kind == bpe_kit::things::water::LAMP {
+            water_lamp::notes(ui, (scene, reg, resolved), id, time, &mut edits);
         }
         ui.add_space(6.0);
 
