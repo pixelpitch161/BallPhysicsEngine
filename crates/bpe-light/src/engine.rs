@@ -77,6 +77,12 @@ pub struct DrawStats {
     /// Batches sent, and the longest one's milliseconds (Windows resets a card whose batch runs two seconds).
     pub batches: u32,
     pub longest_batch_ms: f64,
+    /// Records the tracing wrote (each a strip segment's fill, a line or a point).
+    pub records: u64,
+    /// Tasks handed on from one thread to relay passes, and the most work one thread did in one pass (a path step
+    /// or a record each).
+    pub handed_on: u64,
+    pub most_work: u32,
 }
 
 /// Roots sent to the card in one go, for a picture of [`BATCH_PIXELS`] or fewer.
@@ -99,8 +105,8 @@ pub fn batch_roots(width: u32, height: u32) -> u32 {
     let n = u64::from(BATCH_ROOTS) * u64::from(BATCH_PIXELS) / pixels.max(u64::from(BATCH_PIXELS));
     (n as u32).max(BATCH_FEWEST)
 }
-/// Records one batch's tracing may write (a strip's fill of up to 16 sub-lines, a line, a point); a batch that writes
-/// more is sent again in halves. Words a record takes and the words before the first (`trace/deposit.wgsl`).
+/// Records one batch's tracing may write at most (a strip segment's fill, a line, a point), when the device's storage
+/// binding holds them; a batch that writes more is sent again in halves. Words a record takes (`trace/deposit.wgsl`).
 pub const RECORD_CAP: u32 = 1 << 21;
 const REC_WORDS: u32 = 20;
 /// Words a task handed on takes (`SPILL_WORDS` in `trace/strips.wgsl`), and the tasks there is room for: one for
@@ -114,12 +120,12 @@ const RELAY_ROUND: u32 = 8;
 /// `HAND_ON_DEPTH` in `trace/strips.wgsl`, so this is never reached).
 const RELAY_MOST: u32 = 64;
 /// The counters' words (`C_*` in `trace/params.wgsl`).
-const COUNTER_WORDS: usize = 32;
+const COUNTER_WORDS: usize = 16;
 const C_RECORDS: usize = 0;
+const C_MOST: usize = 1;
 const C_SPILLS: usize = 4;
 const C_TO: usize = 6;
 const C_GROUPS: usize = 8;
-const C_PASS_MOST: usize = 16;
 /// Events a test ray writes at most.
 pub const PROBE_EVENTS: usize = 32;
 const PROBE_WORDS: usize = 8;
@@ -160,8 +166,11 @@ pub struct LightEngine {
     batch: Option<u32>,
     /// The batch size the last pass ended on.
     last_batch: Option<u32>,
-    /// Records a batch has room for (TEMPORARY knob for the speed measurements).
+    /// Records a batch has room for.
     room: u32,
+    /// Speed-ups turned off (`Params::options`).
+    options: u32,
+    hand_on: u32,
 }
 
 fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -301,16 +310,21 @@ impl LightEngine {
             counters,
             groups,
             room,
+            options: 0,
+            hand_on: 0,
         }
     }
 
-    /// TEMPORARY: the records a batch has room for.
-    pub fn set_record_room(&mut self, room: u32) {
-        if room != self.room {
-            self.room = room;
-            self.records = None;
-            self.last_batch = None;
-        }
+    /// Turns speed-ups off, for the tests that compare the picture with and without them: bit 0 saved strips (every
+    /// reflected strip traced again from the light), bit 1 handing on (every root finishes on its own thread).
+    #[doc(hidden)]
+    pub fn set_options(&mut self, options: u32) {
+        self.options = options;
+    }
+
+    /// TEMPORARY (speed part): the work after which a thread hands its tasks on (0: the program's own).
+    pub fn set_hand_on(&mut self, work: u32) {
+        self.hand_on = work;
     }
 
     fn pipeline(&self, entry: &str) -> wgpu::ComputePipeline {
@@ -500,9 +514,9 @@ impl LightEngine {
         let most = self.batch.unwrap_or(MOST_BATCH_ROOTS).max(1);
         let mut batches = 0;
         let mut longest: f64 = 0.0;
-        let profile = std::env::var("BPE_LIGHT_PROFILE").unwrap_or_default();
-        params.profile = profile.parse().unwrap_or(0);
-        params._pad[0] = std::env::var("BPE_LIGHT_VARIANT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let (mut records_all, mut handed_on, mut most_work) = (0u64, 0u64, 0u32);
+        params.options = self.options;
+        params._pad[0] = self.hand_on;
         // The picture never depends on how the roots are batched (each record carries its own seed, and whole
         // numbers add up the same in any order), so the batch follows the card: a root is one thread, and a thread
         // alone is slow (its steps wait on memory one after another), so the card is quick only with many roots at
@@ -534,8 +548,6 @@ impl LightEngine {
                     self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("light trace") });
                 if relays == 0 {
                     encoder.clear_buffer(&self.counters, 0, None);
-                }
-                if relays == 0 {
                     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                         label: Some("light trace"),
                         timestamp_writes: None,
@@ -585,24 +597,9 @@ impl LightEngine {
                 continue;
             }
             let trace_ms = t.elapsed().as_secs_f64() * 1000.0;
-            if profile != "2" && !profile.is_empty() {
-                let passes: Vec<u32> = head[C_PASS_MOST..].iter().copied().take_while(|&w| w > 0).collect();
-                eprint!(
-                    "BATCH roots {n} trace {trace_ms:.2} ms records {written} work most {} total {} count {} \
-                     hand-ons {} relays {relays} pass most {passes:?}",
-                    head[1], head[2], head[3], head[C_SPILLS]
-                );
-            }
-            if let Ok(path) = std::env::var("BPE_LIGHT_DUMP") {
-                let words = self.read(&records, u64::from(written.min(cap)) * u64::from(REC_WORDS) * 4);
-                let _ = std::fs::write(path, words);
-            }
-            if profile == "2" && written <= cap {
-                let tt = t.elapsed().as_secs_f64() * 1000.0;
-                let words: Vec<u32> =
-                    bytemuck::cast_slice(&self.read(&records, u64::from(written) * u64::from(REC_WORDS) * 4)).to_vec();
-                profile_records(&words, written, params.pixel, n, tt);
-            }
+            records_all += u64::from(written);
+            handed_on += u64::from(head[C_SPILLS]);
+            most_work = most_work.max(head[C_MOST]);
             let mut want = u64::from(size);
             if trace_ms > BATCH_MS {
                 want = u64::from(n / 2);
@@ -634,18 +631,21 @@ impl LightEngine {
                 self.queue.submit([encoder.finish()]);
                 // One batch at a time on the card: the next waits until this one is done.
                 let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-                if profile != "2" && !profile.is_empty() {
-                    let fill_ms = t.elapsed().as_secs_f64() * 1000.0 - trace_ms;
-                    let head: Vec<u32> = bytemuck::cast_slice(&self.read(&self.counters, 16)).to_vec();
-                    eprintln!(" fill {fill_ms:.2} ms pixel writes {}", head[3]);
-                }
             }
             batches += 1;
             longest = longest.max(t.elapsed().as_secs_f64() * 1000.0);
         }
         self.passes += 1;
         self.last_batch = Some(size);
-        DrawStats { roots: total, gpu_ms: start.elapsed().as_secs_f64() * 1000.0, batches, longest_batch_ms: longest }
+        DrawStats {
+            roots: total,
+            gpu_ms: start.elapsed().as_secs_f64() * 1000.0,
+            batches,
+            longest_batch_ms: longest,
+            records: records_all,
+            handed_on,
+            most_work,
+        }
     }
 
     /// Sends `roots` roots a batch instead of the number the picture's size picks ([`batch_roots`]); `None` goes back.
@@ -820,41 +820,4 @@ impl LightEngine {
             })
             .collect()
     }
-}
-
-fn profile_records(w: &[u32], n: u32, pixel: f32, roots: u32, trace_ms: f64) {
-    let f = |i: usize| f32::from_bits(w[i]);
-    let (mut quads, mut points, mut sublines, mut area, mut lines) = (0u64, 0u64, 0u64, 0f64, 0u64);
-    let mut wid = [0f64; 16];
-    for r in 0..n as usize {
-        let b = r * REC_WORDS as usize;
-        if w[b] & 1 == 1 {
-            points += 1;
-            continue;
-        }
-        quads += 1;
-        let k = w[b] >> 1;
-        let (j0, j1) = (w[b + 2] & 0xffff, w[b + 2] >> 16);
-        if k == 1 {
-            lines += 1;
-        }
-        sublines += u64::from(j1 - j0);
-        let a0 = Vec2::new(f(b + 4), f(b + 5)) / pixel;
-        let b0 = Vec2::new(f(b + 6), f(b + 7)) / pixel;
-        let a1 = Vec2::new(f(b + 8), f(b + 9)) / pixel;
-        let b1 = Vec2::new(f(b + 10), f(b + 11)) / pixel;
-        let quad = 0.5 * ((a0 - b1).perp_dot(b0 - a1)).abs();
-        let share = f64::from(quad) * f64::from(j1 - j0) / f64::from(k);
-        area += share;
-        let wpx = (a0 - a1).length().max((b0 - b1).length());
-        wid[(wpx.max(0.01).log2() + 4.0).clamp(0.0, 15.0) as usize] += share;
-    }
-    eprintln!(
-        "PROFILE roots {roots} trace {trace_ms:.1} ms: records {n} (quads {quads}, of them lines {lines}, points {points}), \
-         sub-lines {sublines}, quad area {area:.0} px"
-    );
-    eprintln!(
-        "  area by strip width 2^(i-4) px (Mpx): {:?}",
-        wid.iter().map(|a| (a / 1e5).round() / 10.0).collect::<Vec<_>>()
-    );
 }

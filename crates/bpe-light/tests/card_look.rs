@@ -288,31 +288,31 @@ fn film(engine: &mut LightEngine, out: &Path) {
 /// TEMPORARY (speed part): where the Lighthouse's time goes, batch by batch.
 fn profile(engine: &mut LightEngine, out: &Path) {
     // SAFETY of the test: only this test runs in the process (--test-threads=1).
-    unsafe { std::env::set_var("BPE_LIGHT_PROFILE", "6") };
     let scene = scenes::lighthouse(0.03, 0.0);
     let mut log = String::new();
     timed(engine, &scene, &frame(&scene, FULL, Draw::Strips, 1, 0));
-    for (size, samples, variant, runs) in [
-        (STAGE, 4, "16", 3),
-        (STAGE, 4, "272", 5),
-        (FULL, 8, "16", 2),
-        (FULL, 8, "272", 2),
-        (FULL, 64, "16", 2),
-        (FULL, 64, "272", 2),
-        (FULL, 256, "272", 1),
+    for (size, samples, hand_on, runs) in [
+        (STAGE, 4, 256, 3),
+        (STAGE, 4, 128, 3),
+        (STAGE, 4, 64, 3),
+        (STAGE, 4, 512, 3),
+        (FULL, 64, 256, 2),
+        (FULL, 64, 128, 2),
+        (FULL, 64, 512, 2),
     ] {
-        unsafe { std::env::set_var("BPE_LIGHT_VARIANT", variant) };
+        engine.set_hand_on(hand_on);
         let mut f = frame(&scene, size, Draw::Strips, samples, 0);
         f.scatter_samples = 8;
-        eprintln!("-- {}x{} {samples} samples, variant {variant}", size.0, size.1);
         for _ in 0..runs {
-            let (ms, _) = timed(engine, &scene, &f);
-            let line = format!("{}x{}\t{samples} samples\tvariant {variant}\t{ms:.1} ms", size.0, size.1);
+            let (ms, st) = timed(engine, &scene, &f);
+            let line = format!(
+                "{}x{}\t{samples} samples\thand on {hand_on}\t{ms:.1} ms\tbatches {}\thanded on {}\tmost work {}",
+                size.0, size.1, st.batches, st.handed_on, st.most_work
+            );
             eprintln!("{line}");
             let _ = writeln!(log, "{line}");
         }
     }
-    unsafe { std::env::remove_var("BPE_LIGHT_VARIANT") };
-    unsafe { std::env::remove_var("BPE_LIGHT_PROFILE") };
+    engine.set_hand_on(0);
     std::fs::write(out.join("profile.txt"), &log).expect("profile.txt");
 }

@@ -79,8 +79,8 @@ pub struct GParams {
     pub batch_roots: u32,
     /// Where the poses start in the tables (four numbers each: position, angle, scale).
     pub pose_base: u32,
-    /// 1 counts the pixels the fill pass writes (measuring only).
-    pub profile: u32,
+    /// Speed-ups turned off, for the tests that compare with them (`OPT_*` in `trace/params.wgsl`).
+    pub options: u32,
     pub _pad: [u32; 3],
 }
 

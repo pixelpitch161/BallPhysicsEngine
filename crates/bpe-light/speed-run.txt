@@ -1,2 +1,2 @@
 profile
-# run 4: record room from the device, saved strips (16), tasks handed on (256)
+# run 5: hand-on sweep on the tidied engine

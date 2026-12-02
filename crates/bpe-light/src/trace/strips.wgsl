@@ -19,8 +19,8 @@ const LANE_BUDGET: u32 = 256u;
 const SPREAD_LINES: u32 = 8u;
 
 var<private> g_lane_tasks: vec4<u32>;
-var<private> g_slice: u32;
-var<private> g_sample_seed: u32;
+// The medium a lamp's paths start in, once known (`NONE` before).
+var<private> g_lamp_medium: i32;
 
 // The most tasks any lane of `mask` has run, plus `extra`, within the budget.
 fn budget_room(mask: u32, extra: u32) -> bool {
@@ -37,26 +37,16 @@ struct Emit { pos: vec2<f32>, dir: vec2<f32>, weight: f32 }
 
 fn sample_of(li: u32, s: u32) -> Sample {
     let fs = f32(s);
-    let key = li * 7919u + s;
-    if ((P.pad4 & 8u) != 0u) {
-        return Sample(fract(fs * 0.7548776662 + rand3(P.pass_seed, li, 11u)), 0.5, vec2<f32>(0.3, 0.2), 0.25);
-    }
-    if ((P.pad4 & 2u) != 0u) {
-        // The four numbers spread evenly together (a Kronecker sequence on the generalised golden ratio of four
-        // dimensions), so the lamp's disc points are spread over the disc instead of along circles at random.
-        return Sample(
-            fract(fs * 0.8566748838545 + rand3(P.pass_seed, li, 11u)),
-            fract(fs * 0.7338918566 + rand3(P.pass_seed, li, 12u)),
-            vec2<f32>(fract(fs * 0.6287067210378 + rand3(P.pass_seed, li, 13u)),
-                      fract(fs * 0.5385972572236 + rand3(P.pass_seed, li, 14u))),
-            rand3(P.pass_seed, key, 15u),
-        );
-    }
+    // The wavelength offset, the moment and the lamp's disc point spread evenly together (a Kronecker sequence on the
+    // generalised golden ratio of four dimensions), each shifted by its own random number for the frame; the disc's
+    // turn is random. Spread separately, the disc points lay along circles and left the sparsest corners of the
+    // picture grainier (99.9th percentile of the grain 26.9 against 18.4 at stage size, 16 samples).
     return Sample(
-        fract(fs * 0.7548776662 + rand3(P.pass_seed, li, 11u)),
-        fract(fs * 0.5698402910 + rand3(P.pass_seed, li, 12u)),
-        vec2<f32>(fract(fs * 0.6180339887 + rand3(P.pass_seed, li, 13u)), rand3(P.pass_seed, key, 14u)),
-        rand3(P.pass_seed, key, 15u),
+        fract(fs * 0.8566748838545 + rand3(P.pass_seed, li, 11u)),
+        fract(fs * 0.7338918566 + rand3(P.pass_seed, li, 12u)),
+        vec2<f32>(fract(fs * 0.6287067210378 + rand3(P.pass_seed, li, 13u)),
+                  fract(fs * 0.5385972572236 + rand3(P.pass_seed, li, 14u))),
+        rand3(P.pass_seed, li * 7919u + s, 15u),
     );
 }
 
@@ -103,7 +93,13 @@ fn init_path(l: Light, u: f32, smp: Sample, lanes: vec4<f32>, mask: u32, scale: 
     p.fs = 0.5;
     p.time = 0.0;
     p.moment = smp.moment;
-    p.medium = medium_at(p.pos, p.moment);
+    // A lamp's paths of one sample all start at the same disc point, so in the same medium: worked out once a thread.
+    if (l.kind == 2u && g_lamp_medium != NONE) {
+        p.medium = g_lamp_medium;
+    } else {
+        p.medium = medium_at(p.pos, p.moment);
+        if (l.kind == 2u) { g_lamp_medium = p.medium; }
+    }
     p.events = 0u;
     p.scatters = 0u;
     p.seed = seed;
@@ -343,7 +339,7 @@ var<private> g_cpu: array<vec4<u32>, 32>;
 var<private> g_cp_free: u32;
 
 fn cp_take() -> u32 {
-    if (g_cp_free == 0u || (P.pad4 & 16u) == 0u) { return NO_SLOT; }
+    if (g_cp_free == 0u || (P.options & OPT_NO_SAVED) != 0u) { return NO_SLOT; }
     let s = firstTrailingBit(g_cp_free);
     g_cp_free = g_cp_free & ~(1u << s);
     return s;
@@ -387,8 +383,6 @@ fn cp_get(slot: u32, j: u32, lanes: vec4<f32>, mask: u32, moment: f32, seed: u32
 // Saves the strip `e` reflected at clear glass (`sf` prepared for it; `every_lane`: each lane keeps its own share)
 // for a reflected branch made at step `k`; the slot, or `NO_SLOT` when none is free.
 fn save_reflected(e: ptr<function, array<Path, 3>>, sf: ptr<function, array<Surf, 3>>, every_lane: bool, k: u32) -> u32 {
-    if (every_lane && (P.pad4 & 32u) != 0u) { return NO_SLOT; }
-    if (!every_lane && (P.pad4 & 64u) != 0u) { return NO_SLOT; }
     let slot = cp_take();
     if (slot == NO_SLOT) { return slot; }
     for (var j = 0u; j < 3u; j = j + 1u) {
@@ -425,16 +419,10 @@ fn strip_roulette(e: ptr<function, array<Path, 3>>, root_seed: u32) -> bool {
         now = now + total((*e)[i]);
         start = start + (*e)[i].start;
     }
-    var floor_e = ROULETTE_BELOW * start;
-    if ((P.pad4 & 1u) != 0u) { floor_e = 0.0; }
+    let floor_e = ROULETTE_BELOW * start;
     if (now >= floor_e || now <= 0.0) { return now > 0.0; }
     let q = now / floor_e;
-    var u = rand3(root_seed, (*e)[2].events, SALT_ROULETTE);
-    if ((P.pad4 & 4u) != 0u) {
-        // Neighbouring slices of one sample draw evenly spread numbers, so the strips that survive are spread out.
-        u = fract(f32(g_slice) * 0.6180339887 + rand3(g_sample_seed, (*e)[2].events, SALT_ROULETTE));
-    }
-    if (u >= q) { return false; }
+    if (rand3(root_seed, (*e)[2].events, SALT_ROULETTE) >= q) { return false; }
     for (var k = 0u; k < 3u; k = k + 1u) { (*e)[k].energy = (*e)[k].energy / q; }
     return true;
 }
@@ -494,7 +482,6 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
         g_work = g_work + 3u;
         if (total(e[0]) <= 0.0 && total(e[1]) <= 0.0 && total(e[2]) <= 0.0) { break; }
         let drawing = 2u * k >= t.draw_from;
-        if (P.profile == 4u && !drawing) { atomicAdd(&counters[C_PROFILE], 3u); }
         let drawing_surf = 2u * k + 1u >= t.draw_from;
         // Events before this one are known to the strip's children.
         let known = max(t.n, e[2].events);
@@ -783,6 +770,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     g_job_count = 0u;
     g_work = 0u;
     g_hand_ons = 0u;
+    g_lamp_medium = NONE;
     var first: Task;
     var root = 0u;
     if (relay == 0u) {
@@ -810,8 +798,6 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         spectrum_at(l, (3.0 + smp.offset) * 0.25),
     );
     let root_seed = pcg(P.pass_seed ^ pcg(root * 2654435769u + 17u));
-    g_slice = j;
-    g_sample_seed = pcg(P.pass_seed ^ pcg(li * 7919u + s + 0x9e3779b9u));
     let a0 = f32(j) / f32(l.slices);
     let b0 = f32(j + 1u) / f32(l.slices);
     if (relay == 0u) {
@@ -835,7 +821,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         g_job_count = 0u;
         if (top == 0u || !work_left()) { break; }
-        if (top >= 2u && g_work - work_from >= HAND_ON && g_hand_ons < HAND_ON_DEPTH && (P.pad4 & 256u) != 0u) {
+        if (top >= 2u && g_work - work_from >= select(HAND_ON, P.pad4, P.pad4 > 0u) && g_hand_ons < HAND_ON_DEPTH
+            && (P.options & OPT_NO_HAND_ON) == 0u) {
             // Each task its own seed sequence, from this thread's.
             for (var i = 0u; i < top; i = i + 1u) { spill_task(root, stack[i], pcg(g_dither ^ pcg(i + 0x2545f491u))); }
             top = 0u;
@@ -849,8 +836,6 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         run_task(t, l, smp, lanes, root_seed, &stack, &top);
     }
     atomicMax(&counters[C_MOST], g_work - work_from);
-    atomicAdd(&counters[C_TOTAL], g_work - work_from);
-    if (P.profile != 0u) { atomicMax(&counters[C_PASS_MOST + min(relay, 15u)], g_work - work_from); }
 }
 
 // Sets up the next relay pass: its window is the tasks handed on since the last window, and its workgroups cover it.
