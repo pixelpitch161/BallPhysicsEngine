@@ -1,5 +1,6 @@
 //! An Army scene becomes the setup `bpe-army` fights out: each squad's side, kind, size and place
-//! (in field units, moved in to fit), the Battle card's Luck and whether squads can run away.
+//! (in field units, moved in to fit) and how tightly it keeps its ranks, the Battle card's Luck and
+//! whether squads can run away.
 
 use bpe_army::{Setup, SquadSetup};
 use bpe_core::{Resolved, Scene, Settings, SimKind, SlotId, ThingId};
@@ -32,7 +33,8 @@ pub fn setup_of(scene: &Scene, resolved: &Resolved) -> Option<(Setup, Vec<ThingI
         let card = r.slots.get(&SlotId::Squad).map(|c| SquadCard::from_params(&c.params)).unwrap_or_default();
         let (side, kind) = (card.side.to_engine(), card.kind.to_engine());
         let at = field.fit(kind, card.wide, card.deep, field.to_field(thing.transform.position));
-        squads.push(SquadSetup { side, kind, x: at.x, y: at.y, wide: card.wide, deep: card.deep });
+        let order = card.keeps_ranks / 100.0;
+        squads.push(SquadSetup { order, ..SquadSetup::new(side, kind, at.x, at.y, card.wide, card.deep) });
         ids.push(id);
     }
     let size = field.size();
@@ -65,13 +67,21 @@ mod tests {
         assert_eq!(ids, [blue, red]);
         assert_eq!((setup.luck, setup.can_run_away), (7, true));
         let want = [
-            SquadSetup { side: Side::Blue, kind: Kind::Spearmen, x: 135.0, y: 400.0, wide: 9, deep: 3 },
-            SquadSetup { side: Side::Red, kind: Kind::Riders, x: 270.0 - 8.5 - 3.1, y: 90.0, wide: 3, deep: 3 },
+            SquadSetup::new(Side::Blue, Kind::Spearmen, 135.0, 400.0, 9, 3),
+            SquadSetup::new(Side::Red, Kind::Riders, 270.0 - 8.5 - 3.1, 90.0, 3, 3),
         ];
         for (got, want) in setup.squads.iter().zip(want) {
-            assert_eq!((got.side, got.kind, got.wide, got.deep), (want.side, want.kind, want.wide, want.deep));
+            assert_eq!(
+                (got.side, got.kind, got.wide, got.deep, got.order),
+                (want.side, want.kind, want.wide, want.deep, want.order),
+                "each kind keeps its ranks as its own to start"
+            );
             assert!((got.x - want.x).abs() < 1e-3 && (got.y - want.y).abs() < 1e-3, "{got:?}");
         }
+        // The Keeps ranks dial is the squad's order, 0 to 1.
+        scene.card_mut(red, SlotId::Squad).unwrap().params.set("keeps_ranks", Value::Number(30.0));
+        let resolved = crate::resolve_scene(&scene, &reg);
+        assert_eq!(setup_of(&scene, &resolved).unwrap().0.squads[1].order, 0.3);
         // Hidden, or in a hidden folder: left out.
         scene.things.get_mut(&blue).unwrap().enabled = false;
         let folder = scene.make_folder(&reg, &[red]).unwrap();

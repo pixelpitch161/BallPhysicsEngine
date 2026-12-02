@@ -38,6 +38,18 @@ pub const HORSE: Rgba = [0x6b, 0x4a, 0x2e, 0xff];
 pub const SPEAR: Rgba = [0x6e, 0x5a, 0x42, 0xff];
 pub const BOW: Rgba = [0x7a, 0x5a, 0x30, 0xff];
 pub const ARROW: Rgba = [0x3b, 0x34, 0x2b, 0xff];
+/// A rider's lance, shown while it lunges.
+pub const LANCE: Rgba = [0x4d, 0x4a, 0x44, 0xff];
+/// A struck fighter's flash (its alpha is worked out as it fades).
+pub const FLASH: Rgba = [0xff, 0xff, 0xff, 0xff];
+/// The short rays where a strike lands, and where one misses.
+pub const SPARK_HIT: Rgba = [0xf0, 0x8a, 0x1c, 0xff];
+pub const SPARK_MISS: Rgba = [0x8a, 0x8a, 0x8a, 0xff];
+/// How long a struck fighter flashes, in seconds, and how strong the flash is at most.
+pub const FLASH_FOR: f32 = 0.16;
+pub const FLASH_ALPHA: f32 = 0.85;
+/// How long a strike's rays last, in seconds.
+pub const SPARK_FOR: f32 = 0.25;
 /// A fighter's and an arrow's shadow, and the light on a fighter's top.
 pub const SHADOW: Rgba = [0, 0, 0, 77];
 pub const HIGHLIGHT: Rgba = [0xff, 0xff, 0xff, 61];

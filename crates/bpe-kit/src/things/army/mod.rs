@@ -97,7 +97,8 @@ pub fn add_squad(
     at: Vec2,
 ) -> Result<ThingId, EditError> {
     let id = crate::add_thing(scene, reg, SQUAD, ThingId::ROOT)?;
-    let card = SquadCard { side: ArmySide::from_engine(side), kind: ArmyKind::from_engine(kind), wide, deep };
+    let kind = ArmyKind::from_engine(kind);
+    let card = SquadCard { side: ArmySide::from_engine(side), kind, wide, deep, keeps_ranks: kind.keeps_ranks() };
     set_card(scene, id, &card);
     if let Some(thing) = scene.things.get_mut(&id) {
         thing.transform.position = at;
@@ -114,13 +115,12 @@ pub fn squad_card(scene: &Scene, id: ThingId) -> SquadCard {
 /// Writes `card` onto the squad's Squad card, leaving out the values that are the defaults.
 fn set_card(scene: &mut Scene, id: ThingId, card: &SquadCard) {
     let Some(slot) = scene.card_mut(id, SlotId::Squad) else { return };
-    let defaults = SquadCard::default().to_params();
+    // (`to_params` already leaves the defaults out, so a value going back to its default is cleared first.)
+    for d in SquadCard::defs() {
+        slot.params.remove(d.key);
+    }
     for (key, value) in card.to_params().0 {
-        if defaults.get(&key) == Some(&value) {
-            slot.params.0.remove(&key);
-        } else {
-            slot.params.set(&key, value);
-        }
+        slot.params.set(&key, value);
     }
 }
 
@@ -140,6 +140,26 @@ pub fn name_and_fit(scene: &mut Scene, id: ThingId) {
         let at = field.fit(kind, card.wide, card.deep, field.to_field(thing.transform.position));
         thing.transform.position = field.to_world(at);
     }
+}
+
+/// A squad whose Kind changed (from `before` to `scene`) takes the new kind's Keeps ranks when its
+/// dial still stands at the old kind's, so a dial nobody touched follows the kind and one set by
+/// hand stays. Whether any changed. The editor runs it on every edit, in the same undo step.
+pub fn follow_kinds(scene: &mut Scene, before: &Scene) -> bool {
+    if scene.sim != SimKind::Army {
+        return false;
+    }
+    let ids: Vec<ThingId> = scene.things.values().filter(|t| t.kind == SQUAD).map(|t| t.id).collect();
+    let mut changed = false;
+    for id in ids.into_iter().filter(|id| before.things.get(id).is_some_and(|t| t.kind == SQUAD)) {
+        let (was, mut card) = (squad_card(before, id), squad_card(scene, id));
+        if card.kind != was.kind && (card.keeps_ranks - was.kind.keeps_ranks()).abs() < 1e-3 {
+            card.keeps_ranks = card.kind.keeps_ranks();
+            set_card(scene, id, &card);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Moves every squad of an Army scene in so that its whole block is on the field (after its Wide,
@@ -304,5 +324,47 @@ mod tests {
         assert!(scene.card(c, SlotId::Squad).unwrap().params.0.is_empty());
         let r = add_squad(&mut scene, &reg, Side::Red, Kind::Archers, 4, 2, Vec2::ZERO).unwrap();
         assert_eq!(scene.things[&r].name, "Red archers");
+    }
+
+    #[test]
+    fn a_squad_starts_at_its_kinds_keeps_ranks() {
+        let reg = crate::registry();
+        let mut scene = new_army_scene(&reg, "");
+        let spears = add_squad(&mut scene, &reg, Side::Blue, Kind::Spearmen, 1, 1, Vec2::ZERO).unwrap();
+        let archers = add_squad(&mut scene, &reg, Side::Red, Kind::Archers, 1, 1, Vec2::ZERO).unwrap();
+        let riders = add_squad(&mut scene, &reg, Side::Red, Kind::Riders, 1, 1, Vec2::ZERO).unwrap();
+        let held = |id| scene.card(id, SlotId::Squad).unwrap().params.get("keeps_ranks").cloned();
+        // Spearmen's 90 % is the card's default, so their card leaves it out.
+        assert_eq!((held(spears), held(archers)), (None, Some(Value::Number(45.0))));
+        let dials = [spears, archers, riders].map(|id| squad_card(&scene, id).keeps_ranks);
+        assert_eq!(dials, [90.0, 45.0, 60.0]);
+    }
+
+    #[test]
+    fn the_dial_follows_kind_only_when_untouched() {
+        use bpe_core::SettingValue;
+        let reg = crate::registry();
+        let mut scene = new_army_scene(&reg, "");
+        let untouched = add_squad(&mut scene, &reg, Side::Blue, Kind::Spearmen, 4, 2, Vec2::ZERO).unwrap();
+        let touched = add_squad(&mut scene, &reg, Side::Blue, Kind::Spearmen, 4, 2, Vec2::ZERO).unwrap();
+        scene.card_mut(touched, SlotId::Squad).unwrap().params.set("keeps_ranks", Value::Number(70.0));
+        let before = scene.clone();
+        assert!(!follow_kinds(&mut scene, &before), "no Kind changed, nothing moves");
+        for id in [untouched, touched] {
+            scene.card_mut(id, SlotId::Squad).unwrap().params.set("kind", ArmyKind::Archers.to_value());
+        }
+        assert!(follow_kinds(&mut scene, &before));
+        assert_eq!(squad_card(&scene, untouched).keeps_ranks, 45.0, "an untouched dial follows the kind");
+        assert_eq!(squad_card(&scene, touched).keeps_ranks, 70.0, "a dial set by hand stays");
+        // Back to spearmen: 45 is archers' own, so it follows again (and is left out of the card as the default).
+        let before = scene.clone();
+        scene.card_mut(untouched, SlotId::Squad).unwrap().params.set("kind", ArmyKind::Spearmen.to_value());
+        assert!(follow_kinds(&mut scene, &before));
+        let params = &scene.card(untouched, SlotId::Squad).unwrap().params;
+        assert!(params.get("keeps_ranks").is_none(), "{params:?}");
+        // A squad that is new since `before` is left as it was added.
+        let before = scene.clone();
+        let new = add_squad(&mut scene, &reg, Side::Red, Kind::Riders, 1, 1, Vec2::ZERO).unwrap();
+        assert!(!follow_kinds(&mut scene, &before) && squad_card(&scene, new).keeps_ranks == 60.0);
     }
 }
