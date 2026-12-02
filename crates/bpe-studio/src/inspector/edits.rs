@@ -472,9 +472,11 @@ pub(crate) fn set_or_key(
     }
 }
 
-/// What a setting's keys look like, for its label and its menu.
+/// What a setting's keys look like, for its label and its menu. Nothing in an Army scene is keyed:
+/// its battle plays out on its own.
 pub(super) fn mark_for(scene: &Scene, def: &SettingDef, a: &Address) -> KeyMark {
-    KeyMark { can_key: def.flags.keyframe, keyed: scene.keyed(a), pulsed: scene.pulses.contains_key(a) }
+    let can_key = def.flags.keyframe && scene.sim != bpe_core::SimKind::Army;
+    KeyMark { can_key, keyed: scene.keyed(a), pulsed: scene.pulses.contains_key(a) }
 }
 
 /// A key at `time` holding the setting's value there, replacing a key already at that time.

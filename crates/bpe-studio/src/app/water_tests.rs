@@ -302,12 +302,12 @@ fn the_chooser_shows_as_a_dialog_and_creates_a_water_scene() {
 }
 
 /// The first bytes of a PNG: enough for the drop to take it for a picture.
-fn png() -> std::sync::Arc<[u8]> {
+pub(super) fn png() -> std::sync::Arc<[u8]> {
     vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A].into()
 }
 
 /// A tenth of a second of silence as a WAV file.
-fn wav() -> std::sync::Arc<[u8]> {
+pub(super) fn wav() -> std::sync::Arc<[u8]> {
     let samples = vec![0u8; 4800 * 2];
     let mut bytes = Vec::new();
     bytes.extend(b"RIFF");
@@ -326,7 +326,7 @@ fn wav() -> std::sync::Arc<[u8]> {
     bytes.into()
 }
 
-fn font() -> std::sync::Arc<[u8]> {
+pub(super) fn font() -> std::sync::Arc<[u8]> {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts/text");
     let first = std::fs::read_dir(folder).unwrap().filter_map(Result::ok).map(|e| e.path());
     let font = first.filter(|p| p.extension().is_some_and(|e| e == "ttf" || e == "otf")).min().expect("a font");

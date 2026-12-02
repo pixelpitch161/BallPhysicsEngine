@@ -1,6 +1,7 @@
-//! The New scene chooser: Balls or Water, shown when the app opens and by New. A Water scene
+//! The New scene chooser: Balls, Water or Army, shown when the app opens and by New. A Water scene
 //! then picks one of the seven looks or Plain (`ReadyLook`) and a room to start carving from
-//! (`StartingRoom`, water fixes R2), and starts in them (`start_water_scene_in`).
+//! (`StartingRoom`, water fixes R2), and starts in them (`start_water_scene_in`); an Army scene
+//! starts empty (`new_army_scene`).
 
 use std::sync::Arc;
 
@@ -37,12 +38,23 @@ impl NewScene {
     pub fn water(look: ReadyLook) -> Self {
         Self { sim: SimKind::Water, look, room: StartingRoom::AllRock, name: NEW_NAME.into() }
     }
+
+    /// An empty Army scene.
+    #[cfg(test)]
+    pub fn army() -> Self {
+        Self {
+            sim: SimKind::Army,
+            look: ReadyLook::Plain,
+            room: StartingRoom::AllRock,
+            name: bpe_kit::things::army::NEW_NAME.into(),
+        }
+    }
 }
 
 /// Which page of the chooser shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// Balls or Water.
+    /// Balls, Water or Army.
     Kind,
     /// A Water scene's look.
     Look,
@@ -102,6 +114,7 @@ fn default_name(sim: SimKind) -> &'static str {
     match sim {
         SimKind::Balls => BALLS_NAME,
         SimKind::Water => NEW_NAME,
+        SimKind::Army => bpe_kit::things::army::NEW_NAME,
     }
 }
 
@@ -114,11 +127,11 @@ pub enum ChooserOutcome {
     Cancel,
 }
 
-const KIND_TILE: Vec2 = Vec2::new(330.0, 236.0);
-const KIND_PICTURE: f32 = 132.0;
+const KIND_TILE: Vec2 = Vec2::new(220.0, 214.0);
+const KIND_PICTURE: f32 = 104.0;
 const LOOK_TILE: Vec2 = Vec2::new(162.0, 150.0);
 const LOOK_PICTURE: f32 = 78.0;
-const WIDTH: f32 = 2.0 * KIND_TILE.x + 12.0;
+const WIDTH: f32 = 3.0 * KIND_TILE.x + 2.0 * 12.0;
 /// The seven rooms in one row across the page.
 const ROOM_TILE: Vec2 = Vec2::new(90.0, 142.0);
 const ROOM_GAP: f32 = (WIDTH - 7.0 * ROOM_TILE.x) / 6.0;
@@ -159,16 +172,20 @@ fn kind_page(ui: &mut Ui, chooser: &mut Chooser) -> Option<ChooserOutcome> {
                      with their cards.";
         let water = "Liquids running through courses: streams, pools, slopes and openings. Its own course \
                      builder, water physics and water lighting.";
-        for (sim, title, words) in [(SimKind::Balls, "Balls", balls), (SimKind::Water, "Water", water)] {
+        let army = "Squads of spearmen, archers and riders that fight on their own on a grass field. Place \
+                    them, press Play and watch.";
+        let kinds = [(SimKind::Balls, "Balls", balls), (SimKind::Water, "Water", water), (SimKind::Army, "Army", army)];
+        for (sim, title, words) in kinds {
             let on = chooser.sim == sim;
             let tile = tile(ui, KIND_TILE, KIND_PICTURE, title, words, on, |ui, rect| match sim {
                 SimKind::Balls => balls_picture(ui, rect),
                 SimKind::Water => water_picture(ui, rect, ReadyLook::Plain),
+                SimKind::Army => army_picture(ui, rect),
             });
             if tile.clicked() {
                 chooser.pick(sim);
             }
-            if tile.double_clicked() && sim == SimKind::Balls {
+            if tile.double_clicked() && sim != SimKind::Water {
                 outcome = Some(ChooserOutcome::Create(chooser.made()));
             }
         }
@@ -197,6 +214,12 @@ fn kind_page(ui: &mut Ui, chooser: &mut Chooser) -> Option<ChooserOutcome> {
             SimKind::Water => {
                 if ui.add(style::primary_button("Next")).on_hover_text("Pick how the water looks").clicked() {
                     chooser.step = Step::Look;
+                }
+                cancel(ui, chooser, &mut outcome);
+            }
+            SimKind::Army => {
+                if ui.add(style::primary_button("Create Army scene")).clicked() {
+                    outcome = Some(ChooserOutcome::Create(chooser.made()));
                 }
                 cancel(ui, chooser, &mut outcome);
             }
@@ -388,6 +411,22 @@ fn balls_picture(ui: &Ui, rect: Rect) {
     }
 }
 
+/// An Army scene in small: two blocks of fighters on the grass, Blue below and Red above.
+fn army_picture(ui: &Ui, rect: Rect) {
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 0.0, style::army::ground());
+    let (w, h) = (rect.width(), rect.height());
+    let r = h * 0.035;
+    for (side, y) in [(bpe_army::Side::Red, 0.28), (bpe_army::Side::Blue, 0.72)] {
+        for row in 0..3 {
+            for col in 0..9 {
+                let at = rect.min + Vec2::new(w * (0.32 + col as f32 * 0.045), h * (y - 0.08 + row as f32 * 0.08));
+                painter.circle_filled(at, r, style::army::main(side));
+            }
+        }
+    }
+}
+
 /// A Water scene in small, in `look`'s colours: a course carved into a basin, a stream running
 /// into the pool in it.
 fn water_picture(ui: &Ui, rect: Rect, look: ReadyLook) {
@@ -536,6 +575,17 @@ mod tests {
         assert_eq!(open[h / 2 * w + w / 2], 1.0, "the middle is open");
         assert_eq!(open[0], 0.0, "the corner is rock");
         assert!(Arc::ptr_eq(&open, &room_openness(&ctx, StartingRoom::OpenBox)), "worked out once");
+    }
+
+    #[test]
+    fn army_is_one_click_and_create() {
+        let mut h = harness(Chooser::for_new());
+        assert!(has(&h, "Army"));
+        click(&mut h, "Army");
+        assert_eq!(h.state().0.name, "Battle");
+        assert!(!has(&h, "Create Balls scene") && !has(&h, "Next"));
+        click(&mut h, "Create Army scene");
+        assert_eq!(h.state().1, Some(ChooserOutcome::Create(NewScene::army())));
     }
 
     #[test]

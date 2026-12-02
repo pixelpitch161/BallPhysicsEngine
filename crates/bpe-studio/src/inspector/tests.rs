@@ -1949,3 +1949,47 @@ fn a_water_scenes_length_takes_the_pours_that_ran_to_its_end_along() {
     assert_eq!(scene.value_at_time(&reg, &stops(to_end), 0.0), Some(Value::Number(30.0)), "ran to the end: still does");
     assert_eq!(scene.value_at_time(&reg, &stops(early), 0.0), Some(Value::Number(12.0)), "stopped earlier: stays");
 }
+
+/// A new Army scene with one Blue spearmen squad, and what is selected (`None`: the squad).
+fn army_harness(root: bool) -> Harness<'static, State> {
+    let reg = bpe_kit::registry();
+    let mut scene = bpe_kit::things::army::new_army_scene(&reg, "");
+    let squad = bpe_kit::things::army::add_squad(
+        &mut scene,
+        &reg,
+        bpe_army::Side::Blue,
+        bpe_army::Kind::Spearmen,
+        9,
+        3,
+        Vec2::ZERO,
+    )
+    .unwrap();
+    harness_of(scene, Some(if root { ThingId::ROOT } else { squad }))
+}
+
+#[test]
+fn the_inspector_shows_only_what_an_army_scene_has() {
+    // A squad: its place, and its Squad card, which stays.
+    let h = army_harness(false);
+    for row in ["Position", "Squad", "Side", "Kind", "Wide", "Deep"] {
+        assert!(shown(&h, row), "{row} shows");
+    }
+    for row in ["Rotation", "Attach", "Stick to screen", "Z-order", "Remove Squad", "Look", "Motion"] {
+        assert!(!shown(&h, row), "{row} is not a squad's");
+    }
+    // The scene: the video, the picture and the battle, which stays.
+    let mut h = army_harness(true);
+    for card in ["Video", "Picture", "Battle", "Luck", "Squads can run away"] {
+        assert!(shown(&h, card), "{card} shows");
+    }
+    for card in ["Sound", "World", "Background", "Grade", "Remove Battle", "Open in Grade mode"] {
+        assert!(!shown(&h, card), "{card} is not an Army scene's");
+    }
+    // Nothing in it is keyed: the battle plays out on its own.
+    menu_of(&mut h, "Bloom");
+    assert!(h.query_by_label("Copy Value").is_some(), "the menu is open");
+    assert!(h.query_by_label("Create Keyframe").is_none_or(|n| n.accesskit_node().is_disabled()));
+    let def = bpe_kit::SceneSettings::defs().iter().find(|d| d.key == "bloom").unwrap();
+    let scene = &h.state().scene;
+    assert!(!mark_for(scene, def, &Address::own(ThingId::ROOT, "bloom")).can_key);
+}

@@ -297,7 +297,11 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             ui.label(RichText::new(hint).small().color(style::MUTED));
         } else if groups.is_empty() {
             ui.add_space(6.0);
-            let hint = "Right-click a setting and pick Create keyframe. Its lane shows up here under its thing.";
+            let hint = if studio.army() {
+                crate::army_mode::NO_ARMY_KEYS
+            } else {
+                "Right-click a setting and pick Create keyframe. Its lane shows up here under its thing."
+            };
             ui.label(RichText::new(hint).small().color(style::MUTED));
         }
         let mut index = 0;

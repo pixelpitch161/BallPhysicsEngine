@@ -458,7 +458,7 @@ mod tests {
         let mut water = new_water_scene(&reg, "");
         for kind in reg.things().filter(|k| !["scene", "camera", COURSE].contains(&k.id())) {
             let in_water = KINDS.contains(&kind.id()) || kind.id() == "folder";
-            let in_balls = !KINDS.contains(&kind.id());
+            let in_balls = !KINDS.contains(&kind.id()) && !crate::things::army::KINDS.contains(&kind.id());
             assert_eq!(kind.in_sim(SimKind::Water), in_water, "{}", kind.id());
             assert_eq!(kind.in_sim(SimKind::Balls), in_balls, "{}", kind.id());
             assert_eq!(

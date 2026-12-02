@@ -334,7 +334,8 @@ impl GradeMode {
 }
 
 /// The Build | Grade | Video switch, for the toolbar.
-pub fn mode_switch(ui: &mut Ui, mode: &mut EditorMode) {
+/// `grade_off` greys Grade out with its words as the reason (an Army scene can't be graded yet).
+pub fn mode_switch(ui: &mut Ui, mode: &mut EditorMode, grade_off: Option<&str>) {
     let frame = egui::Frame::new().stroke(egui::Stroke::new(1.0, style::LINE)).corner_radius(style::RADIUS);
     frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -345,7 +346,13 @@ pub fn mode_switch(ui: &mut Ui, mode: &mut EditorMode) {
         ] {
             let on = *mode == m;
             let button = style::toggle_button(name, on).frame_when_inactive(on);
-            if ui.add(button).on_hover_text(help).clicked() {
+            let off = if m == EditorMode::Grade { grade_off } else { None };
+            let response = ui.add_enabled(off.is_none(), button).on_hover_text(help);
+            let response = match off {
+                Some(why) => response.on_disabled_hover_text(why),
+                None => response,
+            };
+            if response.clicked() {
                 *mode = m;
             }
         }

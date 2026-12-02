@@ -164,6 +164,9 @@ pub const SECTION_ORDER: &[&str] = &[
     "Its shadows",
     "Its motion",
     "Its flicker",
+    // An Army scene's cards (Army mode part B).
+    "Battle",
+    "Squad",
 ];
 
 /// The sections that stay folded until opened.

@@ -35,6 +35,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod actions;
+#[cfg(test)]
+pub(crate) mod army_tests;
 mod autosave;
 mod dialogs;
 mod files;
@@ -118,14 +120,15 @@ pub struct Offer {
 pub(crate) const NO_WATER_DROPS: &str = "Water scenes don't use pictures, songs or fonts yet.";
 
 /// What a picture, song or font dropped behind the New scene chooser is told.
-pub(crate) const DROP_AFTER_CHOOSING: &str = "Choose Balls or Water first, then drop it again.";
+pub(crate) const DROP_AFTER_CHOOSING: &str = "Choose Balls, Water or Army first, then drop it again.";
 
-/// What the middle of the window shows: Video mode's viewer, a Water scene's stage, or the ball
-/// preview.
+/// What the middle of the window shows: Video mode's viewer, a Water scene's stage, an Army scene's
+/// stage, or the ball preview.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Centre {
     Video,
     Water,
+    Army,
     Preview,
 }
 
@@ -246,6 +249,10 @@ pub struct Studio {
     pub water_draft: crate::water_mode::draft::WaterRun,
     /// A Water scene's final: Make final, the Draft | Final view, what the finals folder holds of it.
     pub water_final: crate::water_mode::final_job::WaterFinal,
+    /// An Army scene's stage: the side and piece a click places, the drag, the picture.
+    pub army_stage: crate::army_mode::ArmyStage,
+    /// An Army scene's battle: its setup and the thread working it out.
+    pub army_run: crate::army_mode::run::ArmyRun,
     pub panels: Panels,
     /// The editor's grid over the preview and whether drags snap to it.
     pub grid: Grid,
@@ -463,6 +470,14 @@ impl Studio {
         Self::with_scene(kit, scene)
     }
 
+    /// The state without a window for tests, open on a new Army scene with no squads.
+    #[cfg(test)]
+    pub fn headless_army() -> Self {
+        let kit = Arc::new(bpe_sound::kit());
+        let scene = bpe_kit::things::army::new_army_scene(&kit.registry, "");
+        Self::with_scene(kit, scene)
+    }
+
     /// The state without a window for tests: the test scene with an arena and a ball.
     #[cfg(test)]
     pub fn headless() -> Self {
@@ -490,6 +505,8 @@ impl Studio {
         let light_probe = light_probe_of(ball, ball_resolved, &follow);
         let runs_things = scene.things.keys().copied().collect();
         let water_setup = crate::water_mode::draft::WaterRun::default().setup_of(&scene, &resolved).map(Arc::new);
+        let mut army_run = crate::army_mode::run::ArmyRun::default();
+        army_run.set(bpe_kit::things::army::setup_of(&scene, &resolved));
         Self {
             saved: scene.clone(),
             scene,
@@ -520,6 +537,8 @@ impl Studio {
             water_stage: Default::default(),
             water_draft: crate::water_mode::draft::WaterRun { setup: water_setup, ..Default::default() },
             water_final: crate::water_mode::final_job::WaterFinal::new(finals_folder()),
+            army_stage: Default::default(),
+            army_run,
             panels: Panels::default(),
             grid: Grid::default(),
             preview_mode: Default::default(),
@@ -604,15 +623,17 @@ impl Studio {
             Centre::Video
         } else if self.water() {
             Centre::Water
+        } else if self.army() {
+            Centre::Army
         } else {
             Centre::Preview
         }
     }
 
-    /// What the bottom panel shows: the timeline in a Water scene, which has no rules, whatever
-    /// was last picked (the pick is kept for Balls scenes).
+    /// What the bottom panel shows: the timeline in a Water or Army scene, which has no rules,
+    /// whatever was last picked (the pick is kept for Balls scenes).
     pub fn bottom_view(&self) -> settings::BottomView {
-        if self.water() { settings::BottomView::Timeline } else { self.bottom }
+        if self.balls() { self.bottom } else { settings::BottomView::Timeline }
     }
 
     /// The root's settings as resolved: the video's size, length and frame rate.
@@ -741,6 +762,7 @@ impl eframe::App for Studio {
             self.repaint = Some(ctx.clone());
         }
         self.tick();
+        self.keep_out_of_grade();
         // What the inspector's distance and angle settings snap to while dragged this frame.
         crate::setting_snap::put(&ctx, self.grid.setting_snap());
         if self.panels.inspector.render.is_none() {
@@ -760,6 +782,8 @@ impl eframe::App for Studio {
         self.panels.scenes.take_keys(&ctx);
         if self.no_dialog() {
             self.shortcuts(&ctx);
+            // (D in an Army scene: never one frame of Grade's panels.)
+            self.keep_out_of_grade();
         }
 
         egui::Panel::top("toolbar").frame(bar_frame()).min_size(style::TOOLBAR_H).show(ui, |ui| self.toolbar(ui));
@@ -808,6 +832,10 @@ impl eframe::App for Studio {
             // A Water scene has its own stage: the ball preview has nothing of it to show.
             Centre::Water => {
                 centre.show(ui, |ui| crate::water_mode::stage(ui, self));
+                preview::Outcome::default()
+            }
+            Centre::Army => {
+                centre.show(ui, |ui| crate::army_mode::stage(ui, self));
                 preview::Outcome::default()
             }
             Centre::Preview => centre.show(ui, |ui| preview::show(ui, frame, self)).inner,
@@ -1016,6 +1044,10 @@ impl Studio {
             Some(ToolbarClick::Redo) if self.in_video_mode() => _ = self.video_redo(),
             Some(ToolbarClick::Undo) => _ = self.undo(),
             Some(ToolbarClick::Redo) => _ = self.redo(),
+            // (Ctrl+E too: an Army scene can't be made into a video yet.)
+            Some(ToolbarClick::Export) if self.army() && !self.in_video_mode() => {
+                self.status = bpe_cli::NO_ARMY_EXPORT.into();
+            }
             Some(ToolbarClick::Export) => self.panels.export.open = true,
             None => {}
         }

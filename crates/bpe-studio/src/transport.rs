@@ -17,8 +17,8 @@ pub(crate) fn controls(ui: &mut Ui, studio: &mut Studio) {
         ui.set_min_height(40.0);
         // What the panel below shows: the timeline or the scene's rules.
         use crate::settings::BottomView;
-        // A Water scene has no rules: its bottom panel is always the timeline, with no switch.
-        let views: &[(BottomView, &str, &str)] = if studio.water() {
+        // A Water or Army scene has no rules: its bottom panel is always the timeline, with no switch.
+        let views: &[(BottomView, &str, &str)] = if !studio.balls() {
             &[]
         } else {
             &[
