@@ -18,7 +18,8 @@ pub fn xyz_bar(nm: f64) -> [f64; 3] {
         - 0.065 * lobe(nm, 501.1, 20.4, 26.2);
     let y = 0.821 * lobe(nm, 568.8, 46.9, 40.5) + 0.286 * lobe(nm, 530.9, 16.3, 31.1);
     let z = 1.217 * lobe(nm, 437.0, 11.8, 36.0) + 0.681 * lobe(nm, 459.0, 26.0, 13.8);
-    [x, y, z]
+    // The fit dips a hair below zero near 500 nm; the card's sums are whole numbers and can't take less than nothing.
+    [x.max(0.0), y, z]
 }
 
 /// CIE D65 relative power from 380 to 780 nm every 10 nm.

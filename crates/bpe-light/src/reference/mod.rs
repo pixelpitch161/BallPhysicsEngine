@@ -499,7 +499,7 @@ impl<'a> Tracer<'a> {
             self.event(sink, s, EventKind::Refract, hit.id);
         }
         s.events += 1;
-        self.roulette(sink, s, policy)
+        self.roulette(s, policy)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -522,7 +522,7 @@ impl<'a> Tracer<'a> {
         s.dir = geom::norm(optics::reflect(s.dir, facing));
         self.event(sink, s, EventKind::Reflect, id);
         s.events += 1;
-        self.roulette(sink, s, policy)
+        self.roulette(s, policy)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -547,7 +547,7 @@ impl<'a> Tracer<'a> {
         true
     }
 
-    fn roulette(&self, sink: &mut dyn Sink, s: &mut State, policy: &mut Policy) -> bool {
+    fn roulette(&self, s: &mut State, policy: &mut Policy) -> bool {
         let Policy::Random { roulette: true } = policy else { return true };
         let e = s.total();
         let floor = path::ROULETTE_BELOW * s.start;
