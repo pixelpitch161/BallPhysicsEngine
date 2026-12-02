@@ -160,6 +160,10 @@ impl SandState {
                 o.grain(g);
                 o.u32(*frame);
             }
+            let (size, shape) = p.next.unwrap_or((0.0, 0));
+            o.u32(u32::from(p.next.is_some()));
+            o.f32(size);
+            o.u32(u32::from(shape));
         }
         o.u32(self.most);
         o.0
@@ -213,7 +217,7 @@ impl SandState {
                 (i.f32()?, i.f32()?, i.f32()?, i.f32()?, i.f32()?, i.f32()?, i.f32()?);
             spouts.push(Spout { kind, at, aim, width, rate, speed, start, stop, level, drift });
         }
-        let n = i.len(8)?;
+        let n = i.len(20)?;
         let mut pouring = Vec::with_capacity(n);
         for _ in 0..n {
             let owed = i.f32()?;
@@ -222,7 +226,10 @@ impl SandState {
             for _ in 0..m {
                 recent.push((i.grain()?, i.u32()?));
             }
-            pouring.push(Pouring { owed, recent });
+            let waiting = i.u32()? != 0;
+            let (size, shape) = (i.f32()?, i.u32()?);
+            let next = waiting.then_some((size, shape.min(u32::from(u8::MAX)) as u8));
+            pouring.push(Pouring { owed, recent, next });
         }
         let most = i.u32()?;
         Ok(SandState {

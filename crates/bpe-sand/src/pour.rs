@@ -65,12 +65,14 @@ pub struct Fill {
     pub bands: f32,
 }
 
-/// What a spout carries from frame to frame: the area it owes, and its last frames' candidates
-/// (to keep new ones off where they have flown).
+/// What a spout carries from frame to frame: the area it owes, its last frames' candidates (to
+/// keep new ones off where they have flown), and the size and shape of a grain still waiting for
+/// room (so a mouth that is nearly full doesn't pour small grains in place of big ones).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pouring {
     pub owed: f32,
     pub recent: Vec<(Grain, u32)>,
+    pub next: Option<(f32, u8)>,
 }
 
 /// A colour level from a start, a drift and a time, wrapping at 65,536.
@@ -165,11 +167,17 @@ pub fn candidates(
         let tries = (expected * 4.0).clamp(40.0, 200_000.0) as u32;
         for tr in 0..tries {
             let h = |salt: u32| unit(hash4(kind.seed ^ salt, k as u32, frame, tr));
-            let size = kind.pick_size(h(0x11));
-            let shape = shapes_k.pick(size, h(0x22));
+            // A grain that found no room keeps its size and shape until it is born (one of another
+            // kind's sizes, after the spout's sand was changed, is picked again).
+            let waiting = state.next.take().filter(|(size, _)| (kind.smallest()..=kind.largest()).contains(size));
+            let (size, shape) = waiting.unwrap_or_else(|| {
+                let size = kind.pick_size(h(0x11));
+                (size, shapes_k.pick(size, h(0x22)))
+            });
             let s = shapes_k.get(shape, size);
             let area = s.area * size * size;
             if state.owed < area {
+                state.next = Some((size, shape));
                 break;
             }
             // When it left the mouth: a moment before the frame, so it has been falling since and is
@@ -184,6 +192,7 @@ pub fn candidates(
             let at = spout.at + aim * (speed * ago) + 0.5 * gravity * ago * ago + side * across;
             let r = s.reach * size;
             if !discs.free(at, r) {
+                state.next = Some((size, shape));
                 continue;
             }
             let g = Grain {
@@ -286,4 +295,48 @@ pub(crate) fn pack(
 pub fn level_gap(a: u16, b: u16) -> u16 {
     let d = a.wrapping_sub(b);
     d.min(b.wrapping_sub(a))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kind::Preset;
+    use bpe_core::maths::Maths;
+
+    /// The sizes a spout pours, as many frames of it make them.
+    fn poured(kind: SandKind, spout: Spout, frames: u32) -> Vec<f32> {
+        let kinds = [kind];
+        let shapes = [Shapes::make(&kind)];
+        let mut pouring = Vec::new();
+        let span = 1.0 / 60.0;
+        let mut sizes = Vec::new();
+        for f in 0..frames {
+            let born = candidates(
+                std::slice::from_ref(&spout),
+                &kinds,
+                &shapes,
+                f,
+                f as f32 * span,
+                span,
+                Vec2::new(0.0, 4200.0),
+                &mut pouring,
+            );
+            sizes.extend(born.iter().map(|g| g.size));
+        }
+        sizes
+    }
+
+    /// A spout keeps its kind's mix of sizes: a grain with no room yet waits for room, rather than
+    /// giving way to one that fits (which would pour small grains over big ones).
+    #[test]
+    fn a_spout_keeps_its_kinds_mix_of_sizes() {
+        let kind = SandKind { size: 18.4, mix: 4.8, ..SandKind::preset(Preset::BeachSand) };
+        let spout = Spout { width: 2.2 * kind.largest(), rate: 51_750.0, speed: 600.0, ..Spout::default() };
+        let sizes = poured(kind, spout, 600);
+        let (lo, hi) = (kind.smallest(), kind.largest());
+        let want = (hi - lo) / (hi / lo).det_ln();
+        let mean = sizes.iter().sum::<f32>() / sizes.len() as f32;
+        assert!(sizes.len() > 500, "{} grains", sizes.len());
+        assert!((mean / want - 1.0).abs() < 0.05, "the poured grains are {mean} px on average, the mix's {want} px");
+    }
 }
