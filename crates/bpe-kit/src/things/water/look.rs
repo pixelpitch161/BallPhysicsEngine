@@ -375,6 +375,7 @@ fn material_look(m: &MaterialCard) -> MaterialLook {
         outline: m.outline,
         outline_colour: srgb(m.outline_colour),
         wet_marks: m.wet_marks,
+        takes_light: m.takes_light,
     }
 }
 
@@ -559,6 +560,23 @@ mod tests {
         scene.things.get_mut(&camera).unwrap().params.set("zoom", Value::Number(2.0));
         let (lo, hi) = look_at(&scene, &reg, 0.0).sun_from.unwrap();
         assert_eq!((lo, hi), (Vec2::new(-270.0, -480.0), Vec2::new(270.0, 480.0)));
+    }
+
+    /// The Material's Takes light (R6) reaches the look, the Rock's and a Piece's, keyed in time; 1 by default.
+    #[test]
+    fn a_materials_takes_light_reaches_the_look() {
+        let reg = crate::registry();
+        let mut scene = carved(&reg, 400.0);
+        let piece = add(&mut scene, &reg, crate::things::water::PIECE, Vec2::ZERO);
+        let got = look_at(&scene, &reg, 0.0);
+        assert_eq!((got.rock.takes_light, got.solids[0].takes_light), (1.0, 1.0));
+        let course = course_of(&scene).unwrap();
+        set(&mut scene, course, SlotId::Material, "takes_light", Value::Number(0.0));
+        let at = Address::on(piece, SlotId::Material, "takes_light");
+        scene.set_key(&reg, &at, 0.0, Value::Number(0.0)).unwrap();
+        scene.set_key(&reg, &at, 2.0, Value::Number(4.0)).unwrap();
+        let got = look_at(&scene, &reg, 1.0);
+        assert_eq!((got.rock.takes_light, got.solids[0].takes_light), (0.0, 2.0));
     }
 
     /// Flicker changes the Brightness with time, the same every time it is asked; Amount 0 leaves it.

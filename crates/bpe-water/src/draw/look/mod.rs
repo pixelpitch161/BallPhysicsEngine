@@ -166,13 +166,15 @@ impl Nodes {
     }
 }
 
-/// A light map: (light, open), (way, weight) and (light with no liquid, open), on its grid.
+/// A light map: (light, open), (way, weight), (light with no liquid, open) and the light a solid's face
+/// takes inside it (light, closed; the shot's map only, Water review fixes R6), on its grid.
 struct LightMap {
     grid: Grid,
     light: wgpu::Texture,
     light_view: wgpu::TextureView,
     way_view: wgpu::TextureView,
     free_view: wgpu::TextureView,
+    face_view: wgpu::TextureView,
     numbers: wgpu::Buffer,
 }
 
@@ -183,13 +185,14 @@ impl LightMap {
         let light_view = light.create_view(&Default::default());
         let way_view = view_of(device, label, size);
         let free_view = view_of(device, label, size);
+        let face_view = view_of(device, label, size);
         let numbers = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size: std::mem::size_of::<BoxU>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        LightMap { grid, light, light_view, way_view, free_view, numbers }
+        LightMap { grid, light, light_view, way_view, free_view, face_view, numbers }
     }
 
     fn fits(&self, grid: &Grid) -> bool {
@@ -198,13 +201,15 @@ impl LightMap {
 }
 
 /// The spread light over the whole course: what is given off with its mips, the light gathered from
-/// it, and the faces' light map it bounces.
+/// it (in the open, and on the solids' faces), and the faces' light map it bounces.
 struct Spread {
     grid: Grid,
     /// Each mip level of what is given off alone (to draw into, and to read the one before), and all.
     given_levels: Vec<wgpu::TextureView>,
     given_all: wgpu::TextureView,
     light: wgpu::TextureView,
+    /// The spread light a solid's face takes inside it (Water review fixes R6).
+    face: wgpu::TextureView,
     bounce: LightMap,
 }
 
@@ -216,8 +221,9 @@ impl Spread {
         let given_levels = (0..levels).map(|k| level_view(&given, k)).collect();
         let given_all = given.create_view(&Default::default());
         let light = view_of(device, "water look spread light", size);
+        let face = view_of(device, "water look spread light on the faces", size);
         let bounce = LightMap::new(device, grid, "water look bounce light");
-        Spread { grid, given_levels, given_all, light, bounce }
+        Spread { grid, given_levels, given_all, light, face, bounce }
     }
 }
 
@@ -628,7 +634,8 @@ impl LookDraw {
                     entry(35, tex(&n.all[3])),
                 ],
             );
-            let targets = [attach(&map.light_view), attach(&map.way_view), attach(&map.free_view)];
+            let targets =
+                [attach(&map.light_view), attach(&map.way_view), attach(&map.free_view), attach(&map.face_view)];
             run_pass(encoder, "water look light", &targets, &gpu.light.pipeline, &light, 3, u32::from(on));
         };
         if self.shot_on
@@ -647,8 +654,10 @@ impl LookDraw {
                     entry(0, self.plain.uniform.as_entire_binding()),
                     entry(5, self.plain.field.as_entire_binding()),
                     entry(10, self.uniform.as_entire_binding()),
+                    entry(17, self.grads.as_entire_binding()),
                     entry(19, tex(&n.all[1])),
                     entry(20, tex(&n.all[2])),
+                    entry(28, tex(self.back.view().unwrap_or(&gpu.black))),
                     entry(32, tex(&s.bounce.light_view)),
                 ],
             );
@@ -669,16 +678,17 @@ impl LookDraw {
                     entry(29, tex(&s.given_all)),
                 ],
             );
-            let target = [attach(&s.light)];
-            run_pass(encoder, "water look spread gather", &target, &gpu.spread_gather.pipeline, &gather, 3, 1);
+            let targets = [attach(&s.light), attach(&s.face)];
+            run_pass(encoder, "water look spread gather", &targets, &gpu.spread_gather.pipeline, &gather, 3, 1);
         }
         // 6. The picture, in linear light, into the renderer's HDR picture.
         let black = &gpu.black;
-        let (lmap, ldir, lfree) = match (&self.shot, self.shot_on) {
-            (Some(m), true) => (&m.light_view, &m.way_view, &m.free_view),
-            _ => (black, black, black),
+        let (lmap, ldir, lfree, lface) = match (&self.shot, self.shot_on) {
+            (Some(m), true) => (&m.light_view, &m.way_view, &m.free_view, &m.face_view),
+            _ => (black, black, black, black),
         };
-        let (spread_s, spread_eo) = spread.map_or((black, black), |s| (&s.light, &s.given_all));
+        let (spread_s, spread_eo, spread_f) =
+            spread.map_or((black, black, black), |s| (&s.light, &s.given_all, &s.face));
         let [w1, w2, w3] = match (&p.w_more, many) {
             (Some([a, b, c]), true) => [a, b, c],
             _ => [&p.w0, &p.w0, &p.w0],
@@ -702,9 +712,11 @@ impl LookDraw {
                 entry(27, tex(spread_s)),
                 entry(28, tex(self.back.view().unwrap_or(black))),
                 entry(29, tex(spread_eo)),
+                entry(31, tex(lface)),
                 entry(33, tex(lfree)),
                 entry(35, tex(&n.all[3])),
                 entry(36, self.wet.as_ref().map_or(&gpu.no_wet, |w| &w.0).as_entire_binding()),
+                entry(40, tex(spread_f)),
             ],
         );
         let renderer = self.renderer.as_ref().expect("made with the pictures");
