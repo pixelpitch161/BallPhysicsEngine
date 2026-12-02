@@ -22,7 +22,7 @@ use eframe::egui::{self, Align2, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, 
 use glam::Vec2;
 
 /// The strip's height a row.
-const STRIP_H: f32 = 32.0;
+pub(crate) const STRIP_H: f32 = 32.0;
 /// The least the strip shows, whatever tool is in hand: two rows and the gap between them (R5), so
 /// it doesn't jump as tools with more or fewer controls are picked.
 const LEAST_STRIP_H: f32 = 2.0 * STRIP_H + ROW_GAP;
@@ -31,7 +31,7 @@ const ROW_GAP: f32 = 6.0;
 /// The room the Use a look menu takes at the strip's right end.
 const LOOK_MENU_W: f32 = 100.0;
 /// A marker's radius, and how close a click must land to pick it.
-pub(super) const MARKER_R: f32 = 11.0;
+pub(crate) const MARKER_R: f32 = 11.0;
 
 /// What the Water stage keeps between frames.
 #[derive(Default)]
@@ -124,6 +124,60 @@ struct PreviewWork {
     ended: std::sync::mpsc::Receiver<SolidField>,
 }
 
+/// The course a course as it will be is made of: the Water draft's, or the Sand draft's at the sand's
+/// own cell, as the sand feels it (Sand S2).
+#[derive(Clone)]
+enum CourseOf {
+    Water(Box<bpe_kit::things::water::draft::WaterSetup>),
+    Sand(Box<bpe_kit::things::sand::SandSetup>),
+}
+
+impl CourseOf {
+    /// The setup the scene's draft would play now.
+    fn now(studio: &Studio) -> Option<CourseOf> {
+        if studio.sand() {
+            let factor = studio.sand_run.setup.as_ref()?.factor;
+            let setup = bpe_kit::things::sand::SandSetup::of(&studio.scene, &studio.resolved, factor)?;
+            return Some(CourseOf::Sand(Box::new(setup)));
+        }
+        studio.water_draft.setup_of(&studio.scene, &studio.resolved).map(|s| CourseOf::Water(Box::new(s)))
+    }
+
+    fn print(&self) -> u64 {
+        match self {
+            CourseOf::Water(s) => s.print,
+            CourseOf::Sand(s) => s.print,
+        }
+    }
+
+    fn layout(&self) -> bpe_water::Layout {
+        match self {
+            CourseOf::Water(s) => s.layout(),
+            CourseOf::Sand(s) => s.layout(),
+        }
+    }
+
+    fn field_with(&self, mask: Option<&bpe_kit::modules::water::CarveMask>) -> SolidField {
+        match (self, mask) {
+            (CourseOf::Water(s), Some(mask)) => s.field_with(mask),
+            (CourseOf::Water(s), None) => s.field(),
+            (CourseOf::Sand(s), Some(mask)) => s.field_with(mask),
+            (CourseOf::Sand(s), None) => s.field(),
+        }
+    }
+}
+
+/// The print of the setup the scene's draft plays and the one its thread's body plays, for a Water
+/// or a Sand scene.
+fn draft_prints(studio: &Studio) -> (Option<u64>, Option<u64>) {
+    if studio.sand() {
+        let run = &studio.sand_run;
+        return (run.setup.as_ref().map(|s| s.print), run.job.as_ref().map(|j| j.plays()));
+    }
+    let draft = &studio.water_draft;
+    (draft.setup.as_ref().map(|s| s.print), draft.job.as_ref().map(|j| j.plays()))
+}
+
 /// The most nodes a course as it will be is worked out for on the editor's thread (about 2 ms):
 /// a finer grid is worked out on a thread of its own, and the stage shows the last one made.
 const PREVIEW_HERE: u64 = 150_000;
@@ -135,7 +189,7 @@ const BEHIND: u32 = 15;
 
 /// Where the all-rock words go: across the middle of the frame `seen`, kept `ROCK_INSET` in from
 /// its sides.
-pub(super) fn all_rock_rect(seen: Rect) -> Rect {
+pub(crate) fn all_rock_rect(seen: Rect) -> Rect {
     let width = (seen.width() - 2.0 * ROCK_INSET).max(40.0);
     Rect::from_center_size(seen.center(), vec2(width, 60.0))
 }
@@ -144,11 +198,30 @@ pub(super) fn all_rock_rect(seen: Rect) -> Rect {
 const ROCK_INSET: f32 = 16.0;
 
 /// The strip (`strip_h` high), the rail and the course's room inside `full`.
-fn rooms(full: Rect, strip_h: f32) -> (Rect, Rect, Rect) {
+pub(crate) fn rooms(full: Rect, strip_h: f32) -> (Rect, Rect, Rect) {
     let strip = Rect::from_min_size(full.min, vec2(full.width(), strip_h.max(LEAST_STRIP_H)));
     let rail = Rect::from_min_max(pos2(full.left(), strip.bottom()), pos2(full.left() + RAIL_W, full.bottom()));
     let room = Rect::from_min_max(pos2(rail.right(), strip.bottom()), full.max);
     (strip, rail, room)
+}
+
+/// Keeps the strip as tall as the most the tools have needed at its width (the tool in hand's row
+/// ending at `bottom`), two rows at least, and never changes it while a button is held.
+pub(crate) fn keep_strip(ui: &Ui, studio: &mut Studio, strip: Rect, bottom: f32) {
+    let need = (bottom - strip.top()).max(STRIP_H);
+    let held = ui.input(|i| i.pointer.any_down());
+    let ws = &mut studio.water_stage;
+    ws.strip_need = need;
+    if !held {
+        let same_width = (ws.strip_width - strip.width()).abs() <= 0.5;
+        let keep = if same_width { ws.strip_h } else { 0.0 };
+        let strip_h = keep.max(need).max(LEAST_STRIP_H);
+        ws.strip_width = strip.width();
+        if (strip_h - ws.strip_h.max(LEAST_STRIP_H)).abs() > 0.5 {
+            ws.strip_h = strip_h;
+            ui.ctx().request_repaint();
+        }
+    }
 }
 
 /// The course's size in world pixels, from the scene's Water card.
@@ -160,7 +233,7 @@ pub fn course_size(studio: &Studio) -> Vec2 {
 /// Zooms the whole course with the mouse wheel (or a pinch) about the pointer, pans it with the middle
 /// button or with Space held, and fits it again with a double middle-click (part 9d). Whether the
 /// view is being panned (the tools then leave the pointer alone).
-fn zoom_and_pan(ui: &Ui, response: &egui::Response, studio: &mut Studio, room: Rect) -> bool {
+pub(crate) fn zoom_and_pan(ui: &Ui, response: &egui::Response, studio: &mut Studio, room: Rect) -> bool {
     let course = course_size(studio);
     let (zoom, centre) = studio.water_stage.zoom.unwrap_or((1.0, Vec2::ZERO));
     let view = CourseView::fit_zoomed(room, course, zoom, centre);
@@ -240,7 +313,7 @@ pub(super) fn lamp_now(studio: &Studio, id: ThingId) -> Option<(bpe_kit::modules
 }
 
 /// The marker under the screen point, the one drawn last (on top) first.
-pub(super) fn marker_at(view: &CourseView, things: &[(ThingId, Vec2)], at: Pos2) -> Option<(ThingId, Vec2)> {
+pub(crate) fn marker_at(view: &CourseView, things: &[(ThingId, Vec2)], at: Pos2) -> Option<(ThingId, Vec2)> {
     things.iter().rev().copied().find(|(_, p)| view.to_screen(*p).distance(at) <= MARKER_R + 1.0)
 }
 
@@ -307,22 +380,9 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
     // while a button is held: picking a piece adds to the strip, and the course moving under a
     // drag would move the piece with it.)
     // (The strip keeps the most any tool has needed at this width, two rows at least, R5.)
-    let need = (bar.min_rect().bottom() - strip.top()).max(STRIP_H);
-    let held = ui.input(|i| i.pointer.any_down());
-    let ws = &mut studio.water_stage;
-    ws.strip_need = need;
-    if !held {
-        let same_width = (ws.strip_width - strip.width()).abs() <= 0.5;
-        let keep = if same_width { ws.strip_h } else { 0.0 };
-        let strip_h = keep.max(need).max(LEAST_STRIP_H);
-        ws.strip_width = strip.width();
-        if (strip_h - ws.strip_h.max(LEAST_STRIP_H)).abs() > 0.5 {
-            ws.strip_h = strip_h;
-            ui.ctx().request_repaint();
-        }
-    }
+    keep_strip(ui, studio, strip, bar.min_rect().bottom());
 
-    rail::show(ui, rail, &mut studio.water_stage.tool);
+    rail::show(ui, rail, &mut studio.water_stage.tool, Tool::of(studio.scene.sim));
     let tool = studio.water_stage.tool;
 
     let response = ui.allocate_rect(room, Sense::click_and_drag());
@@ -519,7 +579,7 @@ pub(crate) fn pill(ui: &Ui, painter: &egui::Painter, at: Pos2, words: String) {
 /// again only when the stroke or the scene's physics changes. A moved or moulded course is kept
 /// once it is let go until the draft plays it, so the piece never jumps back meanwhile; a stroke's
 /// is let go with it (the carving's own rule).
-fn update_preview(studio: &mut Studio, ctx: &egui::Context) {
+pub(crate) fn update_preview(studio: &mut Studio, ctx: &egui::Context) {
     let stage = &mut studio.water_stage;
     // (One worked out meanwhile is shown, even if the stroke has gone on since: the next starts now.)
     if let Some(work) = &stage.preview_work {
@@ -539,10 +599,10 @@ fn update_preview(studio: &mut Studio, ctx: &egui::Context) {
         if stage.preview_work.as_ref().is_some_and(|work| !work.moulded) {
             stage.preview_work = None;
         }
-        let draft = &studio.water_draft;
+        let (wanted, plays) = draft_prints(studio);
         let keep = studio.water_stage.preview.as_ref().is_some_and(|p| {
-            let played = draft.job.as_ref().is_none_or(|job| job.plays() == p.print);
-            let coming = studio.runs_due.is_some() || draft.setup.as_ref().is_some_and(|s| s.print == p.print);
+            let played = plays.is_none_or(|plays| plays == p.print);
+            let coming = studio.runs_due.is_some() || wanted == Some(p.print);
             p.moulded && !played && coming
         });
         if !keep && studio.water_stage.preview.take().is_some() {
@@ -550,10 +610,10 @@ fn update_preview(studio: &mut Studio, ctx: &egui::Context) {
         }
         return;
     }
-    let Some(setup) = studio.water_draft.setup_of(&studio.scene, &studio.resolved) else { return };
+    let Some(setup) = CourseOf::now(studio) else { return };
     let stroke = studio.water_stage.field_version;
     let stage = &mut studio.water_stage;
-    if stage.preview.as_ref().is_some_and(|p| p.stroke == stroke && p.print == setup.print)
+    if stage.preview.as_ref().is_some_and(|p| p.stroke == stroke && p.print == setup.print())
         || stage.preview_work.is_some()
     {
         return;
@@ -561,22 +621,15 @@ fn update_preview(studio: &mut Studio, ctx: &egui::Context) {
     let moulded = moulding && !painting;
     let layout = setup.layout();
     if u64::from(layout.cols) * u64::from(layout.rows) <= PREVIEW_HERE {
-        let field = match &stage.painting {
-            Some(painting) => setup.field_with(painting.mask()),
-            None => setup.field(),
-        };
-        stage.preview = Some(Preview { stroke, print: setup.print, moulded, field });
+        let field = setup.field_with(stage.painting.as_ref().map(|p| p.mask()));
+        stage.preview = Some(Preview { stroke, print: setup.print(), moulded, field });
         stage.preview_version += 1;
         return;
     }
-    let (print, mask) = (setup.print, stage.painting.as_ref().map(|p| p.mask().clone()));
+    let (print, mask) = (setup.print(), stage.painting.as_ref().map(|p| p.mask().clone()));
     let (send, ended) = std::sync::mpsc::channel();
-    let worked = std::thread::Builder::new().name("water preview".into()).spawn(move || {
-        let field = match mask {
-            Some(mask) => setup.field_with(&mask),
-            None => setup.field(),
-        };
-        let _ = send.send(field);
+    let worked = std::thread::Builder::new().name("course preview".into()).spawn(move || {
+        let _ = send.send(setup.field_with(mask.as_ref()));
     });
     if worked.is_ok() {
         stage.preview_work = Some(PreviewWork { stroke, print, moulded, ended });
@@ -661,18 +714,7 @@ fn place(studio: &mut Studio, kind: &'static str, at: Vec2) {
 fn paint(ui: &Ui, studio: &Studio, view: &CourseView, room: Rect, shown: bool) {
     // (In the Shot view only the shot, and on a zoomed course only the room: the course reaches past it.)
     let painter = ui.painter_at(if view.shot.is_some() { room.intersect(view.seen_rect()) } else { room });
-    if !shown {
-        painter.rect_filled(view.seen_rect(), 0.0, style::GROUND);
-    }
-    let soft = Stroke::new(1.0, style::LINE_SOFT);
-    let (wide, tall) = ((view.size.x / SCREEN.x).round() as u32, (view.size.y / SCREEN.y).round() as u32);
-    for i in 1..wide {
-        painter.vline(view.rect.left() + view.rect.width() * i as f32 / wide as f32, view.rect.y_range(), soft);
-    }
-    for i in 1..tall {
-        painter.hline(view.rect.x_range(), view.rect.top() + view.rect.height() * i as f32 / tall as f32, soft);
-    }
-    painter.rect_stroke(view.rect, 0.0, Stroke::new(1.0, style::LINE), egui::StrokeKind::Outside);
+    paint_course(&painter, view, shown);
 
     let small = egui::TextStyle::Small.resolve(ui.style());
     // (The Shot view is the shot.)
@@ -708,6 +750,23 @@ fn paint(ui: &Ui, studio: &Studio, view: &CourseView, room: Rect, shown: bool) {
             force_marks(&painter, studio, view, id, place, ink);
         }
     }
+}
+
+/// The course's outline with a line between its screens; the flat ground under it where no picture
+/// is (`shown` false).
+pub(crate) fn paint_course(painter: &egui::Painter, view: &CourseView, shown: bool) {
+    if !shown {
+        painter.rect_filled(view.seen_rect(), 0.0, style::GROUND);
+    }
+    let soft = Stroke::new(1.0, style::LINE_SOFT);
+    let (wide, tall) = ((view.size.x / SCREEN.x).round() as u32, (view.size.y / SCREEN.y).round() as u32);
+    for i in 1..wide {
+        painter.vline(view.rect.left() + view.rect.width() * i as f32 / wide as f32, view.rect.y_range(), soft);
+    }
+    for i in 1..tall {
+        painter.hline(view.rect.x_range(), view.rect.top() + view.rect.height() * i as f32 / tall as f32, soft);
+    }
+    painter.rect_stroke(view.rect, 0.0, Stroke::new(1.0, style::LINE), egui::StrokeKind::Outside);
 }
 
 /// A Drain's or Leak's reach as a circle, or the edges of the course an Edge drain runs along as
@@ -924,6 +983,18 @@ fn camera_shot(studio: &Studio, view: &CourseView) -> Option<Rect> {
     let (centre, shot) = super::follow::shot_at(studio);
     let size = shot * view.scale();
     Some(Rect::from_center_size(view.to_screen(centre), vec2(size.x, size.y)))
+}
+
+impl WaterStage {
+    /// The course as it will be, for the picture (`None`: the body's own).
+    pub(crate) fn rock(&self) -> Rock<'_> {
+        Rock { version: self.preview_version, preview: self.preview.as_ref().map(|p| &p.field) }
+    }
+
+    /// The strip's height to lay the stage out with.
+    pub(crate) fn strip_height(&self) -> f32 {
+        self.strip_h
+    }
 }
 
 #[cfg(test)]

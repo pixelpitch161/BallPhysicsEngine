@@ -6,7 +6,10 @@ pub mod auto;
 pub mod draft;
 pub mod picture;
 pub mod stage;
+pub mod tools;
 
+#[cfg(test)]
+mod stage_tests;
 #[cfg(test)]
 mod tests;
 
@@ -30,12 +33,14 @@ pub struct SandStage {
     /// Whether the pointer was over the course last frame: Space held there pans with a drag
     /// (`app/shortcuts.rs`, as over Water's course).
     pub(crate) over_course: bool,
+    /// The area being drawn with the Fill tool (world points, the press first).
+    pub(crate) area: Option<Vec<glam::Vec2>>,
 }
 
 impl SandStage {
     /// The stage for a scene just opened: what was being dragged goes.
     pub fn for_new_scene(&mut self) {
-        self.over_course = false;
+        *self = SandStage::default();
     }
 }
 
@@ -43,6 +48,15 @@ impl Studio {
     /// Whether the open scene is a Sand scene.
     pub fn sand(&self) -> bool {
         self.scene.sim == bpe_core::SimKind::Sand
+    }
+
+    /// The course the stage's course tools snap to and pick on: the Water draft's in a Water scene,
+    /// the Sand draft's course in a Sand scene.
+    pub fn course_setup(&self) -> Option<&bpe_kit::things::water::draft::WaterSetup> {
+        match self.scene.sim {
+            bpe_core::SimKind::Sand => self.sand_run.setup.as_ref().map(|s| s.course.as_ref()),
+            _ => self.water_draft.setup.as_deref(),
+        }
     }
 }
 

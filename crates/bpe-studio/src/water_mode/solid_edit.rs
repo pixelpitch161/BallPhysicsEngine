@@ -99,7 +99,7 @@ impl Handles {
 
 /// The top-most Piece or Wall whose body is under screen point `at`.
 pub fn body_at(studio: &Studio, view: &CourseView, at: Pos2) -> Option<ThingId> {
-    studio.water_draft.setup.as_deref()?.solid_at(view.to_world(at), BODY_REACH / view.scale())
+    studio.course_setup()?.solid_at(view.to_world(at), BODY_REACH / view.scale())
 }
 
 /// Where solid `id` lands when dragged to `want`: moved so its corner nearest another solid's
@@ -108,7 +108,7 @@ pub fn body_at(studio: &Studio, view: &CourseView, at: Pos2) -> Option<ThingId> 
 fn landing(studio: &Studio, view: &CourseView, id: ThingId, want: Vec2, alt: bool) -> Vec2 {
     let Some(solid) = solid_of(studio, id) else { return want };
     let moved = |p: Vec2| p - solid.at + want;
-    if !alt && let Some(setup) = studio.water_draft.setup.as_deref() {
+    if !alt && let Some(setup) = studio.course_setup() {
         let mine: Vec<Vec2> = solid.corners().into_iter().map(moved).collect();
         if let Some((m, t)) = nearest_pair(&mine, &setup.snap_points(Some(id)), SNAP_REACH / view.scale()) {
             return want + (t - m);
@@ -128,7 +128,7 @@ fn landing(studio: &Studio, view: &CourseView, id: ThingId, want: Vec2, alt: boo
 /// snapping on). Alt held turns both off.
 fn point_landing(studio: &Studio, view: &CourseView, id: ThingId, want: Vec2, alt: bool) -> Vec2 {
     if !alt
-        && let Some(setup) = studio.water_draft.setup.as_deref()
+        && let Some(setup) = studio.course_setup()
         && let Some((_, t)) = nearest_pair(&[want], &setup.snap_points(Some(id)), SNAP_REACH / view.scale())
     {
         return t;

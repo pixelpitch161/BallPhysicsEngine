@@ -167,7 +167,7 @@ pub fn landing(
     except: Option<ThingId>,
 ) -> Vec2 {
     if !alt
-        && let Some(setup) = studio.water_draft.setup.as_deref()
+        && let Some(setup) = studio.course_setup()
         && let Some(snapped) = snap_piece(setup, except, shape, at, turn, SNAP_REACH / view.scale())
     {
         return snapped;

@@ -52,7 +52,7 @@ pub fn strip(ui: &mut Ui, brush: &mut PenBrush) {
 /// both off.
 pub fn landing(studio: &Studio, view: &CourseView, at: Vec2, alt: bool) -> Vec2 {
     if !alt {
-        let mut theirs = studio.water_draft.setup.as_deref().map(|s| s.snap_points(None)).unwrap_or_default();
+        let mut theirs = studio.course_setup().map(|s| s.snap_points(None)).unwrap_or_default();
         theirs.extend(studio.water_stage.line.as_ref().and_then(|l| l.first()).copied());
         if let Some((_, to)) = nearest_pair(&[at], &theirs, SNAP_REACH / view.scale()) {
             return to;
