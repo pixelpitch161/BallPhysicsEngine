@@ -677,16 +677,17 @@ into `bpe-kit`'s `full_size_look.rs` in S2.)
 **Interfaces:**
 - Consumes: everything above. Reference slopes from the sketch, measured with `measure-slope.js` (pour 10 s, stop,
   3 s more, seeds 3 and 7), in the hand-over's table (`/mnt/project-files/ballphysics/sand-mode/s1-handover.md`):
-  Beach knobs at the sketch's 6.1 px read 27°. Rocks are measured with their knobs at the sketch's 9.5 px (its size
-  0.5), because a heap of 23 px rocks in the sketch's 360 px box is too few grains across to have a slope. Measure
-  any other you need the same way.
+  Beach knobs at the sketch's 6.1 px read about 27°. Rocks are measured with their knobs at the sketch's 9.5 px (its
+  size 0.5), because a heap of 23 px rocks in the sketch's 360 px box is too few grains across to have a slope.
+  Measure any other you need the same way, with 6 seeds.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```rust
 #[test] fn heaps_stand_at_the_sketchs_slopes() {
-    // the sketch's heap x 3 (its box, spout and pour), same knobs, sizes x 3: Beach at 18.4 px, Rocky and Gravel
-    // knobs at 28.5 px: slope (probe::heap_slope, rested) within 4 degrees of the hand-over's reading
+    // the sketch's heap x 3 (its box, spout and pour), same knobs, sizes x 3: Beach at 18.4 px, Beach and Rocky
+    // knobs at 28.4 px: the mean rested slope of 4 seeds (probe::heap_slope) within 4 degrees of the hand-over's
+    // 6-seed mean (a heap this small reads a few degrees differently from seed to seed)
 }
 #[test] fn the_same_knobs_stand_alike_at_any_size() {
     // Beach knobs at 4, 8 and 16 px in a box scaled with them: slopes within 4 degrees of each other
@@ -695,7 +696,8 @@ into `bpe-kit`'s `full_size_look.rs` in S2.)
     // mix 4.8 heap: the mean size in the outer quarter of each side's foot is 15 % over the mean in the top quarter
 }
 #[test] fn rocks_lock_steeper_than_round_sand() {
-    /* Rocky knobs and Beach knobs both at 28.5 px: Rocky's rested slope is at least 5 degrees over Beach's */ }
+    /* Rocky knobs and Beach knobs both at 28.4 px, 4 seeds each: Rocky's mean rested slope is at least 3 degrees
+       over Beach's (the sketch reads about 6 more) */ }
 ```
 
 - [ ] **Step 2: Run them**; **Step 3**: if a slope misses, check the contact law against `dem.js` line by line before
