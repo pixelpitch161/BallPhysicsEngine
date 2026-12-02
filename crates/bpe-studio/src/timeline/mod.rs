@@ -277,10 +277,12 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     let mut spots: Vec<(Address, usize, Pos2)> = Vec::new();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
+        // (A Water scene has no hits to show: no Hits lane, R5.)
         if studio.water() {
             final_lane(ui, studio, &ruler);
+        } else {
+            hits_lane(ui, studio, &ruler, &mut timeline.hit_ticks);
         }
-        hits_lane(ui, studio, &ruler, &mut timeline.hit_ticks);
         song_lane(ui, studio, &ruler);
         if !studio.scene.rules.is_empty() {
             rules_lane(ui, studio, &ruler);
@@ -1357,6 +1359,27 @@ mod tests {
             .build_ui_state(|ui, s: &mut Studio| show(ui, s), studio);
         h.run();
         h
+    }
+
+    #[test]
+    fn a_water_scenes_timeline_has_no_hits_lane() {
+        let build = |studio: Studio| {
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1000.0, 400.0))
+                .with_step_dt(1.0 / 60.0)
+                .with_max_steps(60)
+                .allow_missing_glyphs()
+                .with_context_setup(crate::style::apply)
+                .build_ui_state(|ui, s: &mut Studio| show(ui, s), studio);
+            h.run();
+            h
+        };
+        let h = build(Studio::headless_water());
+        let has = |h: &Harness<'_, Studio>, label: &str| h.query_all_by_label(label).next().is_some();
+        assert!(!has(&h, "Hits"), "no hits in a Water scene (R5)");
+        assert!(h.query_all_by_label_contains("Final lane").next().is_some(), "its Final lane");
+        let h = build(Studio::headless());
+        assert!(has(&h, "Hits"));
     }
 
     fn press_drag_release(h: &mut Harness<'_, Studio>, from: Pos2, to: Pos2) {

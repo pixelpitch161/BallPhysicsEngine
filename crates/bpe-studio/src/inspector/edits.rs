@@ -83,6 +83,9 @@ pub(crate) enum Edit {
     /// The Light card's Ambient to 0.25 (a key at the playhead when it has keys), so a Water Lamp
     /// shows, as an undo step of its own (R3, F4).
     DimTheRoom,
+    /// A ready-made flow's Width, Speed and Rate put on every selected Water Pour (keys at the
+    /// playhead where keyed), as an undo step of its own (Water review fixes R5).
+    PourPreset(bpe_kit::modules::water::PourPreset),
 }
 
 /// Where thing `id`'s Picture setting is: `None` for its own, else the first of its cards that has
@@ -170,7 +173,14 @@ pub(super) fn apply(
                     if no_vary_here(scene, &a) {
                         continue;
                     }
+                    // (A Water scene's Length: the pours that ran to its end still do, R5.)
+                    let end = (t == ThingId::ROOT && key == "duration" && scene.sim == bpe_core::SimKind::Water)
+                        .then(|| scene.value_at_time(reg, &a, time))
+                        .flatten();
                     let set = set_or_key(scene, reg, &a, value.clone(), time, &mut inspector.keyed_edit);
+                    if set && let (Some(Value::Number(old)), Value::Number(new)) = (end, &value) {
+                        bpe_kit::things::water::pours_follow_end(scene, reg, old, *new);
+                    }
                     any |= set;
                     if set {
                         any |= shape_afresh(scene, t, &key);
@@ -220,6 +230,21 @@ pub(super) fn apply(
                 let mut any = false;
                 for t in reached(scene, selected, id, None) {
                     any |= bpe_kit::modules::water::apply_liquid(scene, reg, t, liquid);
+                }
+                inspector.own_step |= any;
+                any
+            }
+            Edit::PourPreset(preset) => {
+                let (width, speed, rate) = preset.numbers();
+                let mut any = false;
+                for t in reached(scene, selected, id, Some(SlotId::Main)) {
+                    if scene.things.get(&t).is_none_or(|th| th.kind != bpe_kit::things::water::POUR) {
+                        continue;
+                    }
+                    for (key, n) in [("width", width), ("speed", speed), ("rate", rate)] {
+                        let a = Address::on(t, SlotId::Main, key);
+                        any |= set_or_key(scene, reg, &a, Value::Number(n.into()), time, &mut inspector.keyed_edit);
+                    }
                 }
                 inspector.own_step |= any;
                 any

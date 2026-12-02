@@ -49,8 +49,11 @@ pub(crate) fn controls(ui: &mut Ui, studio: &mut Studio) {
             studio.looping = !studio.looping;
         }
         looped.labelled_by(label.id).on_hover_text("Start again from the beginning at the end");
-        ui.add_space(12.0);
-        listening(ui, studio);
+        // (A Water scene makes no sound: no speaker or volume, R5.)
+        if !studio.water() {
+            ui.add_space(12.0);
+            listening(ui, studio);
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let hint = "Lanes are grouped under the thing they belong to";
             ui.label(RichText::new(hint).small().color(style::MUTED));

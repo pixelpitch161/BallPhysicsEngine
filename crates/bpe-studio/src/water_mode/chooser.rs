@@ -216,8 +216,8 @@ fn look_page(ui: &mut Ui, chooser: &mut Chooser) -> Option<ChooserOutcome> {
     ui.heading("New Water scene");
     ui.label(
         RichText::new(
-            "Pick a look to start from, or Plain. For now this only remembers your pick: the looks themselves \
-             arrive in a later update, and you can change everything afterwards.",
+            "Pick a look and a room to start from. You can change everything afterwards: Use a look on the \
+             stage swaps the look, and Carve reshapes the course.",
         )
         .color(style::MUTED),
     );

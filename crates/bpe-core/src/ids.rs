@@ -181,9 +181,13 @@ impl SlotId {
 
     /// Whether the inspector lists this slot's card with the others. The sound, the mixer and the
     /// grade have panels of their own; Trail and Particles are kept only for the test scenes' old
-    /// cards.
+    /// cards; a Water Liquid's Heat card does nothing until heat is built (Water review fixes R5), so
+    /// it isn't offered, and one a saved scene has is kept but not shown.
     pub fn in_card_list(self) -> bool {
-        !matches!(self, SlotId::Sound | SlotId::Mixer | SlotId::Grade | SlotId::Trail | SlotId::Particles)
+        !matches!(
+            self,
+            SlotId::Sound | SlotId::Mixer | SlotId::Grade | SlotId::Trail | SlotId::Particles | SlotId::Heat
+        )
     }
 }
 

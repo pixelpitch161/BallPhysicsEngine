@@ -120,6 +120,8 @@ mod tests;
 /// A Water Liquid's Use a liquid menu.
 mod use_liquid;
 mod water_lamp;
+/// A Water Pour's flow presets.
+mod water_pour;
 
 use edits::*;
 pub(crate) use edits::{Edit, clear_keys, set_or_key};
@@ -294,6 +296,9 @@ pub fn show(
         }
         if thing.kind == bpe_kit::things::water::LAMP {
             water_lamp::notes(ui, (scene, reg, resolved), id, time, &mut edits);
+        }
+        if thing.kind == bpe_kit::things::water::POUR {
+            water_pour::presets(ui, (scene, reg), id, time, &mut edits);
         }
         ui.add_space(6.0);
 

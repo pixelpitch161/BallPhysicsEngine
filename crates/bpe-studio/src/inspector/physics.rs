@@ -47,7 +47,8 @@ pub(super) fn physics_card(
             let Some(card_now) = cx.thing.slots.get(&slot) else { continue };
             // Each slot has one kind today; a second would need a Type menu here.
             debug_assert!(reg.kinds_fitting(slot, kind).count() <= 1, "{slot:?} needs a Type menu in Physics");
-            slot_grid(ui, inspector, cx, slot, &card_now.kind, edits);
+            // (Inside the Physics card, Motion's and Bounce's headings name them.)
+            slot_grid(ui, inspector, cx, slot, &card_now.kind, None, edits);
         }
     });
 }
