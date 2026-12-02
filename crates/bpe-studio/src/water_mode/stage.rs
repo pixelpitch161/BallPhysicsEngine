@@ -21,8 +21,13 @@ use bpe_water::draw::look::{Look, Quality};
 use eframe::egui::{self, Align2, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use glam::Vec2;
 
-/// The strip's height.
+/// The strip's height a row.
 const STRIP_H: f32 = 32.0;
+/// The least the strip shows, whatever tool is in hand: two rows and the gap between them (R5), so
+/// it doesn't jump as tools with more or fewer controls are picked.
+const LEAST_STRIP_H: f32 = 2.0 * STRIP_H + ROW_GAP;
+/// The gap egui leaves between a wrapped strip's rows (the Design System's item spacing).
+const ROW_GAP: f32 = 6.0;
 /// The room the Use a look menu takes at the strip's right end.
 const LOOK_MENU_W: f32 = 100.0;
 /// A marker's radius, and how close a click must land to pick it.
@@ -39,8 +44,12 @@ pub struct WaterStage {
     /// Goes up whenever the carve stroke being painted changes (or is let go or dropped), so the
     /// picture shows its rock.
     pub field_version: u64,
-    /// The strip's height last frame (it grows to more rows when the stage is too narrow).
+    /// The strip's height (at least two rows; more when a tool has needed more at this width, and
+    /// it doesn't shrink back until the width changes), the width it was made for, and the height
+    /// the tool in hand needed last frame.
     strip_h: f32,
+    strip_width: f32,
+    strip_need: f32,
     /// The course as it will be, being worked out on a thread of its own (at a fine draft cell it
     /// takes longer than a frame; Water fixes R1).
     preview_work: Option<PreviewWork>,
@@ -82,6 +91,8 @@ pub struct WaterStage {
     /// the light changes), and the picked lamp's handle being dragged.
     pub held: Option<super::held::Held>,
     pub(super) lamp_grab: Option<super::lamp_handles::LampGrab>,
+    /// The picked Pour's, Drain's or Force's handle being dragged (R5).
+    pub(super) place_grab: Option<super::place_handles::PlaceGrab>,
 }
 
 /// What the Water stage shows (decision 44).
@@ -122,9 +133,19 @@ pub const ALL_ROCK: &str = "The course is solid rock. Pick Carve and paint to di
 /// How far (frames) the draft may lag the playhead before the stage says it is working.
 const BEHIND: u32 = 15;
 
+/// Where the all-rock words go: across the middle of the frame `seen`, kept `ROCK_INSET` in from
+/// its sides.
+pub(super) fn all_rock_rect(seen: Rect) -> Rect {
+    let width = (seen.width() - 2.0 * ROCK_INSET).max(40.0);
+    Rect::from_center_size(seen.center(), vec2(width, 60.0))
+}
+
+/// How far the all-rock words keep from the frame's sides (screen points).
+const ROCK_INSET: f32 = 16.0;
+
 /// The strip (`strip_h` high), the rail and the course's room inside `full`.
 fn rooms(full: Rect, strip_h: f32) -> (Rect, Rect, Rect) {
-    let strip = Rect::from_min_size(full.min, vec2(full.width(), strip_h.max(STRIP_H)));
+    let strip = Rect::from_min_size(full.min, vec2(full.width(), strip_h.max(LEAST_STRIP_H)));
     let rail = Rect::from_min_max(pos2(full.left(), strip.bottom()), pos2(full.left() + RAIL_W, full.bottom()));
     let room = Rect::from_min_max(pos2(rail.right(), strip.bottom()), full.max);
     (strip, rail, room)
@@ -285,11 +306,20 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
     // (Each row is a strip's height: the first fills the strip, and the rest wrap below it. Never
     // while a button is held: picking a piece adds to the strip, and the course moving under a
     // drag would move the piece with it.)
-    let strip_h = (bar.min_rect().bottom() - strip.top()).max(STRIP_H);
+    // (The strip keeps the most any tool has needed at this width, two rows at least, R5.)
+    let need = (bar.min_rect().bottom() - strip.top()).max(STRIP_H);
     let held = ui.input(|i| i.pointer.any_down());
-    if (strip_h - studio.water_stage.strip_h.max(STRIP_H)).abs() > 0.5 && !held {
-        studio.water_stage.strip_h = strip_h;
-        ui.ctx().request_repaint();
+    let ws = &mut studio.water_stage;
+    ws.strip_need = need;
+    if !held {
+        let same_width = (ws.strip_width - strip.width()).abs() <= 0.5;
+        let keep = if same_width { ws.strip_h } else { 0.0 };
+        let strip_h = keep.max(need).max(LEAST_STRIP_H);
+        ws.strip_width = strip.width();
+        if (strip_h - ws.strip_h.max(LEAST_STRIP_H)).abs() > 0.5 {
+            ws.strip_h = strip_h;
+            ui.ctx().request_repaint();
+        }
     }
 
     rail::show(ui, rail, &mut studio.water_stage.tool);
@@ -349,6 +379,7 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
     super::solid_edit::paint(ui, studio, &view, room, tool == Tool::Select);
     if tool == Tool::Select {
         super::lamp_handles::paint(ui, studio, &view, room);
+        super::place_handles::paint(ui, studio, &view, room);
     }
     if tool == Tool::CameraPath {
         super::camera_tool::paint(ui, studio, &view, room);
@@ -365,11 +396,14 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
         _ => {}
     }
     if water::carving_of(&studio.scene).list.is_empty() {
-        // (A label that senses nothing, so the stage under it still takes the clicks.)
+        // (A label that senses nothing, so the stage under it still takes the clicks; centred and
+        // kept inside the frame, R5.)
         let words = egui::Label::new(RichText::new(ALL_ROCK).color(style::MUTED)).selectable(false);
-        let seen = view.seen_rect();
-        let at = Rect::from_center_size(seen.center(), vec2(seen.width().max(40.0), 40.0));
-        ui.put(at, words.wrap());
+        // (Not `put`: its layout justifies the lines out to the edges.)
+        let centred = egui::Layout::top_down(egui::Align::Center);
+        let mut words_ui =
+            ui.new_child(egui::UiBuilder::new().max_rect(all_rock_rect(view.seen_rect())).layout(centred));
+        words_ui.add(words.wrap());
     }
 }
 
@@ -602,6 +636,8 @@ fn place(studio: &mut Studio, kind: &'static str, at: Vec2) {
             if let Some(thing) = studio.scene.things.get_mut(&id) {
                 thing.transform.position = at;
             }
+            // (A Pour starts as a Hose that runs to the scene's end, R5.)
+            water::start_by_hand(&mut studio.scene, &studio.kit.registry, id);
             // The first pour brings a Liquid to pour (in the same undo step).
             let has_liquid = studio.scene.things.values().any(|t| t.kind == water::LIQUID);
             if kind == water::POUR
@@ -685,10 +721,12 @@ fn drain_marks(
     ink: egui::Color32,
 ) {
     use bpe_kit::modules::water::{CourseEdge, DrainCard, DrainKind};
-    let Some(card) = studio.resolved.things.get(&id).and_then(|t| t.slots.get(&SlotId::Main)) else { return };
-    let drain = DrainCard::from_params(&card.params);
+    // (At the playhead, with its keyframes, as its handle reads it.)
+    let Some(drain) = water::draft::card_at::<DrainCard>(&studio.scene, &studio.resolved, id, studio.time) else {
+        return;
+    };
     if drain.kind != DrainKind::EdgeOfTheCourse {
-        let r = (drain.radius.max(0.0) * view.scale()).max(MARKER_R + 3.0);
+        let r = (drain.radius.max(0.0) * view.scale()).max(super::place_handles::DRAIN_LEAST);
         painter.circle_stroke(view.to_screen(place), r, Stroke::new(1.0, ink));
         return;
     }
@@ -738,7 +776,7 @@ fn force_marks(
     };
     match force.kind {
         ForceKind::Magnet | ForceKind::Whirlpool => {
-            let r = (force.reach.max(0.0) * view.scale()).max(MARKER_R + 6.0);
+            let r = (force.reach.max(0.0) * view.scale()).max(super::place_handles::FORCE_LEAST);
             painter.circle_stroke(at, r, Stroke::new(1.0, style::LINE_SOFT));
             if force.kind == ForceKind::Magnet && force.spikes > 0 {
                 let n = force.spikes.min(64);
@@ -756,10 +794,11 @@ fn force_marks(
             }
         }
         ForceKind::Wind => {
-            let way = way_at(force.aim.to_radians()) * if force.strength < 0.0 { -1.0 } else { 1.0 };
+            let way = super::place_handles::wind_way(&force);
             for i in [-1.0, 0.0, 1.0] {
-                let from = at + way.rot90() * (22.0 * i) - way * 18.0 + way * (MARKER_R + 22.0);
-                let tip = from + way * 36.0;
+                // (The middle arrow ends where its Aim handle is.)
+                let tip = at + way.rot90() * (22.0 * i) + way * super::place_handles::WIND_TIP;
+                let from = tip - way * 36.0;
                 painter.line_segment([from, tip], line);
                 head(tip, way);
             }
@@ -848,35 +887,35 @@ fn pour_marks(
     place: Vec2,
     ink: egui::Color32,
 ) {
-    let Some(card) = studio.resolved.things.get(&id).and_then(|t| t.slots.get(&SlotId::Main)) else { return };
-    let pour = bpe_kit::modules::water::PourCard::from_params(&card.params);
+    use super::place_handles::{DRAIN_LEAST, MOUTH_OFF, arrow, stream};
+    use bpe_kit::modules::water::{PourCard, PourKind};
+    // (At the playhead, with its keyframes, as its handles read it.)
+    let Some(pour) = water::draft::card_at::<PourCard>(&studio.scene, &studio.resolved, id, studio.time) else {
+        return;
+    };
     let line = Stroke::new(1.0, ink);
     let at = view.to_screen(place);
-    if pour.kind == bpe_kit::modules::water::PourKind::FillAtTheStart {
+    if pour.kind == PourKind::FillAtTheStart {
         let size = pour.fill_size.max(Vec2::ZERO) * view.scale();
         painter.rect_stroke(Rect::from_center_size(at, vec2(size.x, size.y)), 0.0, line, egui::StrokeKind::Middle);
         return;
     }
     let (sin, cos) = pour.aim.to_radians().sin_cos();
     let way = vec2(cos, sin);
-    let tip = at + way * (MARKER_R + 40.0);
+    // (Its length is its Speed, R5.)
+    let tip = at + way * (MARKER_R + arrow(pour.speed).1);
     painter.line_segment([at + way * MARKER_R, tip], line);
     painter.line_segment([tip, tip - way * 7.0 + way.rot90() * 4.0], line);
     painter.line_segment([tip, tip - way * 7.0 - way.rot90() * 4.0], line);
-    use bpe_kit::modules::water::PourKind;
-    let width = match pour.kind {
-        PourKind::Tap => pour.rate * pour.width,
-        PourKind::Rain => pour.width,
-        PourKind::Burst => {
-            let r = (pour.burst_size.max(0.0) * view.scale() / 2.0).max(MARKER_R + 3.0);
-            painter.circle_stroke(at, r, line);
-            return;
-        }
-        PourKind::Drip | PourKind::FillAtTheStart => return,
-    };
+    if pour.kind == PourKind::Burst {
+        let r = (pour.burst_size.max(0.0) * view.scale() / 2.0).max(DRAIN_LEAST);
+        painter.circle_stroke(at, r, line);
+        return;
+    }
+    let Some((width, _)) = stream(&pour) else { return };
     let half = (width.max(0.0) * view.scale() / 2.0).max(3.0);
     let across = way.rot90() * half;
-    painter.line_segment([at + way * (MARKER_R + 3.0) - across, at + way * (MARKER_R + 3.0) + across], line);
+    painter.line_segment([at + way * MOUTH_OFF - across, at + way * MOUTH_OFF + across], line);
 }
 
 /// The camera's 9:16 shot on screen at the playhead (where it follows the water to, with Follow on).
@@ -894,8 +933,13 @@ pub(crate) fn rooms_for_tests(full: Rect) -> (Rect, Rect, Rect) {
 
 #[cfg(test)]
 impl WaterStage {
-    /// How many rows the strip took last frame.
+    /// How many rows the tool in hand needed last frame.
     pub(crate) fn strip_rows(&self) -> u32 {
-        (self.strip_h.max(STRIP_H) / STRIP_H).round() as u32
+        (self.strip_need.max(STRIP_H) / STRIP_H).round() as u32
+    }
+
+    /// How tall the strip shows (screen points).
+    pub(crate) fn strip_shown(&self) -> f32 {
+        self.strip_h.max(LEAST_STRIP_H)
     }
 }

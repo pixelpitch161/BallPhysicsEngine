@@ -433,6 +433,8 @@ pub fn show(
                 bpe_kit::add_thing(scene, reg, kind, parent)
             };
             if let Ok(id) = added {
+                // (A Water Pour starts as a Hose that runs to the scene's end, R5.)
+                bpe_kit::things::water::start_by_hand(scene, reg, id);
                 selection.set(id);
                 out.edited = true;
                 out.added = Some(id);
