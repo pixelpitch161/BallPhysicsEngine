@@ -252,9 +252,10 @@ impl Default for ColourCard {
 }
 
 impl ColourCard {
-    /// The drift the engine is given: none on Natural, whose colours don't follow levels.
+    /// The drift the engine is given, whatever the colours: the take keeps every grain's level, so
+    /// changing Colours (even from Natural, whose tones don't follow levels) only changes the look.
     pub fn drift_used(&self) -> f32 {
-        if self.colours == SandColours::Natural || !self.drift.is_finite() { 0.0 } else { self.drift.max(0.0) }
+        if self.drift.is_finite() { self.drift.max(0.0) } else { 0.0 }
     }
 }
 

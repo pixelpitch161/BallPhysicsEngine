@@ -9,6 +9,13 @@ use bpe_core::{Registry, Scene, SettingDef, SimKind, SlotId, ThingId, ThingKind,
 use crate::modules::sand::WORLD;
 use crate::things::water as course;
 
+pub mod field;
+pub mod neck;
+pub mod setup;
+
+pub use neck::{most_factor, narrowest_neck};
+pub use setup::{IN_ROCK, NO_FILL_SAND, NO_SAND, SandSetup, SpoutSetup, TOO_MANY_SANDS};
+
 /// One kind of sand.
 pub const SAND: &str = "sand";
 /// Where sand pours in.

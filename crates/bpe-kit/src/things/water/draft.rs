@@ -120,7 +120,7 @@ impl Keyed {
     }
 
     /// Adds the settings named in `keys` (all of them when `None`) and their keyframes to `h`.
-    fn hash_into(&self, keys: Option<&[&str]>, h: &mut DefaultHasher) {
+    pub(crate) fn hash_into(&self, keys: Option<&[&str]>, h: &mut DefaultHasher) {
         let wanted = |k: &str| keys.is_none_or(|keys| keys.contains(&k));
         for (k, v) in self.params.0.iter().filter(|(k, _)| wanted(k)) {
             format!("{k}={v:?}").hash(h);
