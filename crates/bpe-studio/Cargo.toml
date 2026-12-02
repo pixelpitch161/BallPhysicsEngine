@@ -20,6 +20,7 @@ bpe-water.workspace = true
 # Sand mode: the sand's draft on the window's graphics card (Sand S2).
 bpe-sand.workspace = true
 bpe-army.workspace = true
+bpe-light.workspace = true
 bpe-cli.workspace = true
 bpe-sound.workspace = true
 bpe-dsp.workspace = true

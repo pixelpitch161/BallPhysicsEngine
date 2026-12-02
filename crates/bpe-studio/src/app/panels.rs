@@ -70,18 +70,26 @@ impl Studio {
                 let export = style::primary_button("Export video…").fill(style::TEXT);
                 let what =
                     if self.in_video_mode() { "Render the video to an mp4" } else { "Render the scene to an mp4" };
-                // (An Army or Sand scene can't be made into a video or graded yet; a video can always
-                // export.)
+                // (An Army, Sand or Light scene can't be made into a video or graded yet; a video can
+                // always export.)
                 let army = self.army() && !self.in_video_mode();
                 let sand = self.sand() && !self.in_video_mode();
-                let why = if sand { bpe_cli::NO_SAND_EXPORT } else { bpe_cli::NO_ARMY_EXPORT };
-                let export = ui.add_enabled(!army && !sand, export).on_hover_text(what).on_disabled_hover_text(why);
+                let light = self.light() && !self.in_video_mode();
+                let why = match (sand, light) {
+                    (true, _) => bpe_cli::NO_SAND_EXPORT,
+                    (_, true) => bpe_cli::NO_LIGHT_EXPORT,
+                    _ => bpe_cli::NO_ARMY_EXPORT,
+                };
+                let export =
+                    ui.add_enabled(!army && !sand && !light, export).on_hover_text(what).on_disabled_hover_text(why);
                 if export.clicked() {
                     self.clicked = Some(ToolbarClick::Export);
                 }
                 ui.add_space(6.0);
                 let grade_off = if sand {
                     Some(crate::sand_mode::NO_SAND_GRADE)
+                } else if light {
+                    Some(crate::light_mode::NO_LIGHT_GRADE)
                 } else {
                     army.then_some(crate::army_mode::NO_ARMY_GRADE)
                 };
@@ -178,6 +186,25 @@ impl Studio {
                      course. New starts another kind of scene.",
                 );
             crate::sand_mode::final_ui::toolbar(ui, self);
+            style::bar_separator(ui);
+        }
+        if self.light() {
+            let chip = egui::Frame::new()
+                .stroke(Stroke::new(1.0, style::LINE))
+                .corner_radius(style::RADIUS)
+                .inner_margin(egui::Margin::symmetric(8, 2));
+            chip.show(ui, |ui| ui.label(RichText::new("Light scene").color(style::TEXT).small()))
+                .response
+                .on_hover_text(
+                    "This is a Light scene: light through glass on a table, bending, splitting and bouncing. \
+                     New starts another kind of scene.",
+                );
+            let preview = ui.add(style::toggle_button("Preview", self.light_stage.preview));
+            let preview =
+                preview.on_hover_text("Hide the outlines, markers and names, and see the light as the video will.");
+            if preview.clicked() {
+                self.light_stage.preview = !self.light_stage.preview;
+            }
             style::bar_separator(ui);
         }
         if self.army() {

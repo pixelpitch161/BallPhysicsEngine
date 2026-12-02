@@ -205,6 +205,8 @@ impl Studio {
             _ if self.army() => self.army_next(self.time, dt),
             // (Nor a Sand scene: its playhead waits for the draft working the sand out.)
             _ if self.sand() => self.sand_next(self.time, dt),
+            // (Nor a Light scene, where nothing moves yet: the playhead runs on in real time.)
+            _ if self.light() => self.time + dt,
             Some(job) => job.clock(),
             None => self.time + dt,
         };

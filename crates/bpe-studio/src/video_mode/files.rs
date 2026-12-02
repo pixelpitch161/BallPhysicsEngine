@@ -60,6 +60,8 @@ impl Studio {
             Some(crate::army_mode::NO_ARMY_VIDEO)
         } else if self.sand() {
             Some(crate::sand_mode::NO_SAND_VIDEO)
+        } else if self.light() {
+            Some(crate::light_mode::NO_LIGHT_VIDEO)
         } else {
             None
         };

@@ -1,9 +1,10 @@
-//! The Water and Sand stages' tool rail: the stage's tools down its left edge. A Water scene has nine;
-//! a Sand scene the course's four and its own Spout and Fill (Sand S2).
+//! The Water, Sand and Light stages' tool rail: the stage's tools down its left edge. A Water scene has nine;
+//! a Sand scene the course's four and its own Spout and Fill (Sand S2); a Light scene Select and its own Light, Glass,
+//! Mirror, Screen and Volume (Light mode part 2).
 
 use crate::style;
 use bpe_core::SimKind;
-use bpe_kit::things::{sand, water};
+use bpe_kit::things::{light_table, sand, water};
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Sense, Stroke, Ui, vec2};
 
 /// The rail's width.
@@ -27,6 +28,12 @@ pub enum Tool {
     /// A Sand scene's: where sand pours in, and sand there at the start.
     Spout,
     Fill,
+    /// A Light scene's: a light, a piece of glass, a flat mirror, a screen or a stop, a patch of smoke.
+    Light,
+    Glass,
+    Mirror,
+    Screen,
+    Volume,
 }
 
 impl Tool {
@@ -45,10 +52,14 @@ impl Tool {
     /// A Sand scene's tools: the course's, then its own.
     pub const SAND: [Tool; 6] = [Tool::Select, Tool::Carve, Tool::Piece, Tool::Pen, Tool::Spout, Tool::Fill];
 
+    /// A Light scene's tools (Filter and Pen come with part 3, Rig with part 4, Camera with part 5).
+    pub const LIGHT: [Tool; 6] = [Tool::Select, Tool::Light, Tool::Glass, Tool::Mirror, Tool::Screen, Tool::Volume];
+
     /// The tools a scene of `sim` has on its stage.
     pub fn of(sim: SimKind) -> &'static [Tool] {
         match sim {
             SimKind::Sand => &Tool::SAND,
+            SimKind::Light => &Tool::LIGHT,
             _ => &Tool::ALL,
         }
     }
@@ -66,6 +77,11 @@ impl Tool {
             Tool::CameraPath => "Camera path",
             Tool::Spout => "Spout",
             Tool::Fill => "Fill",
+            Tool::Light => "Light",
+            Tool::Glass => "Glass",
+            Tool::Mirror => "Mirror",
+            Tool::Screen => "Screen",
+            Tool::Volume => "Volume",
         }
     }
 
@@ -89,6 +105,11 @@ impl Tool {
             }
             Tool::Spout => "Click where sand should pour in.",
             Tool::Fill => "Click for a box of sand at the start, or drag round an area to fill it.",
+            Tool::Light => "Pick a light, then click to place it. It shines to the right; turn it with Rotation.",
+            Tool::Glass => "Pick a piece of glass, then click to place it.",
+            Tool::Mirror => "Click to place a flat mirror.",
+            Tool::Screen => "Pick a screen or a stop, then click to place it.",
+            Tool::Volume => "Click to place a patch of smoke.",
         }
     }
 
@@ -101,6 +122,9 @@ impl Tool {
             Tool::Force => Some(water::FORCE),
             Tool::Spout => Some(sand::SPOUT),
             Tool::Fill => Some(sand::FILL),
+            Tool::Light => Some(light_table::SOURCE),
+            Tool::Glass | Tool::Mirror | Tool::Screen => Some(light_table::PIECE),
+            Tool::Volume => Some(light_table::VOLUME),
             _ => None,
         }
     }
@@ -165,6 +189,28 @@ fn paint(painter: &Painter, rect: Rect, tool: Tool, ink: Color32) {
             painter.add(egui::Shape::line(path, Stroke::new(1.2, ink)));
         }
         Tool::Piece => crate::tree::paint_icon(painter, rect, water::PIECE, ink),
+        // A prism, a corner up.
+        Tool::Glass => {
+            let points = vec![c + vec2(0.0, -r * 1.1), c + vec2(r, r * 0.7), c + vec2(-r, r * 0.7)];
+            painter.add(egui::Shape::closed_line(points, stroke));
+        }
+        // A slanted mirror, hatched on its back.
+        Tool::Mirror => {
+            let (a, b) = (c + vec2(-r, r), c + vec2(r, -r));
+            painter.line_segment([a, b], Stroke::new(2.0, ink));
+            for k in 1..4 {
+                let on = a + (b - a) * (k as f32 / 4.0);
+                painter.line_segment([on, on + vec2(r * 0.35, r * 0.35)], Stroke::new(1.0, ink));
+            }
+        }
+        // A screen standing up, light landing on it.
+        Tool::Screen => {
+            painter.line_segment([c + vec2(r * 0.6, -r * 1.1), c + vec2(r * 0.6, r * 1.1)], Stroke::new(2.5, ink));
+            painter.line_segment([c + vec2(-r * 1.1, 0.0), c + vec2(r * 0.3, 0.0)], stroke);
+        }
+        Tool::Light | Tool::Volume => {
+            crate::tree::paint_icon(painter, rect, tool.places().expect("a placing tool"), ink)
+        }
         Tool::Pour | Tool::Drain | Tool::Lamp | Tool::Force | Tool::Spout | Tool::Fill => {
             crate::tree::paint_icon(painter, rect, tool.places().expect("a placing tool"), ink)
         }

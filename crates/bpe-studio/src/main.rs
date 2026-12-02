@@ -24,6 +24,7 @@ mod gradient_tools;
 mod grid;
 mod history;
 mod inspector;
+mod light_mode;
 mod light_scenes_panel;
 mod lights_panel;
 mod look_editor;

@@ -38,7 +38,7 @@ pub(crate) const MARKER_R: f32 = 11.0;
 pub struct WaterStage {
     pub tool: Tool,
     /// The thing being dragged, and where it is held: its place minus the pointer's world point.
-    pub(super) drag: Option<(ThingId, Vec2)>,
+    pub(crate) drag: Option<(ThingId, Vec2)>,
     /// Where the course was drawn last frame.
     pub view: Option<CourseView>,
     /// Goes up whenever the carve stroke being painted changes (or is let go or dropped), so the

@@ -151,8 +151,9 @@ pub(super) fn position_rows(
     }
     ui.end_row();
 
-    // Nothing rides in a Water scene: its things have a place and a turn, and that is all.
-    if scene.sim == bpe_core::SimKind::Water {
+    // Nothing rides in a Water or Light scene: its things have a place and a turn, and that is all (a Light scene's
+    // Rig comes with part 4).
+    if matches!(scene.sim, bpe_core::SimKind::Water | bpe_core::SimKind::Light) {
         return;
     }
     let parent = thing.parent.unwrap_or(ThingId::ROOT);

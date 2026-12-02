@@ -280,7 +280,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         // (A Water scene has no hits to show: no Hits lane, R5.)
         if studio.water() {
             final_lane(ui, studio, &ruler);
-        } else if !studio.sand() {
+        } else if !studio.sand() && !studio.light() {
             hits_lane(ui, studio, &ruler, &mut timeline.hit_ticks);
         }
         song_lane(ui, studio, &ruler);
