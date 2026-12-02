@@ -80,6 +80,14 @@ pub(crate) fn step_at(time: f64) -> u32 {
     (time.max(0.0) * STEPS_PER_SECOND as f64).round() as u32
 }
 
+/// Where the playhead goes from `time` after `dt` seconds of play: no further than the video's
+/// `duration`, nor than [`LEAD`] steps past `reached` (the last step the thread has shown), and
+/// never back.
+pub(crate) fn next_time(time: f64, dt: f64, reached: u32, duration: f64) -> f64 {
+    let most = f64::from(reached.saturating_add(LEAD)) / f64::from(STEPS_PER_SECOND);
+    (time + dt).min(duration).min(most).max(time)
+}
+
 impl Studio {
     /// Whether the open scene is an Army scene.
     pub fn army(&self) -> bool {
@@ -97,16 +105,17 @@ impl Studio {
         self.time <= 0.0 && !self.playing
     }
 
-    /// Where the playhead goes next while an Army scene plays: `dt` on from `time`, but no more
-    /// than [`LEAD`] steps past the battle the thread has shown.
+    /// Where the playhead goes next while an Army scene plays ([`next_time`]), and asks the thread
+    /// for the battle there: the very step the playhead lands on, never one past it (asked for an
+    /// earlier step, the thread would start the battle again).
     pub(crate) fn army_next(&mut self, time: f64, dt: f64) -> f64 {
-        let want = time + dt;
-        if self.army_run.battle_at(step_at(want)).is_none() {
-            return want;
+        if self.army_run.setup.is_none() {
+            return time + dt;
         }
         let reached = self.army_run.reached().unwrap_or(0);
-        let most = (reached + LEAD) as f64 / STEPS_PER_SECOND as f64;
-        want.min(most).max(time)
+        let next = next_time(time, dt, reached, self.duration());
+        self.army_run.battle_at(step_at(next));
+        next
     }
 
     /// Keeps an Army scene out of Grade mode (the D key, or an Army scene opened while grading).

@@ -4,12 +4,13 @@ use bpe_army::{Battle, Outcome, Setup, Side};
 
 use crate::app::Studio;
 
-/// Past this many fighters a battle may play slower than real time. An estimate until part A's
-/// numbers from Aedan's PC are in.
-pub const SLOW_FIGHTERS: u32 = 4_800;
+/// Past this many fighters a battle may play slower than real time (a step has 1/60 s). Part A
+/// measured 12,000 fighters in 120 squads at about 11 ms a step in the cloud.
+pub const SLOW_FIGHTERS: u32 = 15_000;
 /// Past this many squads too: every squad thinks about every other one, so thousands of squads of
-/// one cost more than a few big blocks. An estimate until part A's numbers from Aedan's PC are in.
-pub const SLOW_SQUADS: usize = 1_000;
+/// one cost more than a few big blocks. Part A measured 6,000 squads of one at about 71 ms a step, so
+/// about 2,500 take the 1/60 s.
+pub const SLOW_SQUADS: usize = 2_500;
 
 /// When a side has no squad.
 pub const NEEDS_BOTH: &str = "Place squads on both sides to see a fight.";
@@ -75,4 +76,25 @@ pub fn status(studio: &Studio, shown: Option<&Battle>) -> Status {
         }
     };
     Status { words, hint: String::new() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bpe_army::{Kind, SquadSetup};
+
+    fn blocks(count: usize, wide: u32, deep: u32) -> Setup {
+        let squad = SquadSetup { side: Side::Blue, kind: Kind::Spearmen, x: 135.0, y: 240.0, wide, deep };
+        Setup { squads: vec![squad; count], luck: 1, can_run_away: false }
+    }
+
+    #[test]
+    fn many_fighters_or_many_squads_may_play_slower() {
+        // 120 squads of 100 (12,000 fighters) keep up; 4 of 5,000 don't.
+        assert!(!slow(&blocks(120, 10, 10)));
+        assert!(slow(&blocks(4, 100, 50)));
+        // Thousands of single fighters are slow long before their count is.
+        assert!(!slow(&blocks(2_000, 1, 1)));
+        assert!(slow(&blocks(3_000, 1, 1)));
+    }
 }

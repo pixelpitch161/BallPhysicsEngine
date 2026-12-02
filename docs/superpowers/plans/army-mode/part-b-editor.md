@@ -654,5 +654,15 @@ said):
   not only Grade mode.
 - **The chooser's picture** (decision 19) reuses the stage's colours (`style::army`), not new ones in
   `style/chooser.rs`.
+- **The fit keeps a middle 8 from each edge** (decision 11): the engine's `Setup::mended` holds every squad's middle
+  at least 8 field units in, so `fit` clamps to `max(hx, 8)` and `max(hy, 8)` too (`field::EDGE`); otherwise a lone
+  fighter or a one-rank line placed at an edge was kept up to 6 field units from where the battle shows it.
+- **From the review**: the playhead asks the thread for the very step it lands on (`army_mode::next_time`, never
+  past the video's end or the lead), since a step asked for and then taken back sent the thread back to the start
+  of the battle; step 0 always shows the start; the thread copies a battle before taking the lock; the squads'
+  boxes are made once a setup; a move let go with Escape leaves no undo step; D in an Army scene never shows Grade
+  for a frame; an opened file's squads are fitted; the working note shows when the battle shown is more than the
+  lead away either way (after going back too). The slow warning's numbers come from part A's cloud measurements
+  (15,000 fighters or 2,500 squads).
 - **Tests that needed the real engine**: with the stub, `army_mode::tests::the_winner_is_named` failed (the stub
   never ends a battle); every other test passed on the stub and ran again on part A's engine (Task 8).

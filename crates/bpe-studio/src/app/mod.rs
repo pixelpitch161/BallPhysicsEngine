@@ -779,6 +779,8 @@ impl eframe::App for Studio {
         self.panels.scenes.take_keys(&ctx);
         if self.no_dialog() {
             self.shortcuts(&ctx);
+            // (D in an Army scene: never one frame of Grade's panels.)
+            self.keep_out_of_grade();
         }
 
         egui::Panel::top("toolbar").frame(bar_frame()).min_size(style::TOOLBAR_H).show(ui, |ui| self.toolbar(ui));

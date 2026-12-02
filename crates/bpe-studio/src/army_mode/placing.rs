@@ -71,10 +71,8 @@ pub fn handle(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &Fi
         start_drag(studio, view, press);
     }
     if escape && let Some(drag) = studio.army_stage.drag {
-        if let Drag::Move { id, was, .. } = drag
-            && let Some(thing) = studio.scene.things.get_mut(&id)
-        {
-            thing.transform.position = was;
+        if let Drag::Move { id, was, .. } = drag {
+            take_back_move(studio, id, was);
         }
         studio.army_stage.drag = Some(Drag::Dropped);
     }
@@ -121,6 +119,20 @@ fn start_drag(studio: &mut Studio, view: &FieldView, press: Pos2) {
         studio.selection.clear();
         let from = on_field(view, press);
         studio.army_stage.drag = Some(Drag::Place { from, to: from, placing: false });
+    }
+}
+
+/// Puts squad `id` back at `was` (its world place before the move) and lets the move's undo step go:
+/// a move let go with Escape leaves nothing to undo.
+fn take_back_move(studio: &mut Studio, id: ThingId, was: Vec2) {
+    let Some(thing) = studio.scene.things.get_mut(&id) else { return };
+    thing.transform.position = was;
+    if studio.history.undo.last().is_some_and(|step| step.scene == studio.scene) {
+        studio.history.undo.pop();
+        studio.history.end_merging();
+        // (This frame's change is the move taken back, not an edit of its own.)
+        studio.recorded = true;
+        studio.scene_changed();
     }
 }
 

@@ -183,6 +183,24 @@ mod tests {
     }
 
     #[test]
+    fn an_army_scene_saves_and_opens_again_with_its_squads() {
+        let reg = crate::registry();
+        let mut scene = new_army_scene(&reg, "Hill fight");
+        let blue = to_world(Vec2::new(135.0, 360.0));
+        add_squad(&mut scene, &reg, Side::Blue, Kind::Spearmen, 9, 3, blue).unwrap();
+        add_squad(&mut scene, &reg, Side::Red, Kind::Archers, 12, 2, to_world(Vec2::new(135.0, 90.0))).unwrap();
+        let battle = &mut scene.card_mut(ThingId::ROOT, SlotId::Battle).unwrap().params;
+        battle.set("luck", bpe_core::Value::Int(77));
+        battle.set("can_run_away", bpe_core::Value::Bool(true));
+        let opened = bpe_core::save::load(&bpe_core::save::save(&scene), &reg).unwrap();
+        assert!(opened == scene, "the same scene comes back");
+        let setup = |s: &Scene| setup_of(s, &crate::resolve_scene(s, &reg)).unwrap().0;
+        let found = setup(&opened);
+        assert_eq!(found, setup(&scene));
+        assert_eq!((found.squads.len(), found.luck, found.can_run_away), (2, 77, true));
+    }
+
+    #[test]
     fn a_new_army_scene_is_settings_and_a_camera() {
         let reg = crate::registry();
         let mut scene = new_army_scene(&reg, "  ");
@@ -242,7 +260,8 @@ mod tests {
         let b = add_squad(&mut scene, &reg, Side::Blue, Kind::Spearmen, 9, 3, Vec2::new(-540.0, -960.0)).unwrap();
         assert_eq!(scene.things[&b].name, "Blue spearmen 2");
         let at = to_field(scene.things[&b].transform.position);
-        assert!((at - Vec2::new(23.0, 7.4)).length() < 1e-3, "{at}");
+        // (Its ranks reach 7.4 up, but the battle keeps a middle 8 from the edge.)
+        assert!((at - Vec2::new(23.0, 8.0)).length() < 1e-3, "{at}");
         // A lone Blue spearman's card is empty: every value is the default.
         let c = add_squad(&mut scene, &reg, Side::Blue, Kind::Spearmen, 1, 1, Vec2::ZERO).unwrap();
         assert!(scene.card(c, SlotId::Squad).unwrap().params.0.is_empty());

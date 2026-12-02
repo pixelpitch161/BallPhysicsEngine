@@ -96,6 +96,40 @@ fn with_squad(at: Vec2) -> (Studio, ThingId) {
 }
 
 #[test]
+fn delete_removes_the_squad_picked_on_the_stage() {
+    let (studio, id) = with_squad(Vec2::new(135.0, 300.0));
+    // The things panel beside the stage, as in the editor (it is where Delete is heard).
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1100.0, 1000.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(8)
+        .allow_missing_glyphs()
+        .with_context_setup(style::apply)
+        .build_ui_state(
+            |ui, studio: &mut Studio| {
+                let ctx = ui.ctx().clone();
+                let before = studio.scene.clone();
+                studio.recorded = false;
+                studio.shortcuts(&ctx);
+                studio.left_panel(ui, &before);
+                egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| stage(ui, studio));
+                studio.record_frame(before);
+            },
+            studio,
+        );
+    h.run_ok();
+    let on = screen(&h, Vec2::new(135.0, 300.0));
+    click_at(&mut h, on);
+    assert_eq!(h.state().selection.primary, Some(id), "a click on the squad picks it");
+    h.key_press(egui::Key::Delete);
+    h.run_ok();
+    assert!(squads(h.state()).is_empty(), "Delete takes it away");
+    assert!(h.state().army_run.setup.as_ref().is_some_and(|s| s.squads.is_empty()));
+    assert!(h.state_mut().undo(), "one undo step");
+    assert_eq!(squads(h.state()), [id]);
+}
+
+#[test]
 fn a_click_drops_one_fighter() {
     let mut h = harness(Studio::headless_army());
     let undo_before = h.state().history.undo.len();
@@ -178,15 +212,20 @@ fn escape_lets_a_move_go_with_no_change() {
     let (studio, id) = with_squad(Vec2::new(135.0, 300.0));
     let mut h = harness(studio);
     let before = h.state().scene.clone();
+    let steps = h.state().history.undo.len();
     let (from, to) = (screen(&h, Vec2::new(135.0, 300.0)), screen(&h, Vec2::new(60.0, 200.0)));
     hold_drag(&mut h, from, to);
     assert!(field_place(h.state(), id).distance(Vec2::new(135.0, 300.0)) > 10.0, "it moves while held");
+    assert_eq!(h.state().history.undo.len(), steps + 1, "the move is an undo step while it lasts");
     h.key_press(egui::Key::Escape);
     h.step();
     button(&mut h, to, false);
     h.run_ok();
     assert_eq!(h.state().scene.things[&id].transform, before.things[&id].transform);
     assert_eq!(squads(h.state()), [id]);
+    // Nothing is left to undo for it: Undo takes back the edit before.
+    assert_eq!(h.state().history.undo.len(), steps);
+    assert!(h.state().scene == before);
 }
 
 #[test]

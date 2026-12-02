@@ -203,7 +203,14 @@ mod tests {
 
     #[test]
     fn an_arrow_rises_and_lands() {
-        let a = Arrow { from: (100.0, 300.0), to: (100.0, 100.0), shot_at: 60, lands_at: 120, side: Side::Blue };
+        // An arrow from a real battle (archers shooting at archers), sent along a line of our own.
+        let mut battle = Battle::new(&bpe_army::setups::get("archers_archers"));
+        while battle.arrows().is_empty() {
+            assert!(battle.step_no() < 1200, "the archers shoot within 20 s");
+            battle.step();
+        }
+        let mut a = battle.arrows()[0];
+        (a.from, a.to, a.shot_at, a.lands_at, a.side) = ((100.0, 300.0), (100.0, 100.0), 60, 120, Side::Blue);
         let at = |step| arrow_marks(&a, step);
         let close = |p: Vec2, q: Vec2| (p - q).length() < 1e-3;
         assert!(close(at(60)[1].at(), world(100.0, 300.0)));

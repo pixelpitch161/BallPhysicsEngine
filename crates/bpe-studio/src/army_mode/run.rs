@@ -21,6 +21,8 @@ struct Shared {
     target: AtomicU32,
     stop: AtomicBool,
     latest: Mutex<Option<Arc<Battle>>>,
+    /// How often the thread started the battle again (asked for an earlier step).
+    restarts: AtomicU32,
 }
 
 /// A battle worked out on its own thread, following the step the editor asks for.
@@ -33,8 +35,12 @@ pub struct BattleJob {
 impl BattleJob {
     /// Starts working out the battle `setup` gives, from step 0.
     pub fn start(setup: Setup) -> BattleJob {
-        let shared =
-            Arc::new(Shared { target: AtomicU32::new(0), stop: AtomicBool::new(false), latest: Mutex::new(None) });
+        let shared = Arc::new(Shared {
+            target: AtomicU32::new(0),
+            stop: AtomicBool::new(false),
+            latest: Mutex::new(None),
+            restarts: AtomicU32::new(0),
+        });
         let theirs = shared.clone();
         let handle = std::thread::Builder::new()
             .name("battle".into())
@@ -46,6 +52,7 @@ impl BattleJob {
                     let target = theirs.target.load(Ordering::Acquire);
                     if target < battle.step_no() {
                         battle = Battle::new(&setup);
+                        theirs.restarts.fetch_add(1, Ordering::Relaxed);
                     }
                     let started = Instant::now();
                     while battle.step_no() < target && started.elapsed() < STRETCH {
@@ -56,9 +63,11 @@ impl BattleJob {
                     }
                     if published != Some(battle.step_no()) {
                         published = Some(battle.step_no());
-                        if let Ok(mut latest) = theirs.latest.lock() {
-                            *latest = Some(Arc::new(battle.clone()));
-                        }
+                        // (Copied before the lock and the old one let go after it: the window, which
+                        // reads `latest` every frame, never waits for a big battle being copied.)
+                        let fresh = Some(Arc::new(battle.clone()));
+                        let old = theirs.latest.lock().map(|mut latest| std::mem::replace(&mut *latest, fresh));
+                        drop(old);
                     }
                     if battle.step_no() == theirs.target.load(Ordering::Acquire) {
                         // Woken when the editor wants another step.
@@ -80,6 +89,17 @@ impl BattleJob {
     /// The battle as the thread last showed it.
     pub fn latest(&self) -> Option<Arc<Battle>> {
         self.shared.latest.lock().ok().and_then(|l| l.clone())
+    }
+
+    /// The step asked for last.
+    pub fn target(&self) -> u32 {
+        self.shared.target.load(Ordering::Acquire)
+    }
+
+    /// How often the battle was started again.
+    #[cfg(test)]
+    pub fn restarts(&self) -> u32 {
+        self.shared.restarts.load(Ordering::Relaxed)
     }
 }
 
@@ -106,6 +126,8 @@ pub struct ArmyRun {
     pub generation: u64,
     /// The battle being worked out, once the playhead has left the start.
     pub job: Option<BattleJob>,
+    /// The boxes the squads stand in at the start ([`ArmyRun::bounds`]), made with the start.
+    boxes: Vec<Option<Rect>>,
 }
 
 impl ArmyRun {
@@ -120,7 +142,9 @@ impl ArmyRun {
         self.generation += 1;
         match found {
             Some((setup, ids)) => {
-                self.start = Some(Arc::new(Battle::new(&setup)));
+                let start = Battle::new(&setup);
+                self.boxes = boxes(&start, ids.len());
+                self.start = Some(Arc::new(start));
                 self.setup = Some(setup);
                 self.ids = ids;
             }
@@ -128,11 +152,14 @@ impl ArmyRun {
         }
     }
 
-    /// The battle at `step`: the start at step 0, else the job's latest (started here if it
-    /// wasn't). `None` outside an Army scene.
+    /// The battle at `step`: the start at step 0 (the job, if any, going back there too), else the
+    /// job's latest (started here if it wasn't). `None` outside an Army scene.
     pub fn battle_at(&mut self, step: u32) -> Option<Arc<Battle>> {
         let setup = self.setup.as_ref()?;
-        if step == 0 && self.job.is_none() {
+        if step == 0 {
+            if let Some(job) = &self.job {
+                job.follow(0);
+            }
             return self.start.clone();
         }
         let job = self.job.get_or_insert_with(|| BattleJob::start(setup.clone()));
@@ -140,37 +167,40 @@ impl ArmyRun {
         job.latest().or_else(|| self.start.clone())
     }
 
-    /// The latest step the job has shown, if it is running.
+    /// The latest step the job has shown, if it is running and what it showed isn't from before
+    /// it went back (a step past the one asked for).
     pub fn reached(&self) -> Option<u32> {
-        self.job.as_ref()?.latest().map(|b| b.step_no())
+        let job = self.job.as_ref()?;
+        job.latest().map(|b| b.step_no()).filter(|&step| step <= job.target())
     }
 
-    /// The boxes the squads stand in at the start, in field units, in setup order: each one's
-    /// fighters' bounds and their bodies, and 3 more to make it easy to grab.
-    fn boxes(&self) -> Vec<Option<Rect>> {
-        let mut found: Vec<Option<Rect>> = vec![None; self.ids.len()];
-        let Some(start) = self.start.as_ref() else { return found };
-        for f in start.fighters() {
-            let Some(b) = found.get_mut(f.squad as usize) else { continue };
-            let reach = f.kind.values().body + 3.0;
-            let r = Rect::from_min_max(pos2(f.x - reach, f.y - reach), pos2(f.x + reach, f.y + reach));
-            *b = Some(b.map_or(r, |b| b.union(r)));
-        }
-        found
-    }
-
-    /// The box squad `id` stands in at the start ([`ArmyRun::boxes`]).
+    /// The box squad `id` stands in at the start ([`boxes`]).
     pub fn bounds(&self, id: ThingId) -> Option<Rect> {
         let i = self.ids.iter().position(|&s| s == id)?;
-        self.boxes().get(i).copied().flatten()
+        self.boxes.get(i).copied().flatten()
     }
 
     /// The squad standing at field point `at` at the start: the last one in the setup first, as it
     /// is drawn on top.
     pub fn squad_at(&self, at: eframe::egui::Pos2) -> Option<ThingId> {
-        let boxes = self.boxes();
-        (0..self.ids.len()).rev().find(|&i| boxes[i].is_some_and(|b| b.contains(at))).map(|i| self.ids[i])
+        (0..self.ids.len())
+            .rev()
+            .find(|&i| self.boxes.get(i).copied().flatten().is_some_and(|b| b.contains(at)))
+            .map(|i| self.ids[i])
     }
+}
+
+/// The boxes the `squads` of a battle at its start stand in, in field units, in setup order: each
+/// one's fighters' bounds and their bodies, and 3 more to make it easy to grab.
+fn boxes(start: &Battle, squads: usize) -> Vec<Option<Rect>> {
+    let mut found: Vec<Option<Rect>> = vec![None; squads];
+    for f in start.fighters() {
+        let Some(b) = found.get_mut(f.squad as usize) else { continue };
+        let reach = f.kind.values().body + 3.0;
+        let r = Rect::from_min_max(pos2(f.x - reach, f.y - reach), pos2(f.x + reach, f.y + reach));
+        *b = Some(b.map_or(r, |b| b.union(r)));
+    }
+    found
 }
 
 #[cfg(test)]

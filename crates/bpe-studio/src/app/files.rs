@@ -13,6 +13,9 @@ impl Studio {
         bpe_kit::ensure_camera(&mut scene, &self.kit.registry);
         // And a mixer card, for its sound.
         bpe_kit::ensure_mixer(&mut scene, &self.kit.registry);
+        // An Army scene's squads stand where the battle shows them (a file changed by hand may put
+        // one past the edge).
+        bpe_kit::things::army::fit_squads(&mut scene);
         self.saved = scene.clone();
         self.scene = scene;
         self.path = path;

@@ -271,18 +271,38 @@ fn an_edit_during_a_battle_goes_back_to_setup() {
 
 #[test]
 fn army_next_waits_for_a_slow_battle() {
+    use crate::army_mode::{LEAD, next_time};
     let (mut studio, ..) = army_with_squads();
     studio.set_playing(true);
     // No battle shown yet past the start: the playhead goes no further than the lead.
     let next = studio.army_next(0.0, 0.5);
-    assert!(next <= crate::army_mode::LEAD as f64 / 60.0 + 1e-9, "{next}");
-    studio.time = 1.0;
-    wait_for_step(&mut studio, 60);
-    let next = studio.army_next(1.0, 0.5);
-    assert!(next >= 1.0 && next <= (60 + crate::army_mode::LEAD) as f64 / 60.0 + 1e-9, "{next}");
+    assert_eq!(next, f64::from(LEAD) / 60.0);
+    // Free while the battle keeps up; at most the lead past it; never back; never past the end.
+    assert_eq!(next_time(1.0, 0.25, 200, 60.0), 1.25);
+    assert_eq!(next_time(1.0, 0.25, 60, 60.0), f64::from(60 + LEAD) / 60.0);
+    assert_eq!(next_time(2.0, 0.25, 60, 60.0), 2.0);
+    assert_eq!(next_time(59.99, 0.02, 9_999, 60.0), 60.0);
     // Outside an Army scene it doesn't wait.
     let mut balls = Studio::headless();
     assert_eq!(balls.army_next(1.0, 0.5), 1.5);
+}
+
+#[test]
+fn the_end_of_the_video_never_sends_the_battle_back_to_its_start() {
+    let (mut studio, ..) = army_with_squads();
+    let before = studio.scene.clone();
+    studio.scene.things.get_mut(&ThingId::ROOT).unwrap().params.set("duration", Value::Number(1.0));
+    studio.after_edit(before);
+    studio.set_playing(true);
+    studio.time = 59.0 / 60.0;
+    wait_for_step(&mut studio, 59);
+    // A frame that would go past the end lands on it, and the battle is asked for that step.
+    let next = studio.army_next(studio.time, 0.03);
+    assert_eq!(next, 1.0);
+    assert_eq!(studio.army_run.job.as_ref().unwrap().target(), 60);
+    studio.time = next;
+    wait_for_step(&mut studio, 60);
+    assert_eq!(studio.army_run.job.as_ref().unwrap().restarts(), 0, "the battle went on, never back");
 }
 
 #[test]

@@ -140,16 +140,16 @@ fn strip_ui(ui: &mut Ui, studio: &mut Studio, strip: Rect, shown: Option<&Battle
 
 fn side_hover(side: Side) -> &'static str {
     match side {
-        Side::Blue => "Place Blue squads: they start facing up the field",
-        Side::Red => "Place Red squads: they start facing down the field",
+        Side::Blue => "Place Blue squads: they fight the Red ones",
+        Side::Red => "Place Red squads: they fight the Blue ones",
     }
 }
 
 fn piece_hover(kind: Kind) -> &'static str {
     match kind {
-        Kind::Spearmen => "Spearmen: slow and tough, hard for riders to break",
-        Kind::Archers => "Archers: shoot from afar, weak up close",
-        Kind::Riders => "Riders: fast and hard-hitting, weak against spears",
+        Kind::Spearmen => "Spearmen: walk at the nearest enemy squad, in a tight block",
+        Kind::Archers => "Archers: stop and shoot once an enemy is in reach, and back away from squads that come close",
+        Kind::Riders => "Riders: fast; they charge archers, go round other squads and wait while spearmen are ready",
     }
 }
 
@@ -165,7 +165,8 @@ fn overlays(ui: &mut Ui, studio: &Studio, view: &FieldView, room: Rect, battle: 
     let middle = view.field.center();
     if let Some(outcome) = battle.outcome() {
         pill(ui, room, middle, &outcome_words(outcome), 22.0, style::army::WORDS);
-    } else if battle.step_no() + LEAD < step_at(studio.time) {
+    } else if battle.step_no().abs_diff(step_at(studio.time)) > LEAD {
+        // (Behind the playhead, or still the battle from before it went back.)
         pill(ui, room, middle, &working_words(studio.time), 13.0, style::army::WORDS);
     }
 }
