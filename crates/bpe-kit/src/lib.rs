@@ -176,6 +176,8 @@ pub fn registry() -> Registry {
     modules::army::register(&mut r);
     things::sand::register(&mut r);
     modules::sand::register(&mut r);
+    things::light_table::register(&mut r);
+    modules::light_table::register(&mut r);
     r
 }
 
@@ -374,8 +376,19 @@ mod tests {
 
     #[test]
     fn every_addable_thing_has_a_family() {
-        let families =
-            ["Bouncers", "Shapes", "Text", "Lights", "Particles", "Liquids", "Course", "Forces", "Army", "Sand"];
+        let families = [
+            "Bouncers",
+            "Shapes",
+            "Text",
+            "Lights",
+            "Particles",
+            "Liquids",
+            "Course",
+            "Forces",
+            "Army",
+            "Sand",
+            "Light table",
+        ];
         let alone = ["scene", "folder", "camera", things::water::COURSE];
         let reg = registry();
         for kind in reg.things().filter(|k| !alone.contains(&k.id())) {
@@ -415,16 +428,26 @@ mod tests {
         let first = bpe_core::section_rank("Course").expect("the first Water section");
         let water_only = |group: &str| bpe_core::section_rank(group).is_some_and(|r| r >= first);
         // (An Army scene's things and cards come after the Water sections, Battle and Squad, and a Sand
-        // scene's after them.)
+        // scene's after them, and a Light scene's after those.)
         let things = reg.things().filter(|k| {
-            ![&things::water::KINDS[..], &things::army::KINDS[..], &things::sand::KINDS[..]]
-                .iter()
-                .any(|l| l.contains(&k.id()))
+            ![
+                &things::water::KINDS[..],
+                &things::army::KINDS[..],
+                &things::sand::KINDS[..],
+                &things::light_table::KINDS[..],
+            ]
+            .iter()
+            .any(|l| l.contains(&k.id()))
         });
         let cards = reg.modules().filter(|m| {
-            ![&modules::water::CARDS[..], &modules::army::CARDS[..], &modules::sand::CARDS[..]]
-                .iter()
-                .any(|l| l.contains(&m.id()))
+            ![
+                &modules::water::CARDS[..],
+                &modules::army::CARDS[..],
+                &modules::sand::CARDS[..],
+                &modules::light_table::CARDS[..],
+            ]
+            .iter()
+            .any(|l| l.contains(&m.id()))
         });
         let clashes: Vec<String> = things
             .map(|k| (k.id().to_owned(), k.settings()))

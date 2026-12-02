@@ -230,8 +230,8 @@ impl ThingKind for CameraKind {
         match sim {
             bpe_core::SimKind::Water => WATER_KEYS.contains(&def.key),
             // An Army field and a Sand scene's screen are the camera's one fixed screen: nothing to
-            // set yet.
-            bpe_core::SimKind::Army | bpe_core::SimKind::Sand => false,
+            // set yet. A Light scene's stage shows the whole table (camera moves are Light part 5).
+            bpe_core::SimKind::Army | bpe_core::SimKind::Sand | bpe_core::SimKind::Light => false,
             bpe_core::SimKind::Balls => !WATER_ONLY.contains(&def.key),
         }
     }

@@ -14,6 +14,7 @@ bpe-runtime = { path = "crates/bpe-runtime" }
 bpe-gfx = { path = "crates/bpe-gfx" }
 bpe-water = { path = "crates/bpe-water" }
 bpe-sand = { path = "crates/bpe-sand" }
+bpe-light = { path = "crates/bpe-light" }
 bpe-army = { path = "crates/bpe-army" }
 bpe-kit = { path = "crates/bpe-kit" }
 bpe-cli = { path = "crates/bpe-cli" }

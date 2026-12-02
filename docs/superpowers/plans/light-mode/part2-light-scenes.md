@@ -58,7 +58,7 @@ left", "Speed part (as built)"). Hand-over: `/mnt/project-files/ballphysics/ligh
    a 1 m table.
 5. **Cards** (`bpe_kit::modules::light_table`, ids `light.table`, `light.air`, `light.engine`, `light.source`,
    `light.spectrum`, `light.shape`, `light.material`, `light.medium`). Sections (new, appended to `SECTION_ORDER`, none a
-   ball group): "Walls", "Haze", "Paths", "Source", "Light colour", "Outline", "Made of", "Smoke".
+   ball group): "Walls", "Haze", "Paths", "Source", "Light colour", "Outline", "Made of", "Smoke patch" (not "Smoke": the Particles smoke look groups under that).
    - `TableCard { left, right, top, bottom: WallKind }`, default all `Black`. `WallKind { Open, Black, White, Mirror }`;
      White is `Wall::White { albedo: 0.8, glow: 1.0 }`, Mirror `Wall::Mirror`.
    - `LightAirCard { haze: f32 = 1.0 "Haze" range(0, 20) span(0, 4) "/m"; thinning: f32 = 0.05 "Thins beams"
@@ -122,6 +122,9 @@ left", "Speed part (as built)"). Hand-over: `/mnt/project-files/ballphysics/ligh
 11. **Exposure** is 1 on the stage in part 2 (the Camera's Exposure card is part 5): `STAGE_EXPOSURE = 1.0`. The
     Source card's default Brightness is chosen so that `bpe_light::measure::exposure_for` of the new Light scene drawn at
     270 x 480 is between 0.5 and 2 (pinned by a test), so the default scene sits well at exposure 1.
+    *As built:* Brightness stays 1 by default and the engine's power is `brightness * POWER_PER_BRIGHTNESS` (0.02,
+    `things/light_table/setup.rs`): at power 1 the new scene wanted an exposure of 0.021 at every picture size, and a
+    dial whose friendly default reads 0.02 would be odd.
 12. **The new Light scene** (`new_light_scene(reg, name)`, empty name "Light"): Scene settings with Table, Air and
     Engine cards; the Camera; a Light "White beam" at (-480, 192) px turned -20° (pointing up and right), 38 px wide;
     a Piece "Prism" of Flint glass, side 260 px, at (0, 0). So the light shows at once, splitting into a rainbow.

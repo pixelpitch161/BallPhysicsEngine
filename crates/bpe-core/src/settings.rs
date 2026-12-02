@@ -183,7 +183,7 @@ pub const SECTION_ORDER: &[&str] = &[
     "Light colour",
     "Outline",
     "Made of",
-    "Smoke",
+    "Smoke patch",
 ];
 
 /// The sections that stay folded until opened.

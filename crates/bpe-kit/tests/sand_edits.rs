@@ -13,7 +13,7 @@ fn sand_scenes_save_and_reopen() {
     scene.set_key(&reg, &rate, 2.0, Value::Number(40_000.0)).unwrap();
     let text = save(&scene);
     assert!(text.contains("sim: Sand"), "{text}");
-    assert!(text.contains(&format!("format: {}", bpe_core::Scene::FORMAT)) && bpe_core::Scene::FORMAT == 15);
+    assert!(text.contains(&format!("format: {}", bpe_core::Scene::FORMAT)) && bpe_core::Scene::FORMAT == 16);
     let back = load(&text, &reg).unwrap();
     assert_eq!(back, scene);
     let track: Option<&Track> = back.tracks.get(&rate);
