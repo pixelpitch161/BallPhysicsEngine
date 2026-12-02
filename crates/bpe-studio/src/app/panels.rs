@@ -583,7 +583,9 @@ impl Studio {
                 let (text, colour) = match (job.failed(), &self.water_draft.setup) {
                     (true, _) => ("· Water draft stopped".to_owned(), style::PROBLEM),
                     (false, Some(_)) if job.too_big() => (WATER_TOO_BIG.to_owned(), style::PROBLEM),
-                    (false, Some(setup)) => (water_readout(job.count(), setup.cell, job.full()), style::MUTED),
+                    (false, Some(setup)) => {
+                        (water_readout(job.count(), setup.cell, job.full(), auto_words(setup)), style::MUTED)
+                    }
                     (false, None) => (String::new(), style::MUTED),
                 };
                 ui.label(RichText::new(text).small().color(colour));

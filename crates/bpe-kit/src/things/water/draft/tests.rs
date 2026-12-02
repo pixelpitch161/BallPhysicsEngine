@@ -407,6 +407,29 @@ fn a_detail_change_gives_a_new_layout() {
     assert_ne!(s.print, before.print);
 }
 
+/// Auto draft detail (Water fixes R1): the editor's draft at any cell, and at the Final detail's
+/// cell the final's own setup; outside the editor Auto is 8 px.
+#[test]
+fn the_draft_at_a_cell_and_at_the_final_cell() {
+    let reg = crate::registry();
+    let mut scene = water_scene(&reg);
+    carve(&mut scene, vec![hole([0.0, 0.0], 200.0)]);
+    add(&mut scene, &reg, LIQUID, Vec2::ZERO);
+    add(&mut scene, &reg, POUR, Vec2::new(0.0, -100.0));
+    let resolved = bpe_core::resolve(&scene, &reg);
+    let four = WaterSetup::draft_at(&scene, &resolved, 4.0);
+    let six = WaterSetup::draft_at(&scene, &resolved, 6.0);
+    assert_eq!((four.cell, four.layout().cell, four.detail), (4.0, 4.0, Detail::Draft));
+    assert_ne!(four.print, six.print, "another pick restarts the draft");
+    let at_final = WaterSetup::draft_at(&scene, &resolved, 2.0);
+    let fin = WaterSetup::final_of(&scene, &resolved);
+    assert_eq!((at_final.print, at_final.detail, at_final.cell), (fin.print, Detail::Final, 2.0));
+    assert_eq!((four.most, at_final.most, setup(&scene, &reg).most), (FINAL_MOST, FINAL_MOST, DRAFT_MOST));
+    assert_eq!(setup(&scene, &reg).cell, 8.0, "Auto is 8 px where no editor picks it");
+    set(&mut scene, ThingId::ROOT, SlotId::Water, "draft_detail", Value::Choice("very_fine".into()));
+    assert_eq!(setup(&scene, &reg).cell, 4.0);
+}
+
 /// A different value for a setting (the rule of `tests/restarts.rs`, plus a stroke for strokes
 /// and another target for a target).
 fn changed(def: &SettingDef, now: &Value, liquid: ThingId) -> Option<Value> {

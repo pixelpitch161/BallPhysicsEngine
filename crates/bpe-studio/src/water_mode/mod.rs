@@ -2,6 +2,8 @@
 //! stage in place of the ball preview; the water's draft playing there (part 2b); Make final, the
 //! Final view and the Final lane (part 8).
 
+pub mod auto;
+pub mod auto_ui;
 pub mod camera_tool;
 pub mod carve_shapes;
 pub mod carve_tool;
@@ -15,6 +17,7 @@ pub mod follow;
 pub mod graded;
 pub mod held;
 pub mod lamp_handles;
+pub mod pace;
 pub mod pen_tool;
 pub mod picture;
 pub mod piece_tool;

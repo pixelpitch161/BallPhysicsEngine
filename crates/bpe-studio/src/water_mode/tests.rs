@@ -625,3 +625,28 @@ fn a_water_scenes_things_part_offers_the_waters_things() {
     }
     assert!(!only_offered(false, "liquids") && only_offered(false, "one_thing"));
 }
+
+#[test]
+fn a_fine_course_as_it_will_be_is_worked_out_off_the_editors_thread() {
+    let mut studio = Studio::headless_water();
+    let ctx = egui::Context::default();
+    studio.water_stage.moulding = true;
+    let print = |s: &Studio| s.water_draft.setup_of(&s.scene, &s.resolved).unwrap().print;
+    // At 8 px: at once, on the editor's thread.
+    assert_eq!(stage::preview_for_tests(&mut studio, &ctx), (Some((8.0, print(&studio))), false));
+    // At the Final cell (2 px): on a thread of its own, the last one shown until it comes.
+    studio.water_draft.auto.step = Some(usize::MAX);
+    let fine = print(&studio);
+    assert!(stage::preview_for_tests(&mut studio, &ctx).1, "worked out meanwhile");
+    let started = std::time::Instant::now();
+    loop {
+        let (preview, working) = stage::preview_for_tests(&mut studio, &ctx);
+        if !working {
+            assert_eq!(preview, Some((2.0, fine)));
+            break;
+        }
+        assert_eq!(preview.map(|p| p.0), Some(8.0), "the last one stays meanwhile");
+        assert!(started.elapsed().as_secs() < 60, "it comes");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}

@@ -22,7 +22,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, studio: &mut Studio) {
     let view = studio.water_final.view;
     let draft = ui
         .add(style::toggle_button("Draft", view == WaterView::Draft))
-        .on_hover_text("Show the draft on the stage: quick, coarse water that plays as you edit.");
+        .on_hover_text("Show the water as you edit: the final where it is made and up to date, the draft elsewhere.");
     if draft.clicked() {
         studio.water_final.view = WaterView::Draft;
     }
@@ -58,14 +58,17 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, studio: &mut Studio) {
         studio.water_stage.zoom = None;
     }
     ui.separator();
+    // (While the final makes itself, Make final takes over from it, not held and at full speed.)
+    let by_itself = studio.water_final.job.as_ref().is_some_and(|job| job.by_itself && !job.stopping());
     if studio.water_final.job.is_some() {
         let stop = ui
             .add(Button::new("Stop making").frame_when_inactive(false))
             .on_hover_text("Stop making the final. What is made so far is kept, and Make final goes on from there.");
         if stop.clicked() {
-            studio.water_final.stop_make();
+            studio.water_final.stop_by_hand();
         }
-    } else {
+    }
+    if studio.water_final.job.is_none() || by_itself {
         let found = studio.water_final.found.as_ref();
         let can = found.is_some_and(|f| !f.status.complete());
         let hover = found.map_or(String::new(), |f| {
@@ -83,9 +86,34 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, studio: &mut Studio) {
     finals_menu(ui, studio);
 }
 
-/// The Finals menu: clear this scene's final or every one, show the folder, preview a frame.
+/// The Make the final by itself switch's hover.
+pub const BY_ITSELF_HELP: &str = "When the scene rests for a moment, its final is worked out in the background and \
+     the stage shows it where it is made. Kept with the editor's settings, not in the scene.";
+
+/// The Room for finals made by themselves hover.
+pub const ROOM_HELP: &str = "When finals made by themselves need more room than this, the oldest of them are \
+     removed. Finals made with Make final, or exported, are never removed this way.";
+
+/// The Finals menu: the final made by itself and its room, clear this scene's final or every one,
+/// show the folder, preview a frame.
 fn finals_menu(ui: &mut egui::Ui, studio: &mut Studio) {
     let response = ui.menu_button("Finals", |ui| {
+        let mut on = studio.water_final.by_itself;
+        if ui.checkbox(&mut on, "Make the final by itself").on_hover_text(BY_ITSELF_HELP).changed() {
+            studio.water_final.by_itself = on;
+            studio.save_water_prefs();
+        }
+        ui.horizontal(|ui| {
+            let label = ui.label("Room for finals made by themselves");
+            let mut gb = studio.water_final.budget_gb();
+            let range = crate::settings::BUDGET_GB_RANGE;
+            let drag = ui.add(egui::DragValue::new(&mut gb).range(range).suffix(" GB")).labelled_by(label.id);
+            if drag.on_hover_text(ROOM_HELP).changed() {
+                studio.water_final.set_budget_gb(gb);
+                studio.save_water_prefs();
+            }
+        });
+        ui.separator();
         let making = studio.water_final.job.is_some();
         let own = studio.water_final.found.as_ref().is_some_and(|f| f.status.own && f.status.take.is_some());
         let clear = ui
@@ -137,7 +165,9 @@ impl Studio {
     /// tells the Export window what the final is. Every frame.
     pub(crate) fn follow_water_final(&mut self, ctx: &egui::Context) {
         let settings = self.settings();
+        self.keep_exported_finals();
         let wf = &mut self.water_final;
+        wf.look_as_it_makes();
         if wf.find(self.revision, &self.scene, &self.resolved, self.water_draft.setup.as_deref()) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -150,6 +180,8 @@ impl Studio {
             wf.stop_make();
         }
         match wf.follow() {
+            // (Make final was asked for while the final made itself: it starts now.)
+            Some(_) if std::mem::take(&mut wf.then_make) => wf.start_make(Some(ctx)),
             Some(true) => {
                 // (Found again now, so the export reads it whole.)
                 wf.stale = true;
@@ -170,11 +202,15 @@ impl Studio {
                 match &wf.problem {
                     Some(why) if after => export.water_make_failed(why),
                     Some(_) => {}
+                    None if wf.ended_quietly => {}
                     None => self.status = "Stopped making the final. What was made is kept.".into(),
                 }
             }
             None => {}
         }
+        self.make_final_by_itself(ctx);
+        self.pick_water_detail();
+        let (wf, export) = (&mut self.water_final, &mut self.panels.export);
         export.water = wf.found.as_ref().filter(|_| self.scene.sim == bpe_core::SimKind::Water).map(|found| {
             crate::export_window::WaterExport {
                 finals: wf.finals.dir().to_path_buf(),
@@ -193,6 +229,48 @@ impl Studio {
             }
         });
         self.panels.final_frame.finals = Some(wf.finals.dir().to_path_buf());
+    }
+
+    /// The final made by itself (Water fixes R1), each frame: what it goes by.
+    fn make_final_by_itself(&mut self, ctx: &egui::Context) {
+        let pointer = ctx.input(|i| i.pointer.any_down());
+        let draft_busy = self.water_draft.job.as_ref().is_some_and(|job| job.busy());
+        let working = super::final_job::Working {
+            allowed: self.water() && !self.in_video_mode() && !self.panels.export.busy(),
+            busy: self.playing || pointer || self.runs_due.is_some() || draft_busy,
+            pointer,
+        };
+        let wf = &mut self.water_final;
+        let running = wf.job.as_ref().is_some_and(|job| job.by_itself);
+        let print = if running { wf.print_at(self.revision, &self.scene, &self.resolved) } else { None };
+        wf.by_itself_frame(self.revision, print, working, std::time::Instant::now(), Some(ctx));
+        if wf.job.is_none()
+            && wf.by_itself
+            && working.allowed
+            && !wf.found.as_ref().is_some_and(|f| f.status.complete())
+        {
+            // (Looks again once the quiet is over.)
+            ctx.request_repaint_after(super::final_job::QUIET);
+        }
+    }
+
+    /// An export starting keeps the finals it uses for good (the budget for finals made by
+    /// themselves never removes them): the scene's, or in Video mode each kept Water scene's.
+    fn keep_exported_finals(&mut self) {
+        let exporting = self.panels.export.busy();
+        let started = exporting && !self.water_final.exporting;
+        self.water_final.exporting = exporting;
+        if !started {
+            return;
+        }
+        let finals = &self.water_final.finals;
+        if self.in_video_mode() {
+            for print in self.video.finals.complete_takes() {
+                finals.keep(print);
+            }
+        } else if let Some(found) = self.water_final.found.as_ref().filter(|f| f.status.complete() && f.status.own) {
+            finals.keep(found.make.print());
+        }
     }
 
     /// Where a Water scene's playhead is `dt` seconds after `time`: on at the Speed, or, while the
