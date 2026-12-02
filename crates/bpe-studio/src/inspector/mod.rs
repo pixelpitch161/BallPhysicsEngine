@@ -117,7 +117,7 @@ mod header;
 mod own;
 mod physics;
 mod placement;
-/// A Water Pour's flow presets.
+/// A Sand's knobs and its Start from row.
 mod sand_presets;
 mod slots;
 mod surface;
@@ -126,6 +126,7 @@ mod tests;
 /// A Water Liquid's Use a liquid menu.
 mod use_liquid;
 mod water_lamp;
+/// A Water Pour's flow presets.
 mod water_pour;
 
 use edits::*;

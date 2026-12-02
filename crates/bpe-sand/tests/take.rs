@@ -123,6 +123,26 @@ fn any_moment_can_be_read_first() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The moment just read, asked for again (the editor's stage asks each time it repaints), is the one
+/// already read: nothing is decoded or built again.
+#[test]
+fn the_same_moment_again_is_not_read_again() {
+    let Some(gpu) = card() else { return };
+    let dir = folder("again");
+    let mut run = scenes::steps(&mixed(), 0.5 * SKETCH_RATE).start(&gpu);
+    make(&mut run, &dir, 70);
+    let mut reader = TakeReader::open(&dir).unwrap();
+    let first = reader.moment(65).unwrap().clone();
+    let (poses, looks) = (reader.moment(65).unwrap().poses.as_ptr(), reader.moment(65).unwrap().looks.as_ptr());
+    let again = reader.moment(65).unwrap();
+    assert_eq!((again.poses.as_ptr(), again.looks.as_ptr()), (poses, looks), "the same lists, not built again");
+    assert!(same(&again.poses, &first.poses) && again.looks == first.looks);
+    // Another frame is read as before.
+    assert_eq!(reader.moment(66).unwrap().frame, 66);
+    assert!(same(&reader.moment(65).unwrap().poses, &first.poses), "and back");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A still heap's moments cost almost nothing.
 #[test]
 fn a_still_heap_costs_almost_nothing() {

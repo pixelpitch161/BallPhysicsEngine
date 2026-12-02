@@ -226,7 +226,8 @@ below). Sand is the editor's fourth scene kind: the New scene chooser has a Sand
 - `bpe-kit/src/modules/sand/`: the cards (Sand world, Grains, Feel, Colour, Spout, Fill), `PRESETS`, `preset_of`
   and `size_name` (Extremely fine under 1.5 px, Fine sand, Sand, Coarse sand, Grit, Gravel, Rocky from 30).
 - `bpe-sand` additions: `Sand::set_gravity` (wakes every grain), the take's head written after every whole second,
-  `TakeWriter::resume`, `TakeReader::open_stored` (the pinned take, no engine check).
+  `TakeWriter::resume`, `TakeReader::open_stored` (the pinned take, no engine check), and `TakeReader::moment`
+  hands the moment it last built back as it is (the stage asks each time it repaints).
 - The pinned take: `bpe-kit/tests/data/sand-take/` (212 grains of 8 px, 2 s, made once by an ignored test) and
   `sand_take_pinned.rs` against `golden-sand-take.txt`, text only (frame, grains, a hash of poses and looks): how a
   moment draws is S1's `golden-sand-draw`, so S2 has no card picture of its own.
@@ -249,7 +250,9 @@ below). Sand is the editor's fourth scene kind: the New scene chooser has a Sand
 - `final_job.rs`, `final_ui.rs`: `SandFinal` beside `WaterFinal`, on R1's folder, switch, budget, quiet time and
   rules (`FinalJob` is generic over its result). The Finals menu's switch, budget and Clear act on both; a Sand
   scene hides Preview final frame and has no timeline Final lane (the status line and the stage show the final).
-  The room a final needs is 64 bytes a grain a second until a make has measured a second of its own.
+  The room a final needs is 64 bytes a grain a second until a make has measured a second of its own. Opening
+  another scene stops the Sand final, by hand or by itself, and keeps its half-made take (it isn't put aside as
+  an edit's is). Where the final is made the playhead plays at real time; past it, it waits for the draft.
 - The inspector: a Sand's Grains and Feel sliders are knobs (`widgets::Knob` through the grid's `knobs` hook: Grain
   size on a log rail, words at the rail's ends, a readout under the rail) and a Start from row of the seven presets
   sets the six knobs on every selected Sand in one undo step (`Edit::SandPreset`), the matched preset picked. Saved

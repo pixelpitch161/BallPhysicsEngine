@@ -25,6 +25,7 @@ impl Studio {
         }
         self.water_draft.auto.forget_scene();
         self.water_final.superseded.clear();
+        self.sand_final.superseded.clear();
         self.scene = scene;
         self.path = path;
         self.history = History::default();
@@ -67,6 +68,9 @@ impl Studio {
         self.army_stage.for_new_scene(self.panels.inspector.render.as_ref());
         self.army_run.set(bpe_kit::things::army::setup_of(&self.scene, &self.resolved));
         self.sand_stage.for_new_scene();
+        // (A Sand final of the scene before, by hand or by itself, goes no further.)
+        self.sand_final.stale = true;
+        self.sand_final.stop_make();
         // The sand starts over for the new scene (and stops for any other kind).
         let sand = self.sand_run.setup_of(&self.scene, &self.resolved, true);
         self.sand_run.set(sand, self.panels.inspector.render.as_ref());

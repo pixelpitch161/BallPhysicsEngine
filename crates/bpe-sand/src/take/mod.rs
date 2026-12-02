@@ -225,6 +225,8 @@ pub struct TakeReader {
     /// The frame `last` is at.
     at: Option<u32>,
     moment: TakeMoment,
+    /// The frame `moment` was built for (asked for again, it is handed back as it is).
+    built: Option<u32>,
 }
 
 impl TakeReader {
@@ -251,6 +253,7 @@ impl TakeReader {
             last: Vec::new(),
             at: None,
             moment: TakeMoment::default(),
+            built: None,
         })
     }
 
@@ -265,6 +268,10 @@ impl TakeReader {
     /// Moment `frame` (reading on from the last one asked for when it can).
     pub fn moment(&mut self, frame: u32) -> anyhow::Result<&TakeMoment> {
         ensure!(frame < self.head.frames, "the take has no frame {frame}");
+        if self.built == Some(frame) {
+            return Ok(&self.moment);
+        }
+        self.built = None;
         let second = frame / 60;
         while self.looks_seconds <= second {
             let (first, looks) = point::read_looks(&self.dir, self.looks_seconds)?;
@@ -299,6 +306,7 @@ impl TakeReader {
             .collect();
         let n = self.last.len().min(self.looks.len());
         self.moment.looks = self.looks[..n].to_vec();
+        self.built = Some(frame);
         Ok(&self.moment)
     }
 

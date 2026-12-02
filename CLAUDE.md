@@ -40,7 +40,7 @@ same: there's no backward compatibility until the owner is happy with the softwa
 - **Drawing**: things draw into a `Frame` (`bpe-gfx/src/frame/`) and the renderer draws it: balls through one
   layered uber-shader, shapes and text through paths, trails as strips, particles as sprites, then lighting passes,
   effects, bloom and grade. A frame with no Lighting card is byte-identical to before lighting existed.
-- Scene files are format 14 (`save.rs`; 12 still opens). Built-in scenes live in `bpe-kit/src/library/` (the owner
+- Scene files are format 15 (`save.rs`; 12 still opens). Built-in scenes live in `bpe-kit/src/library/` (the owner
   asked for them on 2026-11-10; `docs/notes/library.md`); test scenes live in `bpe-kit/src/scenes.rs` behind
   `test-scenes`.
 

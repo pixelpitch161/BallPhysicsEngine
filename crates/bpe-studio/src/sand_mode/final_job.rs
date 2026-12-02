@@ -433,13 +433,17 @@ impl SandFinal {
         }
     }
 
+    /// Whether the scene's own final is made at `frame` (the stage shows it there).
+    pub fn made_at(&self, frame: u32) -> bool {
+        self.found.as_ref().is_some_and(|found| found.status.own && found.status.good_at(frame))
+    }
+
     /// The scene's own take's moment `frame`, where it is made (`None`: the stage shows the draft).
     pub fn moment(&mut self, finals: &Finals, frame: u32) -> Option<&TakeMoment> {
-        let found = self.found.as_ref()?;
-        if !(found.status.own && found.status.good_at(frame)) {
+        if !self.made_at(frame) {
             return None;
         }
-        let print = found.make.print();
+        let print = self.found.as_ref()?.make.print();
         if self.reader.as_ref().is_none_or(|(p, reader)| *p != print || reader.frames() <= frame) {
             self.reader = TakeReader::open(&finals.take_dir(print)).ok().map(|reader| (print, reader));
         }

@@ -87,11 +87,18 @@ impl Studio {
         }
     }
 
-    /// Where the playhead goes next while a Sand scene plays ([`draft::next_time`]): it waits for the
-    /// draft, and asks it for the sand there.
+    /// Where the playhead goes next while a Sand scene plays: at real time where the scene's final is
+    /// made (the stage shows it there), else it waits for the draft ([`draft::next_time`]); either way
+    /// it asks the draft for the sand there.
     pub(crate) fn sand_next(&mut self, time: f64, dt: f64) -> f64 {
         let Some(job) = &self.sand_run.job else { return time + dt };
-        let next = draft::next_time(time, dt, job.reached().unwrap_or(0), self.duration());
+        // (As the stage: the final shows only while the draft's body is the scene as it is.)
+        let current = self.sand_run.setup.as_ref().is_some_and(|setup| setup.print == job.plays());
+        let next = if current && self.sand_final.made_at(draft::frame_of(time + dt)) {
+            time + dt
+        } else {
+            draft::next_time(time, dt, job.reached().unwrap_or(0), self.duration())
+        };
         job.follow(draft::frame_of(next));
         next
     }

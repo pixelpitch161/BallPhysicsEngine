@@ -1,6 +1,6 @@
 //! What a scene simulates: bouncing balls, water running through a course, an army's squads
-//! fighting on a field, or sand pouring through a course. Each kind of scene has its own things, cards, editor and physics; no two
-//! share a scene.
+//! fighting on a field, or sand pouring through a course. Each kind of scene has its own things,
+//! cards, editor and physics; no two share a scene.
 
 use serde::{Deserialize, Serialize};
 

@@ -389,3 +389,99 @@ fn water_finals_are_untouched_by_sand() {
     water.follow_sand_final(&ctx);
     assert!(water.sand_final.found.is_none() && water.water_final.found.is_some());
 }
+
+/// Review Focus 5: leaving a Sand scene (for a Water, a Balls or a new scene) stops its draft and its final,
+/// a make by hand too, and forgets what it was to make next.
+#[test]
+fn leaving_a_sand_scene_stops_its_draft_and_final() {
+    use crate::water_mode::final_job::FinalJob;
+    let mut studio = small("leave", 0.25);
+    let ctx = egui::Context::default();
+    assert!(studio.sand_run.setup.is_some(), "the draft plays the Sand scene");
+    // Make final pressed (a make by hand), with Make final asked for again and a final put aside.
+    let (job, ended) = FinalJob::pretend(print(&studio), 0, 3, 15);
+    studio.sand_final.job = Some(job);
+    studio.sand_final.then_make = true;
+    studio.sand_final.superseded = vec![7];
+    studio.replace_scene(bpe_kit::things::water::new_water_scene(&studio.kit.registry, ""), None);
+    let job = studio.sand_final.job.as_ref().expect("still ending");
+    assert!(job.stopping(), "a make by hand stops with its scene");
+    assert!(!studio.sand_final.then_make && studio.sand_final.superseded.is_empty());
+    assert!(studio.sand_run.setup.is_none() && studio.sand_run.job.is_none(), "the draft stops");
+    drop(ended);
+    studio.follow_sand_final(&ctx);
+    assert!(studio.sand_final.job.is_none() && studio.sand_final.found.is_none());
+    assert!(studio.sand_final.words(true).is_none(), "nothing said of the last scene's final");
+    // And to a Balls scene and back to Sand: nothing of the last Sand scene's final carries on.
+    studio.replace_scene(bpe_kit::new_scene(&studio.kit.registry), None);
+    studio.follow_sand_final(&ctx);
+    assert!(studio.sand_final.job.is_none() && studio.sand_run.setup.is_none());
+}
+
+/// Another Sand scene opened while the first makes its final by itself: that make stops, and the first
+/// scene's half-made take is kept for when it is opened again (not removed as an edit's would be).
+#[test]
+fn opening_another_sand_scene_keeps_the_first_ones_take() {
+    let mut studio = small("another", 0.25);
+    studio.water_final.by_itself = true;
+    let ctx = egui::Context::default();
+    let first_print = print(&studio);
+    let finals = studio.water_final.finals.clone();
+    std::fs::create_dir_all(finals.take_dir(first_print)).unwrap();
+    finals.mark_by_itself(first_print);
+    let ended = studio.sand_final.pretend_by_itself();
+    // Another Sand scene, the same but pouring faster.
+    let mut other = studio.scene.clone();
+    let spout = first(&studio, SPOUT);
+    other
+        .things
+        .get_mut(&spout)
+        .unwrap()
+        .slots
+        .get_mut(&SlotId::Main)
+        .unwrap()
+        .params
+        .set("rate", Value::Number(20_000.0));
+    studio.replace_scene(other, None);
+    studio.follow_sand_final(&ctx);
+    assert!(studio.sand_final.job.as_ref().unwrap().stopping(), "the first scene's make stops");
+    assert!(studio.sand_final.superseded.is_empty(), "not put aside: it is another scene's");
+    drop(ended);
+    studio.follow_sand_final(&ctx);
+    assert!(studio.sand_final.job.is_none());
+    assert_ne!(print(&studio), first_print, "the second scene's final is found");
+    // The second scene's make by itself begins: the first's take stays.
+    let next = studio.sand_final.pretend_by_itself();
+    studio.follow_sand_final(&ctx);
+    assert!(finals.take_dir(first_print).exists(), "the first scene's take is kept");
+    drop(next);
+}
+
+/// Decision 12: where the final is made the playhead plays at real time (the stage shows the final); past it,
+/// it waits for the draft again.
+#[test]
+fn the_playhead_plays_at_real_time_where_the_final_is_made() {
+    let mut studio = small("real-time", 10.0);
+    let setup = studio.sand_run.setup.clone().expect("the draft's setup");
+    let (device, queue) = bpe_gfx::test_device().expect("a graphics device (install mesa-vulkan-drivers)");
+    let job = crate::sand_mode::draft::SandDraftJob::start(&device, &queue, setup.clone()).expect("the draft starts");
+    // (Once its body plays the scene as it is, as the stage's final shows only then.)
+    let started = Instant::now();
+    while job.plays() != setup.print {
+        assert!(started.elapsed().as_secs() < 120 && !job.failed(), "the draft's body is built");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    studio.sand_run.job = Some(job);
+    // No final: 4 s is far past what the draft has reached, so the playhead waits there.
+    assert_eq!(studio.sand_next(4.0, 0.5), 4.0);
+    // The final made through 5 s: the playhead goes on at real time over it.
+    let own = print(&studio);
+    let dir = studio.water_final.finals.take_dir(own);
+    std::fs::create_dir_all(&dir).unwrap();
+    let book = SandBook { frames: 300, points: vec![120, 240], grains: 400, ..SandBook::new(own, this_card()) };
+    write_book(&dir, &book).unwrap();
+    find(&mut studio);
+    assert_eq!(studio.sand_next(4.0, 0.5), 4.5);
+    // Past what is made, it waits for the draft again.
+    assert_eq!(studio.sand_next(6.0, 0.5), 6.0);
+}
