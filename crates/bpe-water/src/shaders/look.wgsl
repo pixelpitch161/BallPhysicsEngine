@@ -230,8 +230,8 @@ const SOAKS: f32 = 4.0;
 // step of the light map's texels.
 const FACE_BLUR: f32 = 0.25;
 const FACE_BLUR_MOST: f32 = 16.0;
-// How much of the light falling on the back it gives off into the room, in its own colour (R6's fill).
-const BACK_BOUNCE: f32 = 0.5;
+// How much of the light falling on the back it gives off into the room, half in its own colour (R6's fill).
+const BACK_BOUNCE: f32 = 0.35;
 // A back darker than this (its brightest channel) throws less than its colour's full share.
 const BACK_HUE_FLOOR: f32 = 0.05;
 // The surface's bend and depth are read from the ladder at about this blur (world px).
@@ -1256,11 +1256,13 @@ fn fs_spread_in(in: FullOut) -> @location(0) vec4<f32> {
         let solid = 1.0 - o;
         let solid_colour = lu.materials[owner_at(p)].colour.rgb;
         // (The back, where no liquid covers it, throws its share into the room: R6's fill light. It throws
-        // its colour, not its darkness, so a dark rock back fills a room as a pale one does, and only
-        // what the Ambient, the light from all round, leaves dark: a fully lit room takes none.)
+        // half white and half its colour, not its darkness, so a dark rock back fills a room as a pale one
+        // does, and only what the Ambient, the light from all round, leaves dark: a room with much Ambient
+        // takes little, a fully lit one none.)
         let albedo = back_albedo(p);
-        let hue = albedo / max(max(albedo.r, max(albedo.g, albedo.b)), BACK_HUE_FLOOR);
-        let back = max(o - liquid, 0.0) * BACK_BOUNCE * clamp(1.0 - lu.light.x, 0.0, 1.0);
+        let hue = 0.5 + 0.5 * albedo / max(max(albedo.r, max(albedo.g, albedo.b)), BACK_HUE_FLOOR);
+        let dark = clamp(1.0 - lu.light.x, 0.0, 1.0);
+        let back = max(o - liquid, 0.0) * BACK_BOUNCE * dark * dark;
         e += lu.light.y * lit * (liquid * liquid_colour + solid * solid_colour + back * hue);
     }
     return vec4<f32>(e, liquid);

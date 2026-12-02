@@ -128,4 +128,32 @@ R6 stays out of `bpe-studio` entirely.
 
 ## As built
 
-(Filled in when built.)
+Built as planned (decisions 1 to 7), then changed after the first full-size pictures and the review. The notes'
+"R6: fill light and lit rock (as built)" in `docs/notes/water.md` describe the result; what changed from the plan:
+
+- **The face's light lights only the colour.** As first built, `lit = max(rim, face)` fed the shine too, and the
+  shine's way (`lamp_3d` of the nearest face's lamp way) is straight at you where that face is in shadow: a full
+  shine wherever the nearest face was dark (a Ramp's flat front came out near white, with a step at its bevel and a
+  line along its mitre). Now `max(rim x facing, takes x face x normal.z)` lights the colour, and the shine and
+  glass's edge keep the rim's light (test 38 fails the old way).
+- **Shorter soaks** (`FACE_SOAK` 0.25 to 0.1, `FILL_SOAK` 120 to 60 px): at 150 px the rock 200 px under a lit room
+  took a quarter of its light, with a hard step where its rays came out into the room under the floor instead. And
+  **a blur by depth** (`face_light_at(p, deep)`, five points at 0.25 x depth, at most 16 px), so a shadow's edge
+  deep in rock is soft, not a step of the light map's texels.
+- **The fill throws half white, half the back's colour, and only what the Ambient leaves** (`(1 - Ambient)^2`,
+  `BACK_BOUNCE` 0.35). As planned (`albedo x 0.5`) a dark rock back gave almost nothing (the shade under the Ramp
+  moved from sRGB 30 to 34); its full colour over its brightest channel made Lamp-lit rock's room a saturated orange,
+  and Glass lab's back clipped to white.
+- **A Sun through the course's rock** lights the face with no soak (the review: rock under a room took
+  `exp(-depth / soak)` and the rock beside it all, a hard column under every room).
+- From the review too: a lamp just past a face lights it (`come_out`'s last step could pass the lamp); a solid with
+  Takes light 0 writes weight 0 (its neighbours' light isn't pulled down where they meet); face light only over the
+  picture; a gather texel whose middle is open reuses the open's light; the speed measure turns the rock's Takes
+  light off (it turned an unused piece's); the kit test's key reaches 2 (the default was 1); the rooms course's
+  rooms are the size meant (`carved_box` swept wide boxes too far).
+- Not changed: a thin wall between a lit room and a shut one is lit across from its lit side, fading over the soak
+  (a 40 px wall's far edge about half). Test 13 reads its walled chamber on the back for that reason.
+- **Looks**: Neon's Material `#12101e` to `#48405c`; Molten's Basalt `#241c1a` / `#0e0a09` to `#3a2c26` /
+  `#17110f`; every Takes light 1; Lamp-lit rock unchanged.
+- **Speed**: see the notes' "Measured". The owner's card's number comes from the card job's timing step (it now runs
+  `look_speed_with_rock`) in the one card check on main after the water fixes.

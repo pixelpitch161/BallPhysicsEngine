@@ -2687,3 +2687,72 @@ Plan: `docs/superpowers/plans/water-fixes/r4-truer-water.md` (its "As built and 
 - `bpe-water --test truer` (all ignored, measures by hand): `streams`, `drains`, `timing`, `pockets`, `calm`,
   `rest`, `keeps`, `hole`, `wobble`; `scenes::review_pour`, `review_stream`, `review_gap` (shots `tap`, `tapwide`, `gap`) rebuild the review's
   scenes.
+
+## R6: fill light and lit rock (as built)
+
+Plan: `docs/superpowers/plans/water-fixes/r6-fill-light-and-lit-rock.md` (its "As built" has the review's findings and
+what changed after the first pictures). Spec: `docs/superpowers/specs/2026-12-01-water-review-fixes-design.md` ("R6").
+Nothing in `bpe-studio` or the physics changed.
+
+### The light drawing (`bpe-water draw/look/{inputs,numbers,gpu,mod}.rs`, `shaders/look.wgsl`)
+
+- **Takes light** (`MaterialLook.takes_light`, 1 by default, in `MaterialL.edge.w`): how much a solid's face takes the
+  light past its rim. 0 is the rim alone, as before R6.
+- **The face's lamp light** (`fs_light`, the shot's map only): a fourth target (`r`, binding 31 `lface` in the
+  compose) holds, for each texel inside a solid that takes light and isn't glass, the lamps' light its face takes;
+  0 with weight 0 elsewhere, and only over the picture (`u.view`, plus the blur's reach). `lamp_light(.., face:
+  true)`: each ray first comes out of the solid toward the lamp (`come_out`, stepped by the depth, at least a texel)
+  and is marched from there as any ray (soft shadows, glass, liquid, caustics), times `exp(-t / soak)`, `soak` =
+  `FACE_SOAK` (0.1) x Reach (60 px at 600); none past `SOAKS` (4) soaks. A Sun with Shadows on lights the course's
+  rock with no soak (its light comes in through the rock, R3), so rock under a room meets the rock beside it; a lamp
+  just past a face lights it from where it is; with Shadows off the face is lit as the open would be.
+- **The face's spread light** (`fs_spread_gather`'s second target, binding 40 `spread_f`): for a texel's closed
+  share, cones that first come out of the solid, `exp(-t / FILL_SOAK)` (60 px); a texel whose middle is open takes
+  the open's gather.
+- **The solid's colour** (`composed`): `albedo x (ambient + max(rim x facing, takes x face x normal.z) + max(rim
+  spread, takes x face spread))`. The face light is read blurred by depth (`face_light_at`: centre and four points of
+  a rotated grid at `FACE_BLUR` 0.25 x depth, at most 16 px), so a shadow's edge deep in rock is soft. The shine and
+  glass's edge keep the rim's light: the face's light comes from no one way (`lamp_3d` of no light is straight at
+  you, which made a full-strength shine wherever the nearest face was in shadow).
+- **The fill** (`fs_spread_in`): the back, where no liquid covers it, gives off `Bounce x lit x hue x open x
+  BACK_BOUNCE (0.35) x (1 - Ambient)^2`, `hue` half white and half its colour over its brightest channel (at least
+  `BACK_HUE_FLOOR` 0.05): a dark rock back fills a room as a pale one does, warmed by its own colour, and a room the
+  Ambient already lights takes little (Glass lab's 0.75 a sixteenth, Paint on paper's 0.95 nearly none, so neither
+  washes out to white). The spread-in pass binds the gradients (17) and the back's picture (28).
+
+### The kit (`modules/water/{solids,looks}.rs`, `things/water/look.rs`)
+
+- `MaterialCard.takes_light` ("Takes light", Material group, 0 to 1e9, span 0 to 2, keyframable, 1). It is in the
+  water sources print (`solids.rs`), so takes made before R6 are made again once; the physics print never reads it.
+- Looks: every look keeps Takes light 1. **Neon in the dark**'s Material colour is `#48405c` (was `#12101e`, black
+  under any light), so its pieces and walls show and its glow lights them; **Molten**'s Basalt is `#3a2c26` /
+  `#17110f` (was `#241c1a` / `#0e0a09`), so the lava lights the rock round it. Lamp-lit rock's Ambient and Bounce
+  stay (0.12, 0.4): with the fill its shaded corners are dim warm brown, not black.
+
+### Tests
+
+- `bpe-water --test look`: 35 `a_lamp_lights_the_rocks_face_across_its_lit_side`, 36
+  `the_lit_back_fills_a_shaded_corner`, 37 `a_glow_lights_a_pieces_face`, 38
+  `a_pieces_shine_comes_only_from_its_lit_rim` (fails with the shine taking the face light); 13 reads its walled
+  chamber on the back (the dividing wall's face is now lit across from the glow's side); `look_speed_with_rock`
+  (ignored: a measure, also in the card job's timing step).
+- `bpe-kit`: `a_materials_takes_light_reaches_the_look`; `full_size_look` gains the `water-rooms` group (an upper
+  room draining into a lower one, a side room, rock round them all, a Ramp).
+
+### Measured
+
+- Full-size look check before (main at R3, 662088e) and after, both courses (`water-looks`, `water-rooms`), the same
+  takes: in Lamp-lit rock the shade under the Ramp went from sRGB (30, 22, 14) to (54, 32, 18) and the lit back from
+  (136, 88, 52) to (183, 111, 63); the Ramp is lit across its face with no step at its bevel; the rock under the
+  upper room's floor fades smoothly down from it. Glass lab, Paint on paper, Cartoon, Ferrofluid and Plain change by
+  a few levels at most. Sheets: project files `ballphysics/water-fixes/r6-pictures/`.
+- Speed (`look_speed_with_rock`: two lit rooms in rock, a pool, Best, half size, 6,651 drops), on the cloud's
+  software card in release: 458 ms a picture with the rock taking light, 304 ms with its Takes light 0 (about what
+  it cost before R6): half as much again, nearly all the face's marches in the rock round the rooms. The owner's
+  card's number is in the card job's timing step (it runs this measure) from the one card check on main after the
+  water fixes.
+
+### Known, left for later
+
+- The face model is a 2.5D one: a thin wall between a lit room and a shut one is lit across from the lit side, fading
+  over the soak (a 40 px wall's far edge takes about half), so the shut room's wall shows a little light at its edge.
