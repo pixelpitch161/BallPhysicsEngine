@@ -1,6 +1,6 @@
 //! An Army scene's things (Army mode part B): the **Squad**, a block of fighters of one side and
 //! one kind. There is no Side thing and no Field thing: the side is a setting on the squad, and the
-//! field is the camera's one fixed screen ([`field`]). The battle itself is `bpe-army`'s; a scene
+//! field is the Battle card's Field size in screens, centred on the world's middle ([`field`]). The battle itself is `bpe-army`'s; a scene
 //! becomes its setup in [`setup_of`] and a battle is drawn by [`draw::army_frame`].
 
 pub mod draw;
@@ -14,7 +14,7 @@ use glam::Vec2;
 
 use crate::modules::army::{ArmyKind, ArmySide, BATTLE, SquadCard};
 
-pub use field::{fit, to_field, to_world};
+pub use field::Field;
 pub use setup::setup_of;
 
 pub const SQUAD: &str = "army_squad";
@@ -128,6 +128,7 @@ fn set_card(scene: &mut Scene, id: ThingId, card: &SquadCard) {
 /// moves it in so that it fits on the field. A squad added from the tree's menu comes through here.
 pub fn name_and_fit(scene: &mut Scene, id: ThingId) {
     let card = squad_card(scene, id);
+    let field = Field::of_scene(scene);
     let (side, kind) = (card.side.to_engine(), card.kind.to_engine());
     // (Its own placeholder name is taken by itself: it is let go first.)
     if let Some(thing) = scene.things.get_mut(&id) {
@@ -136,24 +137,30 @@ pub fn name_and_fit(scene: &mut Scene, id: ThingId) {
     let name = scene.free_name(&squad_name(side, kind));
     if let Some(thing) = scene.things.get_mut(&id) {
         thing.name = name;
-        let at = fit(kind, card.wide, card.deep, to_field(thing.transform.position));
-        thing.transform.position = to_world(at);
+        let at = field.fit(kind, card.wide, card.deep, field.to_field(thing.transform.position));
+        thing.transform.position = field.to_world(at);
     }
 }
 
 /// Moves every squad of an Army scene in so that its whole block is on the field (after its Wide,
-/// Deep or Kind changed, or a Position was typed past the edge), so a squad is never kept at a place
-/// the battle doesn't show it. Whether any moved.
+/// Deep or Kind changed, a Position was typed past the edge, or the Field size got smaller), so a
+/// squad is never kept at a place the battle doesn't show it. Whether any moved.
 pub fn fit_squads(scene: &mut Scene) -> bool {
     if scene.sim != SimKind::Army {
         return false;
     }
     let ids: Vec<ThingId> = scene.things.values().filter(|t| t.kind == SQUAD).map(|t| t.id).collect();
+    let field = Field::of_scene(scene);
     let mut moved = false;
     for id in ids {
         let card = squad_card(scene, id);
         let Some(thing) = scene.things.get_mut(&id) else { continue };
-        let at = to_world(fit(card.kind.to_engine(), card.wide, card.deep, to_field(thing.transform.position)));
+        let at = field.to_world(field.fit(
+            card.kind.to_engine(),
+            card.wide,
+            card.deep,
+            field.to_field(thing.transform.position),
+        ));
         if (at - thing.transform.position).abs().max_element() > 1e-3 {
             thing.transform.position = at;
             moved = true;
@@ -166,6 +173,36 @@ pub fn fit_squads(scene: &mut Scene) -> bool {
 mod tests {
     use super::*;
     use crate::things::scene::root_cards;
+
+    fn to_world(p: Vec2) -> Vec2 {
+        Field::ONE.to_world(p)
+    }
+
+    fn to_field(p: Vec2) -> Vec2 {
+        Field::ONE.to_field(p)
+    }
+
+    #[test]
+    fn a_smaller_field_moves_squads_in_and_a_bigger_one_keeps_them() {
+        let reg = crate::registry();
+        let mut scene = new_army_scene(&reg, "");
+        let size = |scene: &mut Scene, n: f64| {
+            scene.card_mut(ThingId::ROOT, SlotId::Battle).unwrap().params.set("field_size", Value::Number(n));
+        };
+        size(&mut scene, 4.0);
+        // 3,000 pixels below the middle: on a field of 4 screens (3,840 down each way), past one of 2.
+        let id = add_squad(&mut scene, &reg, Side::Red, Kind::Riders, 5, 2, Vec2::new(-1500.0, 3000.0)).unwrap();
+        assert_eq!(scene.things[&id].transform.position, Vec2::new(-1500.0, 3000.0));
+        size(&mut scene, 6.0);
+        assert!(!fit_squads(&mut scene), "a bigger field keeps every squad where it is");
+        size(&mut scene, 2.0);
+        assert!(fit_squads(&mut scene));
+        let two = Field::screens(2.0);
+        let at = two.to_field(scene.things[&id].transform.position);
+        // Moved in from the left and from the bottom: five riders reach 2 x 8.5 + 3.1 across, and a middle stays 8
+        // from the edge.
+        assert!((at - Vec2::new(20.1, 960.0 - 8.0)).length() < 1e-3, "{at}");
+    }
 
     #[test]
     fn a_squad_made_too_wide_for_where_it_stands_is_moved_in() {

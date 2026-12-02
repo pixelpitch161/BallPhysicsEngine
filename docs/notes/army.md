@@ -148,7 +148,7 @@ Plan: `docs/superpowers/plans/army-mode/part-b-editor.md` (decisions 1 to 38, an
   `setup_of(scene, resolved)` turns the scene into the engine's `Setup` (squads in tree order, disabled ones left
   out) and the squad ids in the same order.
 - **The picture** (`things/army/draw.rs`, `look.rs`): `army_frame(resolved, battle, frame)` draws the battle as
-  sprites (the grass as the background gradient top to bottom, 16 soft patches, the fallen fading out over 20 s,
+  sprites (the ground as the background, the fallen fading out over 20 s,
   shadows, each fighter's marks, arrows rising and landing on their line). The field fills a 9:16 video and stands
   whole in the middle of any other shape. Text and the placing aids never go into the frame.
 - **Refused for now, in plain words**: export (`bpe_cli::NO_ARMY_EXPORT`, in the CLI and greyed in the editor),
@@ -190,3 +190,43 @@ Plan: `docs/superpowers/plans/army-mode/part-b-editor.md` (decisions 1 to 38, an
   Full-size pictures: `LOOK_ONLY=army` (the example setup at 0, 8 and 20 s).
 - **Next** (Aedan tests first): the Mind, then saving a video (lift `NO_ARMY_EXPORT`, `army_frame` is already what a
   video would draw), then sound.
+
+## A bigger field, zoom and pan, and a white ground (as built)
+
+Plan: `docs/superpowers/plans/army-mode/zoom-and-white-ground.md` (decisions 1 to 10). Aedan asked after testing part
+B (2026-12-02) to zoom out for much larger battles and for a plain white-ish ground. **No behaviour changed**: on a
+one-screen field every battle is the same as before (`golden-army.txt` didn't move).
+
+- **Field size** (Battle card, `field_size`, 1 to 10 screens, decimals, default 1; also a drag value on the stage's
+  strip, one undo step a drag): the field is that many screens across and down, keeping 9:16. It grows from the
+  world's middle, so squads keep their world places; a smaller field moves squads in (`fit_squads`).
+- **Engine**: `Setup.field: (f32, f32)` in field units (`Default` is `FIELD`; `mended()` makes a size that isn't a
+  number `FIELD` and keeps it `MIN_FIELD` (40 x 40) to `MAX_FIELD` (2700 x 4800)). Mending middles, squads walking
+  and backing away (`think.rs`), keeping fighters on the field and runners leaving it (`push.rs`) use it; the grids
+  are sized from it (`Grid::new`, cells across = ceil(width / 10) + 2). Speed (container, release): 20,000 fighters
+  in 20 blocks on a ten-screen field, 5.5 ms a step (3x real time); one-screen numbers unchanged.
+- **Kit**: `field::Field { screens }` (`ONE`, `screens()`, `of_scene`, `of_resolved`, `size`, `world`,
+  `to_field`, `to_world`, `fit`) replaces the free `to_field` / `to_world` / `fit` and `FIELD` (callers say which
+  field). `setup_of` sets the setup's field. `draw::army_frame` draws the whole field into the picture
+  (`whole_field(field, video)`: a field of 4 screens a quarter as big); the stage changes `frame.camera` to zoom.
+- **Ground** (`look.rs`): one plain warm white, `GROUND = #EDEBE6`, as a two-stop even blend (the background
+  pass's fast path); no patches. Spear `#6E5A42`, bow `#7A5A30` and arrow `#3B342B` are darker so they show on white.
+  The stage's ghost outline is the side's main colour and the picked squad's box `#22252B` (`style/army.rs`).
+- **Stage zoom and pan** (`field_view.rs`, `stage.rs`, as Water's whole course): `ArmyStage.zoom: Option<Zoom { by,
+  centre, field }>`; the wheel or a pinch zooms about the pointer from 1 (the whole field) to `4 x Field size`
+  (`ZOOM_PER_SCREEN`); a middle drag or Space + drag pans; a double middle-click or **Fit** (on the strip while
+  zoomed) shows the whole field again. `Zoom::kept` keeps the picture all field. The picture's rect never moves; only
+  the renderer's camera does (`FieldView.camera`, in the picture's redraw key). A zoom is let go when the Field size
+  changes or another scene opens. Placing is main-button only and skipped while panning; aids and words are clipped
+  to the picture (a squad's word only when its middle is in it). Space over the field holds like over Water's course
+  (`ArmyStage.over_field`, the shared `water_stage.space_hold` in `app/shortcuts.rs`). The Setup hint adds "Scroll
+  to zoom."
+- **Tests**: bpe-army `setup::tests::a_field_is_mended_and_middles_kept_on_it`, `grid::tests::a_big_field_has_cells_all_over_it`,
+  `push::tests::runners_are_gone_past_the_edge_of_their_field_and_others_kept_on_it`,
+  `behaviour::a_big_field_holds_a_battle_far_past_one_screen`, `speed::a_big_battle_on_the_biggest_field` (ignored);
+  bpe-kit `field::tests` (a bigger field grows from the middle, fits where the battle puts it), `setup::tests::the_field_size_makes_the_battles_field`,
+  `tests::a_smaller_field_moves_squads_in_and_a_bigger_one_keeps_them`, `draw::tests::a_big_field_is_drawn_whole`,
+  `the_ground_is_plain_white`; bpe-studio `field_view::tests` (zoom about the pointer, kept on the field) and
+  `army_mode::tests` (a bigger field in the same picture, wheel zoom and middle pan, double middle-click and Fit, a
+  click on a zoomed field, Field size on the strip is one undo step, Space + drag pans without placing or playing).
+  Full-size pictures: `LOOK_ONLY=army-big` (a field of 4 screens, 1,768 fighters, at 0 and 20 s).

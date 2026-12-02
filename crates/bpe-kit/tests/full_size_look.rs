@@ -26,7 +26,7 @@
 //!   and parts the water drives (`LOOK_ONLY=water-driven`), and a bucket that tips (`LOOK_ONLY=water-buckets`),
 //!   and a course three screens tall with the camera following the water's front (`LOOK_ONLY=water-tall`).
 //! - Army mode's battle has its own group, `army` (`LOOK_ONLY=army`): the engine's example setup at the start, at
-//!   8 s and at 20 s.
+//!   8 s and at 20 s, and a big battle on a field of 4 screens at the start and at 20 s (`LOOK_ONLY=army-big`).
 //! - `LOOK_TAKES`: a folder the extras' and the looks' finals are kept in, so a change to the look draws again
 //!   without making it again (about 20 minutes on the cloud's software card).
 
@@ -2469,37 +2469,63 @@ fn water_ferrofluid_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, V
 }
 
 /// Army mode's battle at full size (`LOOK_ONLY=army`): the engine's example setup placed into a new Army scene as
-/// the editor places squads, drawn at the start, at 8 s and at 20 s.
+/// the editor places squads, drawn at the start, at 8 s and at 20 s; then a big battle on a field of 4 screens
+/// (drawn whole, a quarter as big) at the start and at 20 s.
 fn army_pictures(gpu: &mut Gpu, only: &Option<String>) -> Vec<(String, Vec<u8>)> {
-    use bpe_kit::things::army::{add_squad, draw::army_frame, new_army_scene, setup_of, to_world};
-    let names = ["army-example-0s", "army-example-8s", "army-example-20s"];
-    if !names.iter().any(|n| wanted(n, only)) {
+    use bpe_army::{Kind, Side};
+    use bpe_kit::things::army::{Field, add_squad, draw::army_frame, new_army_scene, setup_of};
+    let example = ["army-example-0s", "army-example-8s", "army-example-20s"];
+    let big = ["army-big-0s", "army-big-20s"];
+    if !example.iter().chain(&big).any(|n| wanted(n, only)) {
         return Vec::new();
     }
     let reg = kit().registry;
-    let mut scene = new_army_scene(&reg, "");
-    for s in bpe_army::setups::get("example").squads {
-        add_squad(&mut scene, &reg, s.side, s.kind, s.wide, s.deep, to_world(Vec2::new(s.x, s.y))).unwrap();
-    }
-    let resolved = bpe_kit::resolve_scene(&scene, &reg);
-    let (setup, _) = setup_of(&scene, &resolved).expect("an Army scene");
-    let mut battle = bpe_army::Battle::new(&setup);
     let mut out = Vec::new();
-    for (name, seconds) in names.into_iter().zip([0, 8, 20]) {
-        battle.run_to(seconds * bpe_army::STEPS_PER_SECOND);
-        if !wanted(name, only) {
-            continue;
-        }
-        let mut frame = Frame::default();
-        army_frame(&resolved, &battle, &mut frame);
-        let start = std::time::Instant::now();
-        gpu.renderer.render(&gpu.device, &gpu.queue, &frame);
-        while gpu.renderer.programs_waiting() {
+    let mut draw = |scene: &bpe_core::Scene, names: &[&str], seconds: &[u32]| {
+        let resolved = bpe_kit::resolve_scene(scene, &reg);
+        let (setup, _) = setup_of(scene, &resolved).expect("an Army scene");
+        let mut battle = bpe_army::Battle::new(&setup);
+        for (name, seconds) in names.iter().zip(seconds) {
+            battle.run_to(seconds * bpe_army::STEPS_PER_SECOND);
+            if !wanted(name, only) {
+                continue;
+            }
+            let mut frame = Frame::default();
+            army_frame(&resolved, &battle, &mut frame);
+            let start = std::time::Instant::now();
             gpu.renderer.render(&gpu.device, &gpu.queue, &frame);
+            while gpu.renderer.programs_waiting() {
+                gpu.renderer.render(&gpu.device, &gpu.queue, &frame);
+            }
+            let pixels = gpu.renderer.read_output(&gpu.device, &gpu.queue).expect("the picture");
+            eprintln!("{name}: {:.2} s, {} sprites", start.elapsed().as_secs_f32(), frame.particles.len());
+            out.push((name.to_string(), pixels));
         }
-        let pixels = gpu.renderer.read_output(&gpu.device, &gpu.queue).expect("the picture");
-        eprintln!("{name}: {:.2} s, {} sprites", start.elapsed().as_secs_f32(), frame.particles.len());
-        out.push((name.to_string(), pixels));
+    };
+    if example.iter().any(|n| wanted(n, only)) {
+        let mut scene = new_army_scene(&reg, "");
+        for s in bpe_army::setups::get("example").squads {
+            let at = Field::ONE.to_world(Vec2::new(s.x, s.y));
+            add_squad(&mut scene, &reg, s.side, s.kind, s.wide, s.deep, at).unwrap();
+        }
+        draw(&scene, &example, &[0, 8, 20]);
+    }
+    if big.iter().any(|n| wanted(n, only)) {
+        // Four screens: on each side a line of four spear blocks, archers behind them and riders on the wings.
+        let mut scene = new_army_scene(&reg, "");
+        let battle = &mut scene.card_mut(bpe_core::ThingId::ROOT, bpe_core::SlotId::Battle).unwrap().params;
+        battle.set("field_size", bpe_core::Value::Number(4.0));
+        for (side, dir) in [(Side::Blue, 1.0), (Side::Red, -1.0)] {
+            for i in 0..4 {
+                let x = -1500.0 + i as f32 * 1000.0;
+                add_squad(&mut scene, &reg, side, Kind::Spearmen, 40, 8, Vec2::new(x, dir * 900.0)).unwrap();
+                add_squad(&mut scene, &reg, side, Kind::Archers, 30, 4, Vec2::new(x, dir * 1500.0)).unwrap();
+            }
+            for x in [-1900.0, 1900.0] {
+                add_squad(&mut scene, &reg, side, Kind::Riders, 12, 4, Vec2::new(x, dir * 1300.0)).unwrap();
+            }
+        }
+        draw(&scene, &big, &[0, 20]);
     }
     out
 }

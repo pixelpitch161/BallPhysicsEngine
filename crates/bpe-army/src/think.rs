@@ -3,9 +3,9 @@
 
 use bpe_core::maths::Maths;
 
+use crate::Kind;
 use crate::battle::{Battle, DT, Squad, SquadState, turn_towards};
 use crate::setup::EDGE;
-use crate::{FIELD, Kind};
 
 /// What thinking changed: the squad's new self, and whether its riders' charges start again.
 pub(crate) struct Thought {
@@ -87,7 +87,7 @@ pub(crate) fn think(b: &Battle, n: usize) -> Thought {
             && td < keep_off
         {
             q.state = SquadState::KeepAway;
-            back_away(q, from, k.speed);
+            back_away(q, from, k.speed, b.setup().field);
             return out;
         }
         if bd < k.range.unwrap_or(0.0) {
@@ -127,7 +127,7 @@ pub(crate) fn think(b: &Battle, n: usize) -> Thought {
             // Nothing better than the front of ready spearmen: wait, and give ground if they come on.
             q.state = SquadState::Wait;
             if bd < 55.0 && !q.cornered {
-                back_away(q, tq.middle, k.speed * 0.5);
+                back_away(q, tq.middle, k.speed * 0.5, b.setup().field);
                 return out;
             }
             speed = 0.0;
@@ -157,19 +157,19 @@ pub(crate) fn think(b: &Battle, n: usize) -> Thought {
     } else {
         q.state = SquadState::Advance;
     }
-    walk(q, goal, speed);
+    walk(q, goal, speed, b.setup().field);
     out
 }
 
 /// The squad's anchor backs straight away from `from` at `speed`, kept on the field, turning to face away. A squad
 /// that can hardly move for half a second is cornered.
-fn back_away(q: &mut Squad, from: (f32, f32), speed: f32) {
+fn back_away(q: &mut Squad, from: (f32, f32), speed: f32, field: (f32, f32)) {
     let (dx, dy) = (q.x - from.0, q.y - from.1);
     let d = (dx * dx + dy * dy).sqrt();
     let d = if d > 0.0 { d } else { 1.0 };
     let (ox, oy) = (q.x, q.y);
-    q.x = (q.x + dx / d * speed * DT).clamp(EDGE, FIELD.0 - EDGE);
-    q.y = (q.y + dy / d * speed * DT).clamp(EDGE, FIELD.1 - EDGE);
+    q.x = (q.x + dx / d * speed * DT).clamp(EDGE, field.0 - EDGE);
+    q.y = (q.y + dy / d * speed * DT).clamp(EDGE, field.1 - EDGE);
     q.facing = turn_towards(q.facing, (q.y - from.1).det_atan2(q.x - from.0), 3.0 * DT);
     if dist((ox, oy), (q.x, q.y)) < speed * DT * 0.35 {
         q.stuck += DT;
@@ -182,7 +182,7 @@ fn back_away(q: &mut Squad, from: (f32, f32), speed: f32) {
 }
 
 /// The squad's anchor walks towards `goal` at `speed`, turning to face the way it walks.
-fn walk(q: &mut Squad, goal: (f32, f32), speed: f32) {
+fn walk(q: &mut Squad, goal: (f32, f32), speed: f32, field: (f32, f32)) {
     let (dx, dy) = (goal.0 - q.x, goal.1 - q.y);
     let d = (dx * dx + dy * dy).sqrt();
     if d > 1.0 {
@@ -194,6 +194,6 @@ fn walk(q: &mut Squad, goal: (f32, f32), speed: f32) {
         q.x += cos * s;
         q.y += sin * s;
     }
-    q.x = q.x.clamp(EDGE, FIELD.0 - EDGE);
-    q.y = q.y.clamp(EDGE, FIELD.1 - EDGE);
+    q.x = q.x.clamp(EDGE, field.0 - EDGE);
+    q.y = q.y.clamp(EDGE, field.1 - EDGE);
 }
