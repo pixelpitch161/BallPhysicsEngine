@@ -44,6 +44,7 @@ jobs:
       goldens_kit: ${{ steps.pick.outputs.goldens_kit }}
       fork: ${{ steps.where.outputs.fork }}
       goldens_sound: ${{ steps.pick.outputs.goldens_sound }}
+      goldens_army: ${{ steps.pick.outputs.goldens_army }}
       windows: ${{ steps.pick.outputs.windows }}
       runner: ${{ steps.where.outputs.runner }}
       shards: ${{ steps.where.outputs.shards }}
@@ -282,6 +283,19 @@ jobs:
           $out | Where-Object { "$_" -match '# card|# scene|\t(Normal|Fine)\t|card:|ms a frame|water final:' } | ForEach-Object { "$_" } |
             Add-Content -Path $env:GITHUB_STEP_SUMMARY
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+      # Army mode's engine runs on the processor: how many fighters step at full speed on the owner's PC.
+      - name: Army speed on the owner's PC
+        if: needs.changes.outputs.goldens_army == 'true' && !cancelled()
+        continue-on-error: true
+        run: |
+          # Through cmd, so anything printed to stderr joins the output without PowerShell treating it as an error.
+          $out = cmd /c "cargo test --release -p bpe-army --test speed -- --ignored --nocapture 2>&1"
+          $out
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Army speed on the owner's PC"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+          $out | Where-Object { "$_" -match 'army speed:' } | ForEach-Object { "$_" } |
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
 
   # The one name to look for: green only when every test machine and the card passed.
   test:
@@ -309,7 +323,9 @@ jobs:
   release-goldens:
     name: Goldens (release)
     needs: changes
-    if: needs.changes.outputs.goldens_kit == 'true' || needs.changes.outputs.goldens_sound == 'true'
+    if: >-
+      needs.changes.outputs.goldens_kit == 'true' || needs.changes.outputs.goldens_sound == 'true'
+      || needs.changes.outputs.goldens_army == 'true'
     runs-on: ${{ fromJSON(needs.changes.outputs.runner) }}
     timeout-minutes: 90
     env:
@@ -347,6 +363,9 @@ jobs:
         run: >-
           flock "${BUILD_LOCK:-/tmp/bpe-build.lock}" cargo test --release -p bpe-kit --test golden --test golden_health --test golden_particles
           --test golden_particles_meeting --test golden_particles_motion --test golden_rules --test golden_text
+      - name: Army golden
+        if: needs.changes.outputs.goldens_army == 'true' && !cancelled()
+        run: flock "${BUILD_LOCK:-/tmp/bpe-build.lock}" cargo test --release -p bpe-army --test golden
       - name: Sound goldens
         if: needs.changes.outputs.goldens_sound == 'true' && !cancelled()
         # Only the goldens: the release-only speed checks in these files measure the machine, not the code.
