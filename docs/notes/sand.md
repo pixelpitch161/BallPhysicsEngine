@@ -40,7 +40,8 @@ whole number of steps every frame (`clock_for`): about 700 steps a frame at 1 px
 - `Spout { kind, at, aim, width, rate (px² a second), speed, start, stop, level, drift }`, `Fill { kind, outline,
   fullness, level, bands }` (`pour.rs`).
 - Takes (`take/`): `TakeWriter::new(dir)`, `push(&sand)` once a frame, `finish()`; `TakeReader::open(dir)`,
-  `moment(frame)` (any frame, in any order), `point(frame) -> SandState` (a restart point, every 120 frames).
+  `moment(frame)` (any frame, in any order), `point(frame) -> SandState` (a restart point, every 120 frames; one
+  past the take's end, left by a longer take in the same folder, is refused).
 - Drawing (`draw/`): `SandDrawGpu::new`, `SandDraw::new(gpu, field, kinds)`, `draw(&buffers, &View, &SandLook)`,
   `draw_moment(&TakeMoment, ..)`, `read()`; `SandLook::of(Palette, kinds)`, `KindLook`, `Palette` (Natural and the
   sketch's palettes, 64 levels).
@@ -57,8 +58,12 @@ same card.
 1. The spouts' candidates are made on the processor, each as if it left the mouth a moment before the frame (up to a
    frame, plus the time its own size takes to come out), at the place and speed that fall gives it, so a stream is
    one even fall (born all at the frame's start, a frame's batch fell together and the stream showed as a ladder).
+   Its fall is traced against the solids first (`pour::clear_fall`), and a grain whose fall meets one within that
+   moment is born at the last place it was clear, coming at it: never past a thin wall under the mouth, nor in it.
    A mouth carries at most what its width and speed pack (the sketch's cap). At the frame's first step a birth
-   pass on the card drops any that overlap a grain or a solid, so a buried spout stops pouring.
+   pass on the card drops any that overlap a grain or a solid, so a buried spout stops pouring, and places the rest
+   in order up to the most grains (every candidate goes to the card: a cut on the processor would hang on how late
+   the card's reports come back, and a buried spout's dropped births once took all the room).
 2. Each step: the moving grid of the awake grains (hashed bins by size level, five levels, a grain searching every
    level), then `cs_contact` (pushes, the sideways springs kept in history double-buffered by step parity, rolling
    resistance, walls from the field), then `cs_move` (the step, the speed cap, and a hard face guard: a circle whose
@@ -85,7 +90,8 @@ then change moments (only the grains whose quantized pose changed, found on the 
 Places in 1/16 px (1/8 px on a course over 4,096 px), angles in 1/65,536 of a turn; a round grain's turning alone is
 not a change. A grain's looks are kept once, in the looks file of the second it is born. A take made by another
 engine (a hash of the engine's sources and `ENGINE_VERSION`) is refused. A still heap's change moment is about 1.4 %
-of its key moment.
+of its key moment. A broken moment or restart point is refused, never a panic (sizes bounded by what their packed
+bytes could unpack to, serials checked before they are added, a restart point's springs matching its grains).
 
 ### Drawing (`draw/shaders/grains.wgsl`)
 
@@ -100,7 +106,8 @@ draws exactly as the body did. Natural colours: sand tones under 10 px, stone to
 
 - `tests/` (each a file): `body`, `grid`, `contact`, `sleep`, `pours`, `repeat`, `take`, `draw` run on lavapipe in a
   container (sleep about 20 minutes, contact about 14, the rest a few each; `--test-threads=2`). `behaviour` (the
-  sketch's slopes, sizes alike, a mixed pour, rocks steeper) is slow on a software card: run it in `--release`.
+  sketch's slopes, the same knobs at 2, 4 and 10 px, a mixed pour, rocks steeper) is slow on a software card: run it
+  in `--release`.
 - `draw_pinned` against `tests/golden-sand-draw.txt`, made on the owner's card by "Refresh GPU pictures" only.
 - `look` (ignored): the full-size look check, 1080 x 1920 pictures of the heaps and the hourglass with their 1:1
   quarters and a still heap's two frames and their difference.
@@ -111,7 +118,8 @@ draws exactly as the body did. Natural colours: sand tones under 10 px, stone to
 **Sand on the owner's card** (`.github/workflows/sand-card.yml`): `pace`, `clips` or `look` on the owner's card,
 the result as the run's artifact (kept 7 days). Until the workflow is on main it can't be started from Actions; a
 label on the pull request starts it from the branch: `sand-card-pace`, `sand-card-clips`, `sand-card-look`,
-`sand-card-finest` (the clip of extremely fine sand). Remove and add the label again to run it again.
+`sand-card-finest` (the clip of extremely fine sand), `sand-card-long-pour` (a 1 px heap poured 30 s, a pace line
+every 5 s, `SAND_PACE_EVERY`). Remove and add the label again to run it again. A fork's pull request never runs it.
 
 ### How fast, on the owner's card
 
