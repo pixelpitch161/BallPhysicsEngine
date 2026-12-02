@@ -138,8 +138,12 @@ written as it goes. "Work" is seconds of making a second of scene (physics and t
 The take is about 7 MB a scene second for the 1 px heap and 32 MB for the full 1 px hourglass. Filling and settling
 the 1 px hourglass takes 76 s before frame 0. A heap being poured from high up stays awake right through while the
 stream lands (the stream hits at about 3,500 px/s and the young heap's base still spreads); it sleeps from below
-within a second of the pour stopping. So a long pour of fine sand costs more as its heap grows. For comparison,
-Water's final takes about 10 s of work a scene second.
+within a second of the pour stopping. For comparison, Water's final takes about 10 s of work a scene second.
+
+**A long pour** (`sand-card-long-pour`, the same 1 px heap poured 30 s): 9.0 s of work a scene second over the
+first 5 s, then 16.4, 16.3, 16.5, 17.5 and 17.8 s for each 5 s after; the awake grains level off at 64,000 to 71,000
+(of 296,000 by 30 s: the stream, the surface and the spreading foot), so the cost levels off too, at about 1.7 times
+Water's. The take is about 20 MB a scene second.
 
 ### Rulings made in S1 (the plan's ledger)
 
@@ -153,6 +157,12 @@ Water's final takes about 10 s of work a scene second.
 - A spout pours at most what its mouth carries (the sketch's cap), so the pour tests' counts follow it.
 - Rolling resistance stops at most min(1/2, 1/N) of a pair's roll in a step, N the grain's contacts the step before.
 - A pair's grip, rolling and bounce are the mean of the two kinds'.
+- Slopes are compared with the sketch's own means over fourteen seeds (its six-seed means read a few degrees high):
+  Beach 18.4 px 25.9 (here 22.1), Beach 28.4 px 22.6 (21.5), Rocky 29.6 (30.3), each a mean over four seeds.
+- A mixed pour's foot over top only has to be over 1 (the spec's words); "still" is under a tenth of a pixel a
+  frame. Both were tightened on the software card and loosened when the owner's card read 1.02 and 3.7 px/s.
+- A spout's grains are born clear of the solids along their fall, and every candidate goes to the card, which
+  places them up to the most grains (the final review's findings).
 
 ### What S2 needs
 
@@ -161,4 +171,11 @@ Water's final takes about 10 s of work a scene second.
 - Finals made by themselves into a take (`TakeWriter`), played back with `TakeReader` and `draw_moment`, restart
   points for scrubbing.
 - The look scenes into `bpe-kit`'s `full_size_look.rs`.
-- The decision on the finest size (below), from Aedan.
+- The decision on the finest size, from Aedan (below).
+
+### The decision before S2
+
+1 px sand works and is about as dear as Water in a heap of the size the pace runs pour in 4 s (8.3 s of work a scene
+second), and levels off at 16 to 18 s in a long pour or a full hourglass (about 1.7 times Water). 2 px costs about
+half that. Aedan chooses: keep 1 px as the finest, make the finest 2 px (or 1.5 px), or keep 1 px and hold its scenes
+to fewer grains. Recorded here when he has.

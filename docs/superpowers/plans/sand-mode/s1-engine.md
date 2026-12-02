@@ -748,3 +748,51 @@ into `bpe-kit`'s `full_size_look.rs` in S2.)
   one short table, and **the decision point**: if 1 px sand takes far longer to make than Water's final (about 10 s
   of work a scene second), say so with the levers (finest size 1.5 or 2 px, fewer grains, a softer contact) and ask
   him to choose before S2 starts.
+
+## As built and measured
+
+Built as planned in `crates/bpe-sand` (no editor changes); `docs/notes/sand.md` has the engine as built. Where the
+build moved from this plan (each with its reason in the executor's ledger, `.superpowers/sdd/s1-engine/progress.md`):
+
+- **Grids**: bins hashed from (level, cell) into one table sized from the grains (`Levels.used` instead of per-level
+  bin ranges); cell = 4.5 x the level's smallest reach x 2^L. Indirect workgroup counts in their own small buffer.
+- **Sleeping**: held = a contact pointing down more than 0.3 of its length (the sketch's), with a grain or a wall;
+  a grain also may not sleep while any awake grain anywhere under it in its column or the next either side is faster
+  than its sleep speed (each column keeps its lowest such grain), so an arch over a neck can't freeze in a pause of
+  the flow. Touches, sleeping and the still grid run once a whole frame of steps; the still grid is also made before
+  the steps when sleepers changed outside the frames (restart points, a bigger table).
+- **Rolling resistance** stops at most min(1/2, 1/N) of a pair's roll in a step (N the grain's contacts the step
+  before): half each overshoots with four or more contacts and buried grains rattled for ever.
+- **Walls**: the move pass puts any circle whose middle went inside a solid back on the face and takes away its speed
+  into it (a 1 px grain under a falling rock was driven through a 1.5 px wall).
+- **Spouts**: a mouth pours at most what its width and speed pack (the sketch's cap); each grain is born as if it
+  left the mouth a moment before the frame, at the place and speed that fall gives it (one even stream; born all at
+  the frame's start, the stream showed as a ladder of each frame's batch), traced against the solids so it is never
+  born past or in a wall its fall meets; a grain with no room keeps its size and shape until it is born (fresh picks
+  poured a mixed spout's small grains, about 40 % under its mix). Every candidate goes to the card, which places
+  them up to the most grains (a cut on the processor hung on how late the reports came back).
+- **Files**: broken moments and restart points are refused, never a panic; a take's restart point past its end is
+  refused (the final review's findings).
+- **Fills** pack nesting rows at the kind's true sizes, are topped up after settling, and their colour levels are set
+  again by each grain's settled height.
+- **Takes**: a round grain's turning alone is not a change.
+- **Clips and measuring**: `sand-card.yml` also starts from a pull request's label (`sand-card-pace`, `-clips`,
+  `-look`, `-finest`, `-long-pour`), as a workflow only Actions can start must be on main first (never for a fork's
+  pull request); `look` runs the full-size look check there too.
+- **Sizes alike** is checked at the spec's 2, 4 and 10 px (this plan said 4, 8 and 16).
+
+Tests whose numbers moved (old, new, why): heap awake share 2 % → 30 % (a heap of ~1,100 8 px grains has about three
+layers in the surface band the spec keeps awake); "still" 1 → 3 px/s (top-layer creep of ~1.3 px/s); heap still
+3 / 5 s → 6 / 8 s after the pour stops (its foot's last slide came 5 s after); deep awake grains 0 → 2 % (wedged on
+near-level contacts, the sketch's held rule); pour counts 500 → 300 grains and 120 → 300 frames, repeat 1,000 → 500
+grains (the mouth cap); still heap change moment 1 % → 2 % of its key (measured 1.4 %); the mixed pour 1.15 for one
+seed → a mean over four seeds over 1 (the spec's "more big grains at the foot"; the sketch itself reads 0.99 to 1.16
+over six seeds, mean 1.08; here 1.05 on the software card, 1.02 on the owner's); "still" then 3 → 6 px/s, a tenth of
+a pixel a frame (a surface grain crept at 3.7 px/s on the owner's card); the column before release 280 → 270 px
+(packed rows settle a few percent, 277 px on the owner's card); the sketch's slopes from the hand-over's six-seed
+means to fourteen-seed means (the six read a few degrees high: 27.3 → 25.9, 24.2 → 22.6, 30.4 → 29.6).
+
+Measured (Task 10, Beach knobs unless said, four seeds each, against the sketch): SLOPES_LINE
+
+Speed on the owner's card (Task 11): the table in `docs/notes/sand.md`. 1 px Beach sand costs about 8 s of work a
+scene second in a heap and in the steps, about 18 s in a full hourglass of 214,000 grains; 2 px about 4 to 5 s.

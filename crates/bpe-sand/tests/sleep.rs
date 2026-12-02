@@ -26,6 +26,28 @@ fn fastest(grains: &[GrainOut]) -> f32 {
     grains.iter().filter(|g| g.alive).map(|g| g.vel.length()).fold(0.0, f32::max)
 }
 
+/// The grains moving faster than 1 px/s and the fastest of them: where, how fast, how deep under its
+/// column's top, and whether it slept in `before` (for a failure's message).
+fn moving(grains: &[GrainOut], before: &[GrainOut]) -> String {
+    let tops = column_tops(grains, -540.0, 8.0, 135, 900.0, f32::INFINITY);
+    let fast: Vec<usize> = (0..grains.len()).filter(|&i| grains[i].alive && grains[i].vel.length() > 1.0).collect();
+    let Some(&i) = fast.iter().max_by(|&&a, &&b| grains[a].vel.length().total_cmp(&grains[b].vel.length())) else {
+        return "nothing moves".into();
+    };
+    let g = &grains[i];
+    let c = (((g.at.x + 540.0) / 8.0).floor().max(0.0) as usize).min(134);
+    format!(
+        "{} grains over 1 px/s; the fastest, {i}, at {} moving {} ({} px), {:.1} sizes under its column's top, \
+         asleep before: {}",
+        fast.len(),
+        g.at,
+        g.vel,
+        g.size,
+        (g.at.y - tops[c]) / g.size,
+        before.get(i).is_some_and(|b| b.asleep)
+    )
+}
+
 fn alive(grains: &[GrainOut]) -> usize {
     grains.iter().filter(|g| g.alive).count()
 }
@@ -66,7 +88,12 @@ fn a_heap_left_alone_goes_still_and_stays_still() {
     run.run_to(12.0);
     run.sand.wait();
     let then = run.sand.read();
-    assert!(fastest(&then) < STILL, "a grain still moves at {} px/s 6 s after the pour", fastest(&then));
+    assert!(
+        fastest(&then) < STILL,
+        "a grain still moves at {} px/s 6 s after the pour: {}",
+        fastest(&then),
+        moving(&then, &[])
+    );
     let still_then = still_count(&then);
     run.run_to(14.0);
     run.sand.wait();
@@ -74,7 +101,7 @@ fn a_heap_left_alone_goes_still_and_stays_still() {
     let report = run.sand.report();
     let n = alive(&grains);
     assert!(n > 800, "the heap holds {n} grains");
-    assert!(fastest(&grains) < STILL, "a grain still moves at {} px/s", fastest(&grains));
+    assert!(fastest(&grains) < STILL, "a grain still moves at {} px/s: {}", fastest(&grains), moving(&grains, &then));
     let awake = n - still_count(&grains);
     eprintln!("heap: {n} grains, {awake} awake ({:.1} %), report {report:?}", 100.0 * awake as f32 / n as f32);
     assert_eq!(report.awake as usize, awake);
