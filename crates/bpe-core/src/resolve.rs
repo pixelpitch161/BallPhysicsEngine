@@ -357,11 +357,14 @@ mod tests {
         let b = testkit::push(&mut s, "balls", ThingId::ROOT);
         let under = testkit::push(&mut s, "folder", b);
         s.things.get_mut(&under).unwrap().parent = Some(b);
-        s.sim = crate::SimKind::Water;
-        let out = resolve(&s, &r);
-        assert!(out.things.contains_key(&ThingId::ROOT));
-        assert!(!out.things.contains_key(&b) && !out.things.contains_key(&under));
-        assert_eq!(out.problems, [Problem { thing: b, slot: None, kind: ProblemKind::WrongScene("balls".into()) }]);
+        for sim in [crate::SimKind::Water, crate::SimKind::Army] {
+            s.sim = sim;
+            let out = resolve(&s, &r);
+            assert!(out.things.contains_key(&ThingId::ROOT));
+            assert!(!out.things.contains_key(&b) && !out.things.contains_key(&under), "{sim:?}");
+            let problem = Problem { thing: b, slot: None, kind: ProblemKind::WrongScene("balls".into()) };
+            assert_eq!(out.problems, [problem], "{sim:?}");
+        }
     }
 
     #[test]

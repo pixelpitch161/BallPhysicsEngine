@@ -1,0 +1,250 @@
+//! A battle drawn into a [`Frame`], as sprites: the grass and its patches, the fallen, the living
+//! fighters' shadows and marks, and the arrows in flight (`look` has every colour). The marks are the
+//! sketch's clean ones: a round body in the side's colour with a short line for the spear or the bow
+//! on the side it faces, a rider as a horse with its rider on it. Nothing else goes in the frame:
+//! the squads' words and the winner are the editor's, never the video's.
+
+use bpe_army::{Arrow, Battle, Fallen, Fighter, Kind, STEPS_PER_SECOND};
+use bpe_core::maths::Maths;
+use bpe_core::{Color, Gradient, Resolved, Settings, ThingId};
+use bpe_gfx::{Frame, Particle};
+use bpe_runtime::CameraView;
+use glam::Vec2;
+
+use super::field::{FIELD, SCALE, to_world};
+use super::look::{self, linear};
+use crate::SceneSettings;
+use crate::paint::{Inputs, Paint, background_gpu};
+
+/// The sprite shapes the marks use (`sprites.wgsl`).
+const DOTS: u32 = 6;
+const STREAKS: u32 = 9;
+
+/// How many patches the grass has.
+pub const PATCHES: u32 = 16;
+
+/// The picture of `battle` as it stands, for the scene `resolved` (its video's size, bloom and
+/// exposure). The field fills the picture of a 1080 x 1920 video; another size shows it all, in the
+/// middle.
+pub fn army_frame(resolved: &Resolved, battle: &Battle, frame: &mut Frame) {
+    let s = resolved.things.get(&ThingId::ROOT).map(|r| SceneSettings::from_params(&r.params)).unwrap_or_default();
+    frame.clear();
+    frame.width = s.width.max(2);
+    frame.height = s.height.max(2);
+    frame.video = (frame.width, frame.height);
+    frame.bloom = s.bloom;
+    frame.exposure = s.exposure;
+    frame.time = battle.time();
+    let whole = FIELD * SCALE;
+    let zoom = (frame.width as f32 / whole.x).min(frame.height as f32 / whole.y);
+    frame.camera = CameraView { center: Vec2::ZERO, zoom, turn: 0.0 };
+    frame.background_on_screen = true;
+    let top = look::GROUND_TOP;
+    let bottom = look::GROUND_BOTTOM;
+    let grass = Paint {
+        colours: Gradient::even(&[Color::rgb(top[0], top[1], top[2]), Color::rgb(bottom[0], bottom[1], bottom[2])]),
+        span: frame.height as f32,
+        ..Paint::default()
+    };
+    frame.background = background_gpu(&grass, &Inputs::default(), &mut frame.gradients);
+    let out = &mut frame.particles;
+    for i in 0..PATCHES {
+        out.push(patch(i));
+    }
+    let step = battle.step_no();
+    out.extend(battle.fallen().iter().filter_map(|f| fallen_mark(f, step)));
+    let living = || battle.fighters().iter().filter(|f| f.alive);
+    out.extend(living().map(shadow));
+    for f in living() {
+        marks(f, out);
+    }
+    for a in battle.arrows() {
+        out.extend(arrow_marks(a, step));
+    }
+}
+
+/// A field place in world units, as a sprite takes it.
+fn world(x: f32, y: f32) -> Vec2 {
+    to_world(Vec2::new(x, y))
+}
+
+/// A streak (a capsule) at `at` along `angle`, `half_length` long each way and `half_width` wide
+/// (world units).
+fn streak(at: Vec2, angle: f32, half_length: f32, half_width: f32, colour: look::Rgba) -> Particle {
+    let mut p = Particle::new(STREAKS, at, angle, half_width, linear(colour));
+    p.style[0] = half_length.max(half_width);
+    p
+}
+
+fn dot(at: Vec2, radius: f32, colour: look::Rgba) -> Particle {
+    Particle::new(DOTS, at, 0.0, radius, linear(colour))
+}
+
+/// Patch `i` of the grass: a soft oval of lighter or darker grass, the same in every battle.
+pub(crate) fn patch(i: u32) -> Particle {
+    let draw = |what: u32| bpe_core::dice::unit24(bpe_core::dice::hash(&[4, i, what]));
+    let at = world(draw(0) * FIELD.x, draw(1) * FIELD.y);
+    let r = (18.0 + draw(2) * 30.0) * SCALE;
+    let colour = if draw(3) > 0.5 { look::PATCH_LIGHT } else { look::PATCH_DARK };
+    let mut p = streak(at, 0.0, r, 0.7 * r, colour);
+    p.style[2] = 0.9;
+    p
+}
+
+/// A fallen fighter, fading over [`look::FALLEN_FADE`] seconds; `None` once gone.
+pub(crate) fn fallen_mark(f: &Fallen, step: u32) -> Option<Particle> {
+    let age = step.saturating_sub(f.step) as f32 / STEPS_PER_SECOND as f32;
+    let alpha = look::FALLEN_ALPHA * (1.0 - age / look::FALLEN_FADE);
+    if alpha <= 0.0 {
+        return None;
+    }
+    let mut p = streak(world(f.x, f.y), f.facing, 2.4 * SCALE, 1.6 * SCALE, look::side_look(f.side).dark);
+    p.color[3] = alpha;
+    Some(p)
+}
+
+/// A living fighter's shadow, a little below and right of it.
+fn shadow(f: &Fighter) -> Particle {
+    dot(world(f.x + 1.4, f.y + 1.8), f.kind.values().body * SCALE, look::SHADOW)
+}
+
+/// A living fighter's marks, turned to its facing: spearmen a spear then the body, archers the body
+/// then the bow across their front, riders the horse, its head and the rider; then the light on top.
+fn marks(f: &Fighter, out: &mut Vec<Particle>) {
+    let r = f.kind.values().body * SCALE;
+    let at = world(f.x, f.y);
+    let (sin, cos) = f.facing.det_sin_cos();
+    let ahead = Vec2::new(cos, sin);
+    let left = Vec2::new(-sin, cos);
+    // A point `along` ahead and `across` to its left side (y down: the fighter's right hand).
+    let local = |along: f32, across: f32| at + ahead * along + left * across;
+    let line = 0.3 * SCALE;
+    let main = look::side_look(f.side).main;
+    match f.kind {
+        Kind::Spearmen => {
+            out.push(streak(local(1.35 * r, 0.55 * r), f.facing, 1.35 * r, line, look::SPEAR));
+            out.push(dot(at, r, main));
+        }
+        Kind::Archers => {
+            out.push(dot(at, r, main));
+            out.push(streak(local(1.25 * r, 0.0), f.facing + std::f32::consts::FRAC_PI_2, 1.05 * r, line, look::BOW));
+        }
+        Kind::Riders => {
+            out.push(streak(at, f.facing, 1.05 * r, 0.58 * r, look::HORSE));
+            out.push(dot(local(r, 0.0), 0.36 * r, look::HORSE));
+            out.push(dot(local(-0.1 * r, 0.0), 0.46 * r, main));
+        }
+    }
+    out.push(dot(at + Vec2::new(-0.3 * r, -0.35 * r), 0.4 * r, look::HIGHLIGHT));
+}
+
+/// An arrow in flight at `step`: its shadow on the ground and the arrow above it, highest halfway.
+pub(crate) fn arrow_marks(a: &Arrow, step: u32) -> [Particle; 2] {
+    let flight = a.lands_at.saturating_sub(a.shot_at).max(1) as f32;
+    let p = (step.saturating_sub(a.shot_at) as f32 / flight).clamp(0.0, 1.0);
+    let (from, to) = (Vec2::new(a.from.0, a.from.1), Vec2::new(a.to.0, a.to.1));
+    let at = from + (to - from) * p;
+    let h = (std::f32::consts::PI * p).det_sin() * 20.0;
+    let d = to - from;
+    let angle = d.y.det_atan2(d.x);
+    [
+        streak(world(at.x + 0.12 * h, at.y + 0.16 * h), angle, 2.6 * SCALE, 0.35 * SCALE, look::SHADOW),
+        streak(world(at.x, at.y - 0.45 * h), angle, 2.6 * SCALE, 0.28 * SCALE, look::ARROW),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::things::army::{add_squad, new_army_scene, setup_of};
+    use bpe_army::Side;
+    use bpe_core::Value;
+
+    fn battle_of(scene: &bpe_core::Scene, reg: &bpe_core::Registry) -> (Resolved, Battle) {
+        let resolved = crate::resolve_scene(scene, reg);
+        let (setup, _) = setup_of(scene, &resolved).unwrap();
+        (resolved, Battle::new(&setup))
+    }
+
+    #[test]
+    fn a_setup_draws_its_fighters() {
+        let reg = crate::registry();
+        let mut scene = new_army_scene(&reg, "");
+        add_squad(&mut scene, &reg, Side::Blue, Kind::Spearmen, 9, 3, world(135.0, 400.0)).unwrap();
+        add_squad(&mut scene, &reg, Side::Red, Kind::Riders, 3, 3, world(135.0, 100.0)).unwrap();
+        add_squad(&mut scene, &reg, Side::Red, Kind::Archers, 2, 1, world(60.0, 60.0)).unwrap();
+        let (resolved, battle) = battle_of(&scene, &reg);
+        let mut frame = Frame::default();
+        army_frame(&resolved, &battle, &mut frame);
+        // Patches, a shadow each, then spearmen 3 marks, riders 4, archers 3.
+        assert_eq!(frame.particles.len(), 16 + 38 + 27 * 3 + 9 * 4 + 2 * 3);
+        assert_eq!((frame.width, frame.height, frame.camera.zoom), (1080, 1920, 1.0));
+        assert!(frame.particles.iter().all(|p| p.place.iter().all(|v| v.is_finite())));
+        // Every fighter's body is inside the picture.
+        assert!(frame.particles[16..].iter().all(|p| p.at().x.abs() < 540.0 && p.at().y.abs() < 960.0));
+    }
+
+    #[test]
+    fn a_wide_video_fits_the_field() {
+        let reg = crate::registry();
+        let mut scene = new_army_scene(&reg, "");
+        let root = scene.things.get_mut(&ThingId::ROOT).unwrap();
+        root.params.set("width", Value::Int(1920));
+        root.params.set("height", Value::Int(1080));
+        let (resolved, battle) = battle_of(&scene, &reg);
+        let mut frame = Frame::default();
+        army_frame(&resolved, &battle, &mut frame);
+        assert_eq!((frame.width, frame.height), (1920, 1080));
+        assert!((frame.camera.zoom - 1080.0 / 1920.0).abs() < 1e-6);
+        // The field's corners land inside the picture.
+        let corner = to_world(FIELD) * frame.camera.zoom;
+        assert!(corner.x <= 960.0 && corner.y <= 540.0 + 1e-3, "{corner}");
+    }
+
+    #[test]
+    fn an_arrow_rises_and_lands() {
+        // An arrow from a real battle (archers shooting at archers), sent along a line of our own.
+        let mut battle = Battle::new(&bpe_army::setups::get("archers_archers"));
+        while battle.arrows().is_empty() {
+            assert!(battle.step_no() < 1200, "the archers shoot within 20 s");
+            battle.step();
+        }
+        let mut a = battle.arrows()[0];
+        (a.from, a.to, a.shot_at, a.lands_at, a.side) = ((100.0, 300.0), (100.0, 100.0), 60, 120, Side::Blue);
+        let at = |step| arrow_marks(&a, step);
+        let close = |p: Vec2, q: Vec2| (p - q).length() < 1e-3;
+        assert!(close(at(60)[1].at(), world(100.0, 300.0)));
+        assert!(close(at(120)[1].at(), world(100.0, 100.0)));
+        // Halfway it is highest: 0.45 x 20 field units above its line.
+        assert!(close(at(90)[1].at(), world(100.0, 200.0 - 9.0)));
+        // Its shadow stays near the line, below and to the right.
+        let shadow = at(90)[0].at();
+        assert!(close(shadow, world(100.0 + 2.4, 200.0 + 3.2)));
+        // Before it is shot and after it lands it is at its ends.
+        assert!(close(at(0)[1].at(), world(100.0, 300.0)) && close(at(500)[1].at(), world(100.0, 100.0)));
+    }
+
+    #[test]
+    fn the_fallen_fade_over_twenty_seconds() {
+        let f = Fallen { x: 10.0, y: 20.0, facing: 0.0, side: Side::Red, kind: Kind::Riders, step: 600 };
+        let alpha = |step| fallen_mark(&f, step).map(|p| p.color[3]);
+        assert!((alpha(600).unwrap() - 0.8).abs() < 1e-6);
+        assert!((alpha(600 + 600).unwrap() - 0.4).abs() < 1e-6);
+        assert_eq!(alpha(600 + 1200), None);
+        assert_eq!(fallen_mark(&f, 600).unwrap().color[..3], linear(look::RED.dark)[..3]);
+    }
+
+    #[test]
+    fn the_ground_runs_top_to_bottom_and_patches_stay() {
+        let reg = crate::registry();
+        let scene = new_army_scene(&reg, "");
+        let (resolved, battle) = battle_of(&scene, &reg);
+        let mut frame = Frame::default();
+        army_frame(&resolved, &battle, &mut frame);
+        let ends = frame.background.ends.expect("a plain two-colour blend");
+        assert_eq!(ends[0][..3], linear(look::GROUND_TOP)[..3]);
+        assert_eq!(ends[1][..3], linear(look::GROUND_BOTTOM)[..3]);
+        assert_eq!(patch(3), patch(3), "the same patches every time");
+        assert_ne!(patch(3).place, patch(4).place);
+    }
+}

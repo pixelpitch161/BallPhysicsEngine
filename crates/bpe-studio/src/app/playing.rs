@@ -197,6 +197,8 @@ impl Studio {
             // (A Water scene has no sound yet: its water time goes at its Speed, and with Un-mix
             // back over its stretch.)
             _ if self.water() => self.water_next(self.time, dt),
+            // (An Army scene has no sound either: its playhead waits for a battle being worked out.)
+            _ if self.army() => self.army_next(self.time, dt),
             Some(job) => job.clock(),
             None => self.time + dt,
         };

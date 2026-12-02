@@ -11,9 +11,10 @@ exported. Balls scenes are untouched: no golden or pinned picture changed.
 
 ### The rule: a scene is one kind (`bpe-core`)
 
-- `Scene.sim: SimKind { Balls, Water }` (`bpe-core/src/sim.rs`), default Balls and left out of a Balls file, so
-  every older file loads as a Balls scene. **Scene files are format 13**; 12 still opens (`OLDEST_FORMAT`), and a
-  loaded file becomes 13 when it is saved again (`save::mend_loaded` sets it).
+- `Scene.sim: SimKind { Balls, Water }` (`bpe-core/src/sim.rs`; Army since Army mode part B, `army.md`), default
+  Balls and left out of a Balls file, so every older file loads as a Balls scene. **Scene files are format 14** (13
+  until Army mode); 12 still opens (`OLDEST_FORMAT`), and a loaded file becomes the newest when it is saved again
+  (`save::mend_loaded` sets it).
 - Ten new `SlotId`s after Grade: `Water`, `WaterLight` ("Light"), `Back`, `Form` ("Shape"), `Material`, `Moves`,
   `Feel`, `Mixing`, `Heat`, `Main` ("Settings"). `SlotId::in_sim(sim)` says which scene kind a card belongs to
   (Look, Shader and Grade belong to both); `SlotId::shown_in(sim)` is the inspector's card order

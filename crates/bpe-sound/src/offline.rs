@@ -24,8 +24,8 @@ pub fn largest_chunk_bytes() -> usize {
 /// Whether anything in the scene makes sound: an enabled thing with a sound card that is on, or
 /// a backing track that is on and kept in the scene.
 pub fn has_sound(scene: &Scene) -> bool {
-    // (A Water scene has no sound yet, whatever its things hold: Water mode's non-goal.)
-    if scene.sim == bpe_core::SimKind::Water {
+    // (Water and Army scenes have no sound yet, whatever their things hold.)
+    if scene.sim != bpe_core::SimKind::Balls {
         return false;
     }
     let backing = scene
