@@ -288,12 +288,15 @@ fn fill(ta: Trip, tb: Trip, wu: f32) {
     let w = max(length(ta.a - tb.a), length(ta.b - tb.b)) / P.pixel;
     let k = u32(clamp(ceil(w / SUBLINE_PX), 1.0, 4096.0));
     let share = wu / f32(k);
-    // When the first and last sub-lines walk the same axis, the fill pass takes them all as one record.
+    // When the first and last sub-lines walk the same axis the same way, every sub-line between does (each is a blend
+    // of the two), and the fill pass takes them all as one record. Edges that run opposite ways along that axis (a
+    // wide beam closing to a focus) turn the middle sub-lines onto the other axis.
     let f0 = 0.5 / f32(k);
     let f1 = 1.0 - f0;
     let d0 = mix(ta.b, tb.b, f0) - mix(ta.a, tb.a, f0);
     let d1 = mix(ta.b, tb.b, f1) - mix(ta.a, tb.a, f1);
-    if ((abs(d0.y) > abs(d0.x)) == (abs(d1.y) > abs(d1.x))) {
+    let m = select(0u, 1u, abs(d0.y) > abs(d0.x));
+    if (m == select(0u, 1u, abs(d1.y) > abs(d1.x)) && d0[m] * d1[m] > 0.0) {
         put_record(REC_QUAD, 0u, k, k, share, ta.a, ta.b, tb.a, tb.b, ta.ca, tb.ca, ta.keep, tb.keep);
         return;
     }
@@ -677,12 +680,17 @@ fn run_task(t: Task, l: Light, smp: Sample, lanes: vec4<f32>, root_seed: u32, st
 // would keep the whole batch waiting. A thread that has done `HAND_ON` work and has two or more tasks waiting writes
 // them all out (after the records, `SPILL_WORDS` words each) and stops; the next relay pass runs each on a thread of
 // its own, and so on until none are left. A task handed on carries everything its root's thread would have had: the
-// root (which gives the light, the sample and the seeds), the work and task counts so far (so the budgets end the
-// same work), its own record seed sequence, and its saved strip. The picture is the one thread's, but for strips
-// that the full stack of one thread could not split (a fresh thread has room) and saved strips a full set of slots
-// sent back to the light (the same numbers but for rounding).
+// root (which gives the light, the sample and the seeds), the work and task counts so far, its own record seed
+// sequence, and its saved strip. Each task handed on goes on from its thread's counts, so the work budgets
+// (`ROOT_WORK_SPLIT`, `ROOT_WORK_MOST`) count along each branch: a root that stays under them does the same work as
+// on one thread, and one that reaches them may do more (its later branches split and go on where one thread would
+// have stopped: more light, never less). The total is bounded by the record and hand-on room (the processor sends a
+// lone root that overflows it again with hand-ons off). The picture is the one thread's, but for that, strips the
+// full stack of one thread could not split (a fresh thread has room) and saved strips a full set of slots sent back
+// to the light (the same numbers but for rounding).
 const HAND_ON: u32 = 64u;
-// Hand-ons one root's work passes through at most; past it a task finishes on its thread.
+// Hand-ons one root's work passes through at most; past it a task finishes on its thread. Each hand-on needs a relay
+// pass, so this stays below the processor's `RELAY_MOST` (64, `engine.rs`) and no task is left waiting.
 const HAND_ON_DEPTH: u32 = 48u;
 // root, task (a, b, ch, sp, n, draw_from, mask, depth, slot or not), seed sequence, work, lane tasks, hand-ons, the
 // saved strip's step, three paths of three float vectors and three whole numbers each.

@@ -6,8 +6,9 @@
 //
 // Records go wherever a counter puts them, but each carries its own seed (the thread's own sequence, so the same root
 // always writes the same records) and the sums are whole numbers, so the order never changes the picture. When a
-// batch writes more records than there is room for, the processor sends it again in halves (one root's work budget
-// keeps its records far below the room).
+// batch writes more records than there is room for, the processor sends it again in halves, and a single root that
+// still overflows again on one thread with hand-ons off (one thread's work budget keeps its records far below the
+// room).
 
 const REC_WORDS: u32 = 20u;
 // Sub-lines one record of a strip's fill holds at most when its sub-lines walk different axes.
@@ -23,9 +24,10 @@ fn rec_f(i: u32, v: f32) { out_words[i] = bitcast<u32>(v); }
 fn rec_v2(i: u32, v: vec2<f32>) { rec_f(i, v.x); rec_f(i + 1u, v.y); }
 fn rec_v3(i: u32, v: vec3<f32>) { rec_f(i, v.x); rec_f(i + 1u, v.y); rec_f(i + 2u, v.z); }
 
-// One root's work: a step of a path (each of a strip's three paths counts) or a record written. A root that has
+// One thread's work: a step of a path (each of a strip's three paths counts) or a record written. A thread that has
 // done `ROOT_WORK_SPLIT` stops splitting and branching (its strips end as lone lines), and one that has done
-// `ROOT_WORK_MOST` stops, so no root keeps the card busy for long: the card runs a root on one thread, and Windows
+// `ROOT_WORK_MOST` stops, so no thread keeps the card busy for long (a task handed on starts from the count of the
+// thread that handed it on, so the budget counts along each branch of a root's work, not across all of it): the card runs a root on one thread, and Windows
 // resets a card whose work runs about two seconds. A ring of prisms can trap a root's light in hundreds of thin
 // strips bouncing inside the glass (one Lighthouse root wrote over 200,000 records, 2.4 s on the RX 9070 XT).
 const ROOT_WORK_SPLIT: u32 = 24576u;

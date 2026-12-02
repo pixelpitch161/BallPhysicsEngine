@@ -1,6 +1,6 @@
-// The fill pass: one workgroup to each record the tracing pass wrote (`deposit.wgsl`), its 64 threads sharing each
-// sub-line's columns. Every column's rounding dither comes from the record's seed, the sub-line and the column, so
-// the sums are the same whichever thread or batch adds them.
+// The fill pass: one workgroup to each record the tracing pass wrote (`deposit.wgsl`), its 64 threads sharing the
+// columns. Every pixel's rounding dither comes from the record's seed and the pixel (the sub-line and the column
+// when sub-lines are walked one by one), so the sums are the same whichever thread or batch adds them.
 
 // The sums: six words a pixel (X, Y, Z, each a low word then a high word).
 @group(0) @binding(9) var<storage, read_write> sums: array<atomic<u32>>;
@@ -120,8 +120,10 @@ fn fill_main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_ind
     let cb1 = ca1 * get_f(b + 19u);
     let wf = walk_of(mix(a0, a1, (f32(j0) + 0.5) / f32(k)), mix(b0, b1, (f32(j0) + 0.5) / f32(k)));
     let wl = walk_of(mix(a0, a1, (f32(j1) - 0.5) / f32(k)), mix(b0, b1, (f32(j1) - 0.5) / f32(k)));
-    if (wf.major != wl.major || j1 - j0 == 1u) {
-        // Sub-lines that walk along different axes: each its own walk, as lines.
+    let same_way = (wf.pb - wf.pa)[wf.major] * (wl.pb - wl.pa)[wf.major] > 0.0;
+    if (wf.major != wl.major || !same_way || j1 - j0 == 1u) {
+        // Sub-lines that walk along different axes (or the first and last opposite ways along one, so some between
+        // turn onto the other): each its own walk, as lines.
         for (var j = j0; j < j1; j = j + 1u) {
             let f = (f32(j) + 0.5) / f32(k);
             let w = walk_of(mix(a0, a1, f), mix(b0, b1, f));

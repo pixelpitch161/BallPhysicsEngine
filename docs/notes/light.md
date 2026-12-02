@@ -218,8 +218,10 @@ the grain at every quality level matches part 1's table.
   Lighthouse. Now a thread that has done `HAND_ON` (64) units of work with two or more tasks waiting writes the tasks
   out after the records (`SPILL_WORDS` 68 words each: the root, the task, its own record seed sequence, the work and
   lane-task counts so far, its saved strip) and stops; relay passes run each on a thread of its own until none are
-  left (`HAND_ON_DEPTH` 48 hand-ons at most). The budgets count on from the root's numbers, so a root does the same
-  work; the processor sends relay passes in rounds of eight (`RELAY_ROUND`), the window and the workgroups worked
+  left (`HAND_ON_DEPTH` 48 hand-ons at most). A handed-on task counts on from its thread's numbers, so the work
+  budgets count along each branch: a root under them does exactly the same work, and a root that reaches them (light
+  trapped in glass) may do more than on one thread, never less. The total stays bounded by the record and hand-on
+  room; a lone root that overflows it is sent again with hand-ons off. The processor sends relay passes in rounds of eight (`RELAY_ROUND`), the window and the workgroups worked
   out on the card and copied to their own dispatch buffer (a buffer can't be a pass's storage and its dispatch source
   at once).
 - **Saved reflected strips.** A reflected branch at clear glass keeps its three paths, already reflected, in one of
@@ -233,13 +235,15 @@ the grain at every quality level matches part 1's table.
   strip carries all four, each with its own Fresnel share (`lane_reflectance`).
 - **Strip fill in columns** (`trace/fill.wgsl`). A strip segment whose first and last sub-lines walk the same axis is
   one record, filled a column at a time with all its sub-lines added up before each pixel is written once (dither
-  hashed from the record's seed, the column and the row). One Lighthouse sample at full size went from 215 million
+  hashed from the record's seed, the column and the row). The first and last sub-lines must also run the same way
+  along that axis, or some between would turn onto the other. One Lighthouse sample at full size went from 215 million
   pixel writes to 52 million.
 - **Records of 20 words**, plain stores, each edge's start colour and one keep (haze thins every wavelength alike).
 - **Bigger batches.** The record room comes from the device's storage binding (up to 2^21 records, and room for one
   handed-on task every eight records; 2 GiB bindings on the owner's card, so the full room). Batches double while
   tracing takes under 150 ms, halve past 300 ms, and keep to half the room at the records and hand-ons per root just
-  seen. A root's work budget keeps its records far under the room, so part 1's rounds for one root are gone.
+  seen. A batch that overflows is sent again in halves, and a lone root again on one thread with hand-ons off (its
+  work budget keeps it far under the room), so part 1's rounds for one root are gone.
 - **Poses in the tables** (`pose_base`): wgpu allows eight storage buffers a stage, and the counters needed one.
 - **A lamp's starting medium** is worked out once a thread (every path of a sample starts at the same disc point).
 - Kept: part 1's sample sequence. A four-dimensional Kronecker sequence cut the Lighthouse's worst grain by a third
@@ -276,5 +280,6 @@ except the mirror room (46 ms) and frosted glass with smoke (95 ms, its scattere
 
 - `tests/pictures.rs`: `the_picture_does_not_depend_on_the_batches` (Lighthouse at 270 x 480 in batches of 64 roots
   and as sent: the same to the last bit); `handing_work_on_and_saved_strips_keep_the_picture` (each turned off with
-  `set_options`: no pixel moves by more than 1e-4 of the brightest, total light within 1e-6; measured 2e-7 and 1e-5).
+  `set_options`: no pixel moves by more than 1e-4 of the brightest, total light within 1e-6; measured worst pixel 2.2e-7 with hand-ons off and 1.1e-5 with saved strips off, total
+  light about 1e-8 for both).
 - `tests/card_look.rs`: a `levels` part (the quality table alone).

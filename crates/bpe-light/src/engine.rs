@@ -98,8 +98,8 @@ pub const MOST_BATCH_ROOTS: u32 = 1 << 17;
 /// the batch after a slower one is halved).
 pub const BATCH_MS: f64 = 300.0;
 
-/// The roots one batch sends for a picture of `width × height`: by the picture's size only, never the clock, so the
-/// work is the same every run.
+/// The roots the first batch of a picture of `width × height` sends: by the picture's size only. Later batches follow
+/// the card's speed (`LightEngine::draw`), which never changes the picture.
 pub fn batch_roots(width: u32, height: u32) -> u32 {
     let pixels = u64::from(width.max(1)) * u64::from(height.max(1));
     let n = u64::from(BATCH_ROOTS) * u64::from(BATCH_PIXELS) / pixels.max(u64::from(BATCH_PIXELS));
@@ -116,8 +116,8 @@ const SPILL_PER: u32 = 8;
 /// Relay passes sent after the roots before the processor looks whether more are needed (an empty one costs next to
 /// nothing).
 const RELAY_ROUND: u32 = 8;
-/// Relay passes one batch may take; tasks still waiting after them are dropped (a root's hand-ons stop at
-/// `HAND_ON_DEPTH` in `trace/strips.wgsl`, so this is never reached).
+/// Relay passes one batch may take; tasks still waiting after them are dropped. Kept above `HAND_ON_DEPTH` (48,
+/// `trace/strips.wgsl`), where a root's hand-ons stop, so this is never reached.
 const RELAY_MOST: u32 = 64;
 /// The counters' words (`C_*` in `trace/params.wgsl`).
 const COUNTER_WORDS: usize = 16;
@@ -126,6 +126,8 @@ const C_MOST: usize = 1;
 const C_SPILLS: usize = 4;
 const C_TO: usize = 6;
 const C_GROUPS: usize = 8;
+/// `options` bit 1 (`OPT_NO_HAND_ON` in `trace/params.wgsl`): every root finishes on its own thread.
+const OPT_NO_HAND_ON: u32 = 2;
 /// Events a test ray writes at most.
 pub const PROBE_EVENTS: usize = 32;
 const PROBE_WORDS: usize = 8;
@@ -147,8 +149,8 @@ pub struct LightEngine {
     fill: Option<wgpu::ComputePipeline>,
     /// The tracing pass's records, made on the first frame.
     records: Option<wgpu::Buffer>,
-    /// The tracing pass's counters (`trace/params.wgsl`): records written, the most work a root did, all roots' work,
-    /// and (measuring only) pixels the fill pass wrote.
+    /// The tracing pass's counters (`C_*` in `trace/params.wgsl`): records written, the most work one thread did,
+    /// tasks handed on, the relay pass's window and its workgroups.
     counters: wgpu::Buffer,
     /// The next relay pass's workgroups, copied from the counters.
     groups: wgpu::Buffer,
@@ -232,7 +234,7 @@ impl LightEngine {
         });
         let fill_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("light fill"),
-            entries: &[uniform_entry(0), storage_entry(8, false), storage_entry(9, false), storage_entry(10, false)],
+            entries: &[uniform_entry(0), storage_entry(8, false), storage_entry(9, false)],
         });
         let fill_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("light fill"),
@@ -500,7 +502,6 @@ impl LightEngine {
                 wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 8, resource: records.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 9, resource: self.sums.as_ref().expect("sized").as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 10, resource: self.counters.as_entire_binding() },
             ],
         });
         let first = self.batch.unwrap_or_else(|| batch_roots(frame.width, frame.height)).max(1);
@@ -508,26 +509,28 @@ impl LightEngine {
         let mut batches = 0;
         let mut longest: f64 = 0.0;
         let (mut records_all, mut handed_on, mut most_work) = (0u64, 0u64, 0u32);
-        params.options = self.options;
         // The picture never depends on how the roots are batched (each record carries its own seed, and whole
         // numbers add up the same in any order), so the batch follows the card: a root is one thread, and a thread
         // alone is slow (its steps wait on memory one after another), so the card is quick only with many roots at
         // once. After each batch the next is doubled while tracing took under half of `BATCH_MS`, halved when it took
         // longer, and kept to half the room at the records and hand-ons per root just seen; a batch that overflows
-        // the room is sent again as two halves. A frame starts from the size the last one ended on.
+        // the room is sent again as two halves. A single root that overflows is sent again with hand-ons off, on its
+        // own thread (one thread writes its records in order, and the root's work budget keeps them under the room).
+        // A frame starts from the size the last one ended on.
         let mut size = self.last_batch.unwrap_or(first).min(most);
         let mut next = 0;
-        let mut again: Vec<(u32, u32)> = Vec::new();
+        let mut again: Vec<(u32, u32, bool)> = Vec::new();
         loop {
-            let (offset, n) = match again.pop() {
+            let (offset, n, alone) = match again.pop() {
                 Some(range) => range,
                 None if next < total => {
                     let n = (total - next).min(size);
                     next += n;
-                    (next - n, n)
+                    (next - n, n, false)
                 }
                 None => break,
             };
+            params.options = if alone { self.options | OPT_NO_HAND_ON } else { self.options };
             let t = Instant::now();
             params.root_offset = offset;
             params.n_records = 0;
@@ -579,13 +582,17 @@ impl LightEngine {
                 }
             };
             let written = head[C_RECORDS];
-            if (written > cap || head[C_SPILLS] > spill_cap) && n > 1 {
+            if (written > cap || head[C_SPILLS] > spill_cap) && !alone {
                 // Too many records or tasks handed on for the room: nothing was added to the picture; send the two
-                // halves instead.
-                let half = n / 2;
-                again.push((offset + half, n - half));
-                again.push((offset, half));
-                size = half;
+                // halves instead, or a lone root again on one thread.
+                if n > 1 {
+                    let half = n / 2;
+                    again.push((offset + half, n - half, false));
+                    again.push((offset, half, false));
+                    size = half;
+                } else {
+                    again.push((offset, 1, true));
+                }
                 continue;
             }
             let trace_ms = t.elapsed().as_secs_f64() * 1000.0;

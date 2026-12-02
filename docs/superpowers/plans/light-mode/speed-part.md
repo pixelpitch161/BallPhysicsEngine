@@ -56,8 +56,9 @@ numbers together (a four-dimensional Kronecker sequence) keeps rms (2.76) and cu
 6. **Tasks handed on (relay passes).** A thread that has done `HAND_ON` (64; card profile 5: Draft 51 ms at 64,
    61 at 128, 68 at 256, 88 at 512) work and has two or more tasks waiting
    writes them all out after the records and stops; a relay pass then runs each on a thread of its own, and so on.
-   A handed-on task carries its root, the task, the work and lane-task counts so far (so the budgets end the same
-   work: total work is unchanged to the unit), a seed sequence of its own, its saved strip and its hand-on count
+   A handed-on task carries its root, the task, the work and lane-task counts so far (so the budgets count along each
+   branch: a root under them does the same work to the unit, one that reaches them may do more, bounded by the room),
+   a seed sequence of its own, its saved strip and its hand-on count
    (`HAND_ON_DEPTH` 48 at most, then it finishes on its thread). On the software card the slowest thread's work in a
    Draft batch falls from 9,853 to about 2,000 (the sum of each relay pass's slowest thread). Relay passes go in rounds
    of eight per submit (the window and workgroups are worked out on the card, `relay_main`, and copied to a separate
@@ -84,8 +85,9 @@ light is right and only the speed is the issue).
 - The same frame twice is the same to the last bit (`same_frame_twice_is_the_same_to_the_last_bit`). The picture
   never depends on the batches (new test below).
 - The exact-tracer comparisons in `tests/pictures.rs` pass at their part 1 tolerances.
-- No thread keeps the card busy for long: the root budget (`ROOT_WORK_SPLIT`, `ROOT_WORK_MOST`) stays, a handed-on
-  task inherits its root's counts, and a relay pass's threads do at most `HAND_ON` plus one task.
+- No thread keeps the card busy for long: the work budget (`ROOT_WORK_SPLIT`, `ROOT_WORK_MOST`) stays on every thread,
+  a handed-on task inherits its thread's counts, and a relay pass's thread hands on again after `HAND_ON` work while
+  two or more tasks wait. A batch that overflows the room is sent again in halves; a lone root, with hand-ons off.
 - Never read environment variables in the library (the profile and variant hooks go before the merge).
 
 ## Tasks
