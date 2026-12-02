@@ -159,16 +159,19 @@ fn card_look() {
     if part("pictures") {
         // Each scene at Final in strips, and in lines given the same time; full pictures and 1:1 quarter crops.
         for (name, scene) in harness_scenes() {
+            let exposure = exposure_of(&mut engine, &scene);
             let mut f = frame(&scene, FULL, Draw::Strips, Quality::Final.samples(), 0);
             f.scatter_samples = Quality::Final.scatter_samples();
+            f.exposure = exposure;
             let (ms, strips) = timed(&mut engine, &scene, &f);
             save_with_crops(&out, &format!("{name}-strips"), &strips);
             // Lines: double the samples until they take as long.
             let mut samples = 8;
-            let (mut lms, mut lines) = timed(&mut engine, &scene, &frame(&scene, FULL, Draw::Lines, samples, 0));
+            let lines_frame = |samples| FrameDesc { exposure, ..frame(&scene, FULL, Draw::Lines, samples, 0) };
+            let (mut lms, mut lines) = timed(&mut engine, &scene, &lines_frame(samples));
             while lms < ms * 0.8 && samples < 8192 {
                 samples *= 2;
-                (lms, lines) = timed(&mut engine, &scene, &frame(&scene, FULL, Draw::Lines, samples, 0));
+                (lms, lines) = timed(&mut engine, &scene, &lines_frame(samples));
             }
             save_with_crops(&out, &format!("{name}-lines"), &lines);
             let line = format!("{name}: strips {ms:.0} ms at {} samples; lines {lms:.0} ms at {samples}", f.samples);
@@ -201,6 +204,13 @@ fn steps(engine: &mut LightEngine, out: &Path) {
             }
         }
     }
+}
+
+/// An exposure for a scene's pictures: its brightest half percent near white (`measure::exposure_for`), from a quick
+/// full-size frame.
+fn exposure_of(engine: &mut LightEngine, scene: &LightScene) -> f32 {
+    engine.draw(scene, &frame(scene, FULL, Draw::Strips, 8, 0));
+    measure::exposure_for(&engine.sums())
 }
 
 fn save_with_crops(out: &Path, name: &str, rgba: &[u8]) {
@@ -236,6 +246,8 @@ fn film(engine: &mut LightEngine, out: &Path) {
             .spawn()
             .expect("ffmpeg starts")
     });
+    // One exposure for the whole film (from its first moment), so it can't flicker.
+    let exposure = exposure_of(engine, &scenes::lighthouse(0.0, shutter));
     let mut total = 0.0;
     let mut most: f64 = 0.0;
     for n in 0..frames {
@@ -244,6 +256,7 @@ fn film(engine: &mut LightEngine, out: &Path) {
         let mut f = frame(&scene, FULL, Draw::Strips, Quality::Best.samples(), u64::from(n));
         f.scatter_samples = Quality::Best.scatter_samples();
         f.view = View { centre: Vec2::ZERO, height: scene.table.size.y };
+        f.exposure = exposure;
         let (ms, rgba) = timed(engine, &scene, &f);
         total += ms;
         most = most.max(ms);
