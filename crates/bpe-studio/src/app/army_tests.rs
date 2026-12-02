@@ -343,6 +343,36 @@ fn opening_another_scene_stops_the_battle() {
 }
 
 #[test]
+fn changing_kind_moves_an_untouched_dial() {
+    use bpe_core::SettingValue;
+    use bpe_kit::modules::army::ArmyKind;
+    let (mut studio, blue, red) = army_with_squads();
+    let dial = |studio: &Studio, id| bpe_kit::things::army::squad_card(&studio.scene, id).keeps_ranks;
+    assert_eq!((dial(&studio, blue), dial(&studio, red)), (90.0, 60.0));
+    // Spearmen at their own 90 % made archers: the dial goes to archers' 45 %, in the same undo step.
+    let undo_before = studio.history.undo.len();
+    let before = studio.scene.clone();
+    studio.scene.card_mut(blue, SlotId::Squad).unwrap().params.set("kind", ArmyKind::Archers.to_value());
+    studio.record_frame(before);
+    assert_eq!(dial(&studio, blue), 45.0);
+    assert_eq!(studio.history.undo.len(), undo_before + 1, "one undo step");
+    assert_eq!(studio.army_run.setup.as_ref().unwrap().squads[0].order, 0.45, "the battle plays it");
+    assert!(studio.undo());
+    let card = bpe_kit::things::army::squad_card(&studio.scene, blue);
+    assert_eq!((card.kind, card.keeps_ranks), (ArmyKind::Spearmen, 90.0), "one undo brings both back");
+    // Riders set to 70 % by hand keep it when they become spearmen.
+    studio.history.end_merging();
+    let before = studio.scene.clone();
+    studio.scene.card_mut(red, SlotId::Squad).unwrap().params.set("keeps_ranks", Value::Number(70.0));
+    studio.record_frame(before);
+    studio.history.end_merging();
+    let before = studio.scene.clone();
+    studio.scene.card_mut(red, SlotId::Squad).unwrap().params.set("kind", ArmyKind::Spearmen.to_value());
+    studio.record_frame(before);
+    assert_eq!(dial(&studio, red), 70.0, "a dial set by hand stays");
+}
+
+#[test]
 fn a_squad_made_wider_next_to_the_edge_is_moved_in_with_the_same_edit() {
     let (mut studio, blue, _) = army_with_squads();
     let undo_before = studio.history.undo.len();
@@ -350,7 +380,7 @@ fn a_squad_made_wider_next_to_the_edge_is_moved_in_with_the_same_edit() {
     studio.scene.things.get_mut(&blue).unwrap().transform.position = glam::Vec2::new(500.0, 600.0);
     studio.scene.card_mut(blue, SlotId::Squad).unwrap().params.set("wide", Value::Int(100));
     studio.record_frame(before);
-    let at = bpe_kit::things::army::to_field(studio.scene.things[&blue].transform.position);
+    let at = bpe_kit::things::army::Field::ONE.to_field(studio.scene.things[&blue].transform.position);
     assert!((at.x - 135.0).abs() < 1e-3, "too wide for the field: in its middle across, {at}");
     let setup = studio.army_run.setup.as_ref().unwrap();
     assert!((setup.squads[0].x - at.x).abs() < 1e-3, "kept where the battle shows it");

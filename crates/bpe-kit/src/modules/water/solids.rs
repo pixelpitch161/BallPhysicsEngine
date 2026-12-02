@@ -51,6 +51,10 @@ pub struct MaterialCard {
     /// How much it darkens where liquid has touched it.
     #[setting(label = "Wet marks", range(0, 1), span(0, 1), group = "Material")]
     pub wet_marks: f32,
+    /// How much the lamps and the light round it light its face past its edge: 0 lights only its edge, 1 its
+    /// whole lit side.
+    #[setting(label = "Takes light", range(0, 1e9), span(0, 2), keyframe, group = "Material")]
+    pub takes_light: f32,
     /// How much liquid clings to it: at 0 it is waxy and water beads up on it and rolls off, at 1
     /// it is soaked and water spreads over it in a film.
     #[setting(label = "Wetting", range(0, 1), span(0, 1), simple, group = "Material")]
@@ -69,6 +73,7 @@ impl Default for MaterialCard {
             outline: 0.0,
             outline_colour: Color::rgb(0, 0, 0),
             wet_marks: 0.5,
+            takes_light: 1.0,
             wetting: bpe_water::DEFAULT_WETTING,
         }
     }

@@ -15,7 +15,7 @@ pub const SLOW_SQUADS: usize = 2_500;
 /// When a side has no squad.
 pub const NEEDS_BOTH: &str = "Place squads on both sides to see a fight.";
 /// How to place, in Setup with nothing picked.
-pub const HOW_TO_PLACE: &str = "Click for one fighter, drag for a squad.";
+pub const HOW_TO_PLACE: &str = "Click for one fighter, drag for a squad. Scroll to zoom.";
 /// After the counts of a big setup.
 pub const SLOW: &str = " This many may play slower than real time.";
 /// The playhead at the video's end with the fight still on.
@@ -84,8 +84,8 @@ mod tests {
     use bpe_army::{Kind, SquadSetup};
 
     fn blocks(count: usize, wide: u32, deep: u32) -> Setup {
-        let squad = SquadSetup { side: Side::Blue, kind: Kind::Spearmen, x: 135.0, y: 240.0, wide, deep };
-        Setup { squads: vec![squad; count], luck: 1, can_run_away: false }
+        let squad = SquadSetup::new(Side::Blue, Kind::Spearmen, 135.0, 240.0, wide, deep);
+        Setup { squads: vec![squad; count], luck: 1, can_run_away: false, ..Default::default() }
     }
 
     #[test]

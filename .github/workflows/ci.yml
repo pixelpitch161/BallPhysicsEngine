@@ -278,10 +278,12 @@ jobs:
         run: |
           # Through cmd, so the timings printed to stderr join the output without PowerShell treating them as errors.
           $out = cmd /c "cargo test --release -p bpe-kit --test liquid_speed --test light_speed --test water_final -- --ignored --nocapture --test-threads=1 2>&1"
+          # Water mode's look at Best on a lit course with rock (Water fixes R6).
+          $out += cmd /c "cargo test --release -p bpe-water --test look -- --ignored --nocapture look_speed 2>&1"
           $out
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Timings on the owner's graphics card"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
-          $out | Where-Object { "$_" -match '# card|# scene|\t(Normal|Fine)\t|card:|ms a frame|water final:' } | ForEach-Object { "$_" } |
+          $out | Where-Object { "$_" -match '# card|# scene|\t(Normal|Fine)\t|card:|ms a frame|water final:|look_speed_with_rock:' } | ForEach-Object { "$_" } |
             Add-Content -Path $env:GITHUB_STEP_SUMMARY
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
       # Army mode's engine runs on the processor: how many fighters step at full speed on the owner's PC.

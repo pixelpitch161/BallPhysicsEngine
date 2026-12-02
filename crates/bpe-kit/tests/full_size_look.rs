@@ -26,7 +26,8 @@
 //!   and parts the water drives (`LOOK_ONLY=water-driven`), and a bucket that tips (`LOOK_ONLY=water-buckets`),
 //!   and a course three screens tall with the camera following the water's front (`LOOK_ONLY=water-tall`).
 //! - Army mode's battle has its own group, `army` (`LOOK_ONLY=army`): the engine's example setup at the start, at
-//!   8 s and at 20 s.
+//!   8 s and at 20 s, the first moment with a lunge, a drawn bow and a fresh strike (`army-moment`), and a big
+//!   battle on a field of 4 screens at the start and at 20 s (`LOOK_ONLY=army-big`).
 //! - `LOOK_TAKES`: a folder the extras' and the looks' finals are kept in, so a change to the look draws again
 //!   without making it again (about 20 minutes on the cloud's software card).
 
@@ -2069,9 +2070,36 @@ fn water_moving_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u
 /// Water mode part 6c's ready-made looks at full size (`LOOK_ONLY=water-looks`): one demo course (a carved chamber,
 /// a pool a quarter full, a tap pouring onto a Ramp that spills into a Basin over the pool), made once at Coarse
 /// detail for 3 s and drawn at 2 s from its take in each look, set with `apply_look` (`water-looks-<look>`).
-/// `LOOK_SCENES=<folder>` also saves each look's scene file there, to render with `bpe-render-next --finals` and the
-/// `LOOK_TAKES` folder (the looks share one final: a look never changes the physics).
+/// Since the Water review fixes (R6) a second course with rock round its rooms (`water-rooms-<look>`): a lit upper
+/// room whose pool drains through two small holes into a lower room, a side room through a doorway, a Ramp in the
+/// upper room, so the rock's face, the fill light in the shaded rooms and a glowing liquid's light on the pieces
+/// show. `LOOK_SCENES=<folder>` also saves each look's scene file there, to render with `bpe-render-next --finals`
+/// and the `LOOK_TAKES` folder (the looks share one final a course: a look never changes the physics).
 fn water_looks_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    for (group, rooms) in [("water-looks", false), ("water-rooms", true)] {
+        if wanted(group, only) || only.as_deref().is_some_and(|o| o.contains(group)) {
+            out.extend(water_looks_on(gpu, only, group, rooms));
+        }
+    }
+    out
+}
+
+/// A square-ended carving stroke: the box `lo` to `hi` (half its shorter side swept along its longer one).
+fn carved_box(lo: Vec2, hi: Vec2) -> bpe_core::Stroke {
+    let size = hi - lo;
+    let r = 0.5 * size.x.min(size.y);
+    let mid = 0.5 * (lo + hi);
+    let points = if size.x >= size.y {
+        vec![[lo.x + r, mid.y], [hi.x - r, mid.y]]
+    } else {
+        vec![[mid.x, lo.y + r], [mid.x, hi.y - r]]
+    };
+    bpe_core::Stroke { points, size: r, strength: 1.0, square: true, ..Default::default() }
+}
+
+/// The ready-made looks on one course (`rooms`: the course with rock round its rooms), named `<group>-<look>`.
+fn water_looks_on(gpu: &Gpu, only: &Option<String>, group: &str, rooms: bool) -> Vec<(String, Vec<u8>)> {
     use bpe_kit::modules::water::{Keep, ReadyLook, apply_look};
     use bpe_kit::things::water::finals::Finals;
     use bpe_kit::things::water::make::{MakeFinal, MakeProgress};
@@ -2079,41 +2107,61 @@ fn water_looks_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8
     use bpe_water::draw::wet::HeldWet;
     use bpe_water::draw::{LookDraw, LookGpu, StoredDrops, View};
     use bpe_water::take::{Chunk, FrameCodec, chunk};
-    if !wanted("water-looks", only) && !only.as_deref().is_some_and(|o| o.contains("water-looks")) {
-        return Vec::new();
-    }
     let reg = kit().registry;
-    let mut scene = new_water_scene(&reg, "Looks course");
+    let mut scene = new_water_scene(&reg, if rooms { "Rooms course" } else { "Looks course" });
     scene.things.get_mut(&ThingId::ROOT).unwrap().params.set("duration", Value::Number(3.0));
     let water = scene.card_mut(ThingId::ROOT, SlotId::Water).unwrap();
     water.params.set("final_detail", Value::Choice("coarse".into()));
     let course = course_of(&scene).unwrap();
-    let r = 540.0 - 24.0;
-    let chamber = bpe_core::Stroke {
-        points: vec![[0.0, -960.0 + 24.0 + r], [0.0, 960.0 - 24.0 - r]],
-        size: r,
-        strength: 1.0,
-        square: true,
-        ..Default::default()
-    };
-    let carved = Value::Strokes(bpe_core::Strokes { list: vec![chamber] });
-    scene.card_mut(course, SlotId::Form).unwrap().params.set("carved", carved);
     bpe_kit::add_thing(&mut scene, &reg, LIQUID, ThingId::ROOT).unwrap();
-    let top = 936.0 - 1872.0 / 4.0;
-    let fill = bpe_kit::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
-    scene.things.get_mut(&fill).unwrap().transform.position = Vec2::new(0.0, 0.5 * (top + 936.0));
-    let main = &mut scene.card_mut(fill, SlotId::Main).unwrap().params;
-    main.set("kind", Value::Choice("fill_at_the_start".into()));
-    main.set("fill_size", Value::Vec2([2.0 * r, 936.0 - top]));
-    let tap = bpe_kit::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
-    scene.things.get_mut(&tap).unwrap().transform.position = Vec2::new(300.0, -830.0);
-    let main = &mut scene.card_mut(tap, SlotId::Main).unwrap().params;
-    main.set("rate", Value::Number(1.5));
-    main.set("width", Value::Number(36.0));
-    // A Ramp high at its right under the tap, and a Basin under its low end.
-    for (kind, at, size) in
-        [("ramp", Vec2::new(150.0, -330.0), [520.0, 170.0]), ("basin", Vec2::new(-210.0, 170.0), [340.0, 170.0])]
-    {
+    let v = Vec2::new;
+    let fill_at = |scene: &mut Scene, lo: Vec2, hi: Vec2| {
+        let fill = bpe_kit::add_thing(scene, &reg, POUR, ThingId::ROOT).unwrap();
+        scene.things.get_mut(&fill).unwrap().transform.position = 0.5 * (lo + hi);
+        let main = &mut scene.card_mut(fill, SlotId::Main).unwrap().params;
+        main.set("kind", Value::Choice("fill_at_the_start".into()));
+        main.set("fill_size", Value::Vec2((hi - lo).into()));
+    };
+    let pieces: Vec<(&str, Vec2, [f32; 2])>;
+    if rooms {
+        // An upper room (its pool drains through two holes in its floor), a lower room under it, and a side room
+        // off the lower room through a doorway; rock round them all.
+        let boxes = [
+            (v(-470.0, -880.0), v(230.0, -240.0)),
+            (v(-470.0, -160.0), v(230.0, 860.0)),
+            (v(300.0, 160.0), v(500.0, 860.0)),
+            (v(220.0, 700.0), v(310.0, 860.0)),
+            (v(-250.0, -250.0), v(-230.0, -150.0)),
+            (v(80.0, -250.0), v(108.0, -150.0)),
+        ];
+        let list = boxes.iter().map(|&(lo, hi)| carved_box(lo, hi)).collect();
+        let carved = Value::Strokes(bpe_core::Strokes { list });
+        scene.card_mut(course, SlotId::Form).unwrap().params.set("carved", carved);
+        fill_at(&mut scene, v(-470.0, -420.0), v(230.0, -240.0));
+        fill_at(&mut scene, v(-470.0, 760.0), v(230.0, 860.0));
+        pieces = vec![("ramp", v(-80.0, -620.0), [360.0, 120.0])];
+    } else {
+        let r = 540.0 - 24.0;
+        let chamber = bpe_core::Stroke {
+            points: vec![[0.0, -960.0 + 24.0 + r], [0.0, 960.0 - 24.0 - r]],
+            size: r,
+            strength: 1.0,
+            square: true,
+            ..Default::default()
+        };
+        let carved = Value::Strokes(bpe_core::Strokes { list: vec![chamber] });
+        scene.card_mut(course, SlotId::Form).unwrap().params.set("carved", carved);
+        let top = 936.0 - 1872.0 / 4.0;
+        fill_at(&mut scene, v(-r, top), v(r, 936.0));
+        let tap = bpe_kit::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
+        scene.things.get_mut(&tap).unwrap().transform.position = Vec2::new(300.0, -830.0);
+        let main = &mut scene.card_mut(tap, SlotId::Main).unwrap().params;
+        main.set("rate", Value::Number(1.5));
+        main.set("width", Value::Number(36.0));
+        // A Ramp high at its right under the tap, and a Basin under its low end.
+        pieces = vec![("ramp", v(150.0, -330.0), [520.0, 170.0]), ("basin", v(-210.0, 170.0), [340.0, 170.0])];
+    }
+    for (kind, at, size) in pieces {
         let piece = bpe_kit::add_thing(&mut scene, &reg, PIECE, ThingId::ROOT).unwrap();
         scene.things.get_mut(&piece).unwrap().transform.position = at;
         let form = &mut scene.card_mut(piece, SlotId::Form).unwrap().params;
@@ -2125,7 +2173,7 @@ fn water_looks_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8
     let make = MakeFinal::of(&scene, &resolved, 3.0);
     let kept = std::env::var_os("LOOK_TAKES").map(std::path::PathBuf::from);
     let finals = Finals::at(
-        kept.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("bpe-look-looks-{}", std::process::id()))),
+        kept.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("bpe-look-{group}-{}", std::process::id()))),
     );
     if kept.is_none() {
         std::fs::remove_dir_all(finals.dir()).ok();
@@ -2149,7 +2197,7 @@ fn water_looks_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8
     let mut out = Vec::new();
     for look in ReadyLook::ALL {
         let slug = look.title().to_lowercase().replace(' ', "-");
-        let name = format!("water-looks-{slug}");
+        let name = format!("{group}-{slug}");
         if !wanted(&name, only) {
             continue;
         }
@@ -2166,7 +2214,8 @@ fn water_looks_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8
     }
     // Part 6e: Glass lab with a Things mask on the Liquids grown round them, a stop and a half darker (the
     // mask's edge, round the drops and the stream, at full size), and with one on the Back.
-    for (name, choice) in [("water-looks-masked-liquids", "liquids"), ("water-looks-masked-back", "back")] {
+    let masked = [("water-looks-masked-liquids", "liquids"), ("water-looks-masked-back", "back")];
+    for (name, choice) in masked.into_iter().filter(|_| !rooms) {
         use bpe_kit::modules::grade;
         if !wanted(name, only) {
             continue;
@@ -2186,7 +2235,7 @@ fn water_looks_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8
         drawing.draw(&stored.buffers(), &view, &l);
         out.push((name.to_string(), drawing.read()));
     }
-    eprintln!("water-looks: {} drops at {} px, take {}", head.drops, make.setup.cell, dir.display());
+    eprintln!("{group}: {} drops at {} px, take {}", head.drops, make.setup.cell, dir.display());
     if kept.is_none() {
         std::fs::remove_dir_all(finals.dir()).ok();
     }
@@ -2469,29 +2518,23 @@ fn water_ferrofluid_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, V
 }
 
 /// Army mode's battle at full size (`LOOK_ONLY=army`): the engine's example setup placed into a new Army scene as
-/// the editor places squads, drawn at the start, at 8 s and at 20 s.
+/// the editor places squads, drawn at the start, at 8 s and at 20 s, and at the first moment with a fighter
+/// lunging, an archer drawing its bow and a strike just landed (`army-moment`); then a big battle on a field of 4
+/// screens (drawn whole, a quarter as big) at the start and at 20 s.
 fn army_pictures(gpu: &mut Gpu, only: &Option<String>) -> Vec<(String, Vec<u8>)> {
-    use bpe_kit::things::army::{add_squad, draw::army_frame, new_army_scene, setup_of, to_world};
-    let names = ["army-example-0s", "army-example-8s", "army-example-20s"];
-    if !names.iter().any(|n| wanted(n, only)) {
+    use bpe_army::{Battle, Kind, Side};
+    use bpe_kit::things::army::{Field, add_squad, draw::army_frame, new_army_scene, setup_of};
+    let example = ["army-example-0s", "army-example-8s", "army-example-20s"];
+    let moment = "army-moment";
+    let big = ["army-big-0s", "army-big-20s"];
+    if !example.iter().chain(&big).chain(&[moment]).any(|n| wanted(n, only)) {
         return Vec::new();
     }
     let reg = kit().registry;
-    let mut scene = new_army_scene(&reg, "");
-    for s in bpe_army::setups::get("example").squads {
-        add_squad(&mut scene, &reg, s.side, s.kind, s.wide, s.deep, to_world(Vec2::new(s.x, s.y))).unwrap();
-    }
-    let resolved = bpe_kit::resolve_scene(&scene, &reg);
-    let (setup, _) = setup_of(&scene, &resolved).expect("an Army scene");
-    let mut battle = bpe_army::Battle::new(&setup);
     let mut out = Vec::new();
-    for (name, seconds) in names.into_iter().zip([0, 8, 20]) {
-        battle.run_to(seconds * bpe_army::STEPS_PER_SECOND);
-        if !wanted(name, only) {
-            continue;
-        }
+    let mut render = |resolved: &bpe_core::Resolved, battle: &Battle, name: &str| {
         let mut frame = Frame::default();
-        army_frame(&resolved, &battle, &mut frame);
+        army_frame(resolved, battle, &mut frame);
         let start = std::time::Instant::now();
         gpu.renderer.render(&gpu.device, &gpu.queue, &frame);
         while gpu.renderer.programs_waiting() {
@@ -2500,6 +2543,58 @@ fn army_pictures(gpu: &mut Gpu, only: &Option<String>) -> Vec<(String, Vec<u8>)>
         let pixels = gpu.renderer.read_output(&gpu.device, &gpu.queue).expect("the picture");
         eprintln!("{name}: {:.2} s, {} sprites", start.elapsed().as_secs_f32(), frame.particles.len());
         out.push((name.to_string(), pixels));
+    };
+    let mut draw = |scene: &bpe_core::Scene, names: &[&str], seconds: &[u32]| {
+        let resolved = bpe_kit::resolve_scene(scene, &reg);
+        let (setup, _) = setup_of(scene, &resolved).expect("an Army scene");
+        let mut battle = Battle::new(&setup);
+        for (name, seconds) in names.iter().zip(seconds) {
+            battle.run_to(seconds * bpe_army::STEPS_PER_SECOND);
+            if wanted(name, only) {
+                render(&resolved, &battle, name);
+            }
+        }
+        if names == example && wanted(moment, only) {
+            // From the start again, to the first step with all three on screen.
+            battle.run_to(0);
+            let now = |b: &Battle| {
+                let fighters = || b.fighters().iter().filter(|f| f.alive);
+                fighters().any(|f| f.lunge() > 0.3)
+                    && fighters().any(|f| f.drawing_bow())
+                    && b.strikes().iter().any(|s| s.landed && s.step + 2 >= b.step_no())
+            };
+            while !now(&battle) {
+                assert!(battle.step_no() < 60 * bpe_army::STEPS_PER_SECOND, "within a minute");
+                battle.step();
+            }
+            eprintln!("{moment}: at {:.2} s", battle.time());
+            render(&resolved, &battle, moment);
+        }
+    };
+    if example.iter().chain(&[moment]).any(|n| wanted(n, only)) {
+        let mut scene = new_army_scene(&reg, "");
+        for s in bpe_army::setups::get("example").squads {
+            let at = Field::ONE.to_world(Vec2::new(s.x, s.y));
+            add_squad(&mut scene, &reg, s.side, s.kind, s.wide, s.deep, at).unwrap();
+        }
+        draw(&scene, &example, &[0, 8, 20]);
+    }
+    if big.iter().any(|n| wanted(n, only)) {
+        // Four screens: on each side a line of four spear blocks, archers behind them and riders on the wings.
+        let mut scene = new_army_scene(&reg, "");
+        let battle = &mut scene.card_mut(bpe_core::ThingId::ROOT, bpe_core::SlotId::Battle).unwrap().params;
+        battle.set("field_size", bpe_core::Value::Number(4.0));
+        for (side, dir) in [(Side::Blue, 1.0), (Side::Red, -1.0)] {
+            for i in 0..4 {
+                let x = -1500.0 + i as f32 * 1000.0;
+                add_squad(&mut scene, &reg, side, Kind::Spearmen, 40, 8, Vec2::new(x, dir * 900.0)).unwrap();
+                add_squad(&mut scene, &reg, side, Kind::Archers, 30, 4, Vec2::new(x, dir * 1500.0)).unwrap();
+            }
+            for x in [-1900.0, 1900.0] {
+                add_squad(&mut scene, &reg, side, Kind::Riders, 12, 4, Vec2::new(x, dir * 1300.0)).unwrap();
+            }
+        }
+        draw(&scene, &big, &[0, 20]);
     }
     out
 }
