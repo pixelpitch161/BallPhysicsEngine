@@ -112,6 +112,10 @@ fn card_look() {
     let mut engine = LightEngine::new(device, queue);
     let mut log = String::new();
 
+    if part("steps") {
+        steps(&mut engine, &out);
+    }
+
     if part("measure") {
         let full = measure_all(&mut engine, FULL, &mut log);
         let _ = writeln!(log, "\n# Clean at full size: fewest samples and time, per scene and way of drawing");
@@ -177,6 +181,28 @@ fn card_look() {
     if part("film") {
         film(&mut engine, &out);
     }
+}
+
+/// Every scene at three sizes, both ways of drawing, one sample, in batches of 64 roots: the slowest batch, so a
+/// frame that would keep the card busy too long shows up before it does at full size.
+fn steps(engine: &mut LightEngine, out: &Path) {
+    let mut log = String::new();
+    engine.set_batch_roots(Some(64));
+    for (w, h) in [(270, 480), STAGE, FULL] {
+        for (name, scene) in harness_scenes() {
+            for draw in [Draw::Strips, Draw::Lines] {
+                let st = engine.draw(&scene, &frame(&scene, (w, h), draw, 1, 0));
+                let line = format!(
+                    "steps {w}x{h} {name} {draw:?}: {} roots in {} batches, {:.0} ms, slowest batch {:.0} ms",
+                    st.roots, st.batches, st.gpu_ms, st.longest_batch_ms
+                );
+                eprintln!("{line}");
+                let _ = writeln!(log, "{line}");
+                std::fs::write(out.join("steps.txt"), &log).expect("steps.txt");
+            }
+        }
+    }
+    engine.set_batch_roots(None);
 }
 
 fn save_with_crops(out: &Path, name: &str, rgba: &[u8]) {

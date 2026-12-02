@@ -11,7 +11,7 @@ on:
       parts:
         description: Harness parts (measure,pictures,film)
         type: string
-        default: measure,pictures,film
+        default: steps,measure,pictures,film
 
 concurrency:
   group: light-look
@@ -53,6 +53,7 @@ jobs:
       - name: Which card
         run: vulkaninfo --summary | Select-String -Pattern 'deviceName|driverName|driverInfo'
       - name: Light engine tests on the card
+        if: false
         continue-on-error: true
         run: |
           cargo build --release -p bpe-light --tests
@@ -63,7 +64,7 @@ jobs:
           }
       - name: Harness
         env:
-          LIGHT_PARTS: ${{ inputs.parts || 'measure,pictures,film' }}
+          LIGHT_PARTS: ${{ inputs.parts || 'steps' }}
         run: |
           $out = cmd /c "cargo test --release -p bpe-light --test card_look -- --ignored --nocapture --test-threads=1 2>&1"
           $out

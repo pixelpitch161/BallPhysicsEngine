@@ -74,6 +74,9 @@ pub struct DrawStats {
     pub roots: u32,
     /// Milliseconds from the first batch sent to the last one finished.
     pub gpu_ms: f64,
+    /// Batches sent, and the longest one's milliseconds (Windows resets a card whose batch runs two seconds).
+    pub batches: u32,
+    pub longest_batch_ms: f64,
 }
 
 /// Roots sent to the card in one go, for a picture of [`BATCH_PIXELS`] or fewer.
@@ -116,6 +119,8 @@ pub struct LightEngine {
     passes: u32,
     k_scale: f32,
     exposure: f32,
+    /// Roots a batch sends, when the caller picks it instead of the picture's size.
+    batch: Option<u32>,
 }
 
 fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -218,6 +223,7 @@ impl LightEngine {
             passes: 0,
             k_scale: 1.0,
             exposure: 1.0,
+            batch: None,
         }
     }
 
@@ -354,9 +360,12 @@ impl LightEngine {
         let total = params.total_roots;
         let start = Instant::now();
         let mut offset = 0;
+        let mut before = 0.0;
         let uniform = self.uniform(&params);
         let group = self.bind(&uniform, &packed, &packed.tables, self.sums.as_ref().expect("sized"));
-        let batch = batch_roots(frame.width, frame.height);
+        let batch = self.batch.unwrap_or_else(|| batch_roots(frame.width, frame.height)).max(1);
+        let mut batches = 0;
+        let mut longest: f64 = 0.0;
         while offset < total {
             let n = (total - offset).min(batch);
             params.root_offset = offset;
@@ -376,9 +385,17 @@ impl LightEngine {
             // One batch at a time on the card: the next waits until this one is done.
             let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
             offset += n;
+            batches += 1;
+            longest = longest.max(start.elapsed().as_secs_f64() * 1000.0 - before);
+            before = start.elapsed().as_secs_f64() * 1000.0;
         }
         self.passes += 1;
-        DrawStats { roots: total, gpu_ms: start.elapsed().as_secs_f64() * 1000.0 }
+        DrawStats { roots: total, gpu_ms: start.elapsed().as_secs_f64() * 1000.0, batches, longest_batch_ms: longest }
+    }
+
+    /// Sends `roots` roots a batch instead of the number the picture's size picks ([`batch_roots`]); `None` goes back.
+    pub fn set_batch_roots(&mut self, roots: Option<u32>) {
+        self.batch = roots;
     }
 
     /// Passes added since the last [`draw`](Self::draw).
