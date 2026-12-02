@@ -2069,9 +2069,35 @@ fn water_moving_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u
 /// Water mode part 6c's ready-made looks at full size (`LOOK_ONLY=water-looks`): one demo course (a carved chamber,
 /// a pool a quarter full, a tap pouring onto a Ramp that spills into a Basin over the pool), made once at Coarse
 /// detail for 3 s and drawn at 2 s from its take in each look, set with `apply_look` (`water-looks-<look>`).
-/// `LOOK_SCENES=<folder>` also saves each look's scene file there, to render with `bpe-render-next --finals` and the
-/// `LOOK_TAKES` folder (the looks share one final: a look never changes the physics).
+/// Since the Water review fixes (R6) a second course with rock round its rooms (`water-rooms-<look>`): a lit upper
+/// room whose pool drains through two small holes into a lower room, a side room through a doorway, a Ramp in the
+/// upper room, so the rock's face, the fill light in the shaded rooms and a glowing liquid's light on the pieces
+/// show. `LOOK_SCENES=<folder>` also saves each look's scene file there, to render with `bpe-render-next --finals`
+/// and the `LOOK_TAKES` folder (the looks share one final a course: a look never changes the physics).
 fn water_looks_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    for (group, rooms) in [("water-looks", false), ("water-rooms", true)] {
+        if wanted(group, only) || only.as_deref().is_some_and(|o| o.contains(group)) {
+            out.extend(water_looks_on(gpu, only, group, rooms));
+        }
+    }
+    out
+}
+
+/// A square-ended carving stroke: the box `lo` to `hi`.
+fn carved_box(lo: Vec2, hi: Vec2) -> bpe_core::Stroke {
+    let r = 0.5 * (hi.x - lo.x);
+    bpe_core::Stroke {
+        points: vec![[lo.x + r, lo.y + r], [lo.x + r, hi.y - r]],
+        size: r,
+        strength: 1.0,
+        square: true,
+        ..Default::default()
+    }
+}
+
+/// The ready-made looks on one course (`rooms`: the course with rock round its rooms), named `<group>-<look>`.
+fn water_looks_on(gpu: &Gpu, only: &Option<String>, group: &str, rooms: bool) -> Vec<(String, Vec<u8>)> {
     use bpe_kit::modules::water::{Keep, ReadyLook, apply_look};
     use bpe_kit::things::water::finals::Finals;
     use bpe_kit::things::water::make::{MakeFinal, MakeProgress};
@@ -2079,41 +2105,61 @@ fn water_looks_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8
     use bpe_water::draw::wet::HeldWet;
     use bpe_water::draw::{LookDraw, LookGpu, StoredDrops, View};
     use bpe_water::take::{Chunk, FrameCodec, chunk};
-    if !wanted("water-looks", only) && !only.as_deref().is_some_and(|o| o.contains("water-looks")) {
-        return Vec::new();
-    }
     let reg = kit().registry;
-    let mut scene = new_water_scene(&reg, "Looks course");
+    let mut scene = new_water_scene(&reg, if rooms { "Rooms course" } else { "Looks course" });
     scene.things.get_mut(&ThingId::ROOT).unwrap().params.set("duration", Value::Number(3.0));
     let water = scene.card_mut(ThingId::ROOT, SlotId::Water).unwrap();
     water.params.set("final_detail", Value::Choice("coarse".into()));
     let course = course_of(&scene).unwrap();
-    let r = 540.0 - 24.0;
-    let chamber = bpe_core::Stroke {
-        points: vec![[0.0, -960.0 + 24.0 + r], [0.0, 960.0 - 24.0 - r]],
-        size: r,
-        strength: 1.0,
-        square: true,
-        ..Default::default()
-    };
-    let carved = Value::Strokes(bpe_core::Strokes { list: vec![chamber] });
-    scene.card_mut(course, SlotId::Form).unwrap().params.set("carved", carved);
     bpe_kit::add_thing(&mut scene, &reg, LIQUID, ThingId::ROOT).unwrap();
-    let top = 936.0 - 1872.0 / 4.0;
-    let fill = bpe_kit::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
-    scene.things.get_mut(&fill).unwrap().transform.position = Vec2::new(0.0, 0.5 * (top + 936.0));
-    let main = &mut scene.card_mut(fill, SlotId::Main).unwrap().params;
-    main.set("kind", Value::Choice("fill_at_the_start".into()));
-    main.set("fill_size", Value::Vec2([2.0 * r, 936.0 - top]));
-    let tap = bpe_kit::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
-    scene.things.get_mut(&tap).unwrap().transform.position = Vec2::new(300.0, -830.0);
-    let main = &mut scene.card_mut(tap, SlotId::Main).unwrap().params;
-    main.set("rate", Value::Number(1.5));
-    main.set("width", Value::Number(36.0));
-    // A Ramp high at its right under the tap, and a Basin under its low end.
-    for (kind, at, size) in
-        [("ramp", Vec2::new(150.0, -330.0), [520.0, 170.0]), ("basin", Vec2::new(-210.0, 170.0), [340.0, 170.0])]
-    {
+    let v = Vec2::new;
+    let fill_at = |scene: &mut Scene, lo: Vec2, hi: Vec2| {
+        let fill = bpe_kit::add_thing(scene, &reg, POUR, ThingId::ROOT).unwrap();
+        scene.things.get_mut(&fill).unwrap().transform.position = 0.5 * (lo + hi);
+        let main = &mut scene.card_mut(fill, SlotId::Main).unwrap().params;
+        main.set("kind", Value::Choice("fill_at_the_start".into()));
+        main.set("fill_size", Value::Vec2((hi - lo).into()));
+    };
+    let pieces: Vec<(&str, Vec2, [f32; 2])>;
+    if rooms {
+        // An upper room (its pool drains through two holes in its floor), a lower room under it, and a side room
+        // off the lower room through a doorway; rock round them all.
+        let boxes = [
+            (v(-470.0, -880.0), v(230.0, -240.0)),
+            (v(-470.0, -160.0), v(230.0, 860.0)),
+            (v(300.0, 160.0), v(500.0, 860.0)),
+            (v(220.0, 700.0), v(310.0, 860.0)),
+            (v(-250.0, -250.0), v(-230.0, -150.0)),
+            (v(80.0, -250.0), v(108.0, -150.0)),
+        ];
+        let list = boxes.iter().map(|&(lo, hi)| carved_box(lo, hi)).collect();
+        let carved = Value::Strokes(bpe_core::Strokes { list });
+        scene.card_mut(course, SlotId::Form).unwrap().params.set("carved", carved);
+        fill_at(&mut scene, v(-470.0, -420.0), v(230.0, -240.0));
+        fill_at(&mut scene, v(-470.0, 760.0), v(230.0, 860.0));
+        pieces = vec![("ramp", v(-80.0, -620.0), [360.0, 120.0])];
+    } else {
+        let r = 540.0 - 24.0;
+        let chamber = bpe_core::Stroke {
+            points: vec![[0.0, -960.0 + 24.0 + r], [0.0, 960.0 - 24.0 - r]],
+            size: r,
+            strength: 1.0,
+            square: true,
+            ..Default::default()
+        };
+        let carved = Value::Strokes(bpe_core::Strokes { list: vec![chamber] });
+        scene.card_mut(course, SlotId::Form).unwrap().params.set("carved", carved);
+        let top = 936.0 - 1872.0 / 4.0;
+        fill_at(&mut scene, v(-r, top), v(r, 936.0));
+        let tap = bpe_kit::add_thing(&mut scene, &reg, POUR, ThingId::ROOT).unwrap();
+        scene.things.get_mut(&tap).unwrap().transform.position = Vec2::new(300.0, -830.0);
+        let main = &mut scene.card_mut(tap, SlotId::Main).unwrap().params;
+        main.set("rate", Value::Number(1.5));
+        main.set("width", Value::Number(36.0));
+        // A Ramp high at its right under the tap, and a Basin under its low end.
+        pieces = vec![("ramp", v(150.0, -330.0), [520.0, 170.0]), ("basin", v(-210.0, 170.0), [340.0, 170.0])];
+    }
+    for (kind, at, size) in pieces {
         let piece = bpe_kit::add_thing(&mut scene, &reg, PIECE, ThingId::ROOT).unwrap();
         scene.things.get_mut(&piece).unwrap().transform.position = at;
         let form = &mut scene.card_mut(piece, SlotId::Form).unwrap().params;
@@ -2125,7 +2171,7 @@ fn water_looks_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8
     let make = MakeFinal::of(&scene, &resolved, 3.0);
     let kept = std::env::var_os("LOOK_TAKES").map(std::path::PathBuf::from);
     let finals = Finals::at(
-        kept.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("bpe-look-looks-{}", std::process::id()))),
+        kept.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("bpe-look-{group}-{}", std::process::id()))),
     );
     if kept.is_none() {
         std::fs::remove_dir_all(finals.dir()).ok();
@@ -2149,7 +2195,7 @@ fn water_looks_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8
     let mut out = Vec::new();
     for look in ReadyLook::ALL {
         let slug = look.title().to_lowercase().replace(' ', "-");
-        let name = format!("water-looks-{slug}");
+        let name = format!("{group}-{slug}");
         if !wanted(&name, only) {
             continue;
         }
@@ -2166,7 +2212,8 @@ fn water_looks_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8
     }
     // Part 6e: Glass lab with a Things mask on the Liquids grown round them, a stop and a half darker (the
     // mask's edge, round the drops and the stream, at full size), and with one on the Back.
-    for (name, choice) in [("water-looks-masked-liquids", "liquids"), ("water-looks-masked-back", "back")] {
+    let masked = [("water-looks-masked-liquids", "liquids"), ("water-looks-masked-back", "back")];
+    for (name, choice) in masked.into_iter().filter(|_| !rooms) {
         use bpe_kit::modules::grade;
         if !wanted(name, only) {
             continue;
@@ -2186,7 +2233,7 @@ fn water_looks_pictures(gpu: &Gpu, only: &Option<String>) -> Vec<(String, Vec<u8
         drawing.draw(&stored.buffers(), &view, &l);
         out.push((name.to_string(), drawing.read()));
     }
-    eprintln!("water-looks: {} drops at {} px, take {}", head.drops, make.setup.cell, dir.display());
+    eprintln!("{group}: {} drops at {} px, take {}", head.drops, make.setup.cell, dir.display());
     if kept.is_none() {
         std::fs::remove_dir_all(finals.dir()).ok();
     }
