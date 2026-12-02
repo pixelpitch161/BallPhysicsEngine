@@ -260,8 +260,9 @@ fn double_click(studio: &mut Studio, view: &CourseView, at: Pos2) -> bool {
     false
 }
 
-/// The Select tool on the stage: handles of the picked lamp, piece or wall first, then markers,
-/// then pieces' and walls' bodies, then the picked lamp's Reach ring.
+/// The Select tool on the stage: handles of the picked lamp, pour, drain, force, piece or wall
+/// first, then markers, then pieces' and walls' bodies, then the picked lamp's Reach ring and the
+/// picked pour's, drain's or force's ring.
 pub fn select(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &CourseView, markers: &[(ThingId, Vec2)]) {
     let alt = ui.input(|i| i.modifiers.alt);
     // (Only on the part shown: in the Shot view the course reaches past the shot.)
@@ -271,6 +272,8 @@ pub fn select(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &Co
     {
         if let Some(grab) = super::lamp_handles::dot_at(studio, view, press) {
             studio.water_stage.lamp_grab = Some(grab);
+        } else if let Some(grab) = super::place_handles::dot_at(studio, view, press) {
+            super::place_handles::take(studio, grab);
         } else if let Some(grab) = handles(studio, view).and_then(|h| h.grab_at(press)) {
             studio.water_stage.grab = Some(grab);
         } else {
@@ -285,6 +288,8 @@ pub fn select(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &Co
                 studio.water_stage.drag = Some((id, held));
             } else if let Some(grab) = super::lamp_handles::ring_at(studio, view, press) {
                 studio.water_stage.lamp_grab = Some(grab);
+            } else if let Some(grab) = super::place_handles::ring_at(studio, view, press) {
+                super::place_handles::take(studio, grab);
             }
         }
     }
@@ -294,6 +299,8 @@ pub fn select(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &Co
         let world = view.to_world(at);
         if let Some(grab) = studio.water_stage.lamp_grab {
             super::lamp_handles::apply(studio, grab, world, ui.input(|i| i.modifiers.shift));
+        } else if let Some(grab) = studio.water_stage.place_grab {
+            super::place_handles::apply(studio, view, grab, at, ui.input(|i| i.modifiers.shift), alt);
         } else if let Some((id, held)) = studio.water_stage.drag
             && studio.scene.things.get(&id).is_some_and(|t| t.kind == water::LAMP)
         {
@@ -329,13 +336,16 @@ pub fn select(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &Co
         && view.holds(at)
     {
         let on_handle = handles(studio, view).is_some_and(|h| h.grab_at(at).is_some())
-            || super::lamp_handles::dot_at(studio, view, at).is_some();
+            || super::lamp_handles::dot_at(studio, view, at).is_some()
+            || super::place_handles::dot_at(studio, view, at).is_some();
         if !on_handle {
             let marker = super::stage::marker_at(view, markers, at).map(|(id, _)| id);
             match marker.or_else(|| body_at(studio, view, at)) {
                 Some(id) => studio.selection.set(id),
-                // (A click on the picked lamp's Reach ring keeps it picked.)
+                // (A click on the picked lamp's Reach ring, or a picked pour's, drain's or force's
+                // ring, keeps it picked.)
                 None if super::lamp_handles::ring_at(studio, view, at).is_some() => {}
+                None if super::place_handles::ring_at(studio, view, at).is_some() => {}
                 None => studio.selection.clear(),
             }
         }
@@ -347,6 +357,7 @@ pub fn let_go(studio: &mut Studio) {
     studio.water_stage.drag = None;
     studio.water_stage.grab = None;
     studio.water_stage.lamp_grab = None;
+    studio.water_stage.place_grab = None;
     studio.water_stage.moulding = false;
 }
 
