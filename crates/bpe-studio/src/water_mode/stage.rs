@@ -222,7 +222,7 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
     let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(first).layout(layout));
     bar.label(RichText::new(tool.name()).font(style::semibold(13.0)));
     match tool {
-        Tool::Carve => super::carve_tool::strip(&mut bar, &mut studio.water_stage.brush),
+        Tool::Carve => super::carve_tool::strip(&mut bar, studio),
         Tool::Piece => super::piece_tool::strip(&mut bar, &mut studio.water_stage.piece),
         Tool::Pen => {
             super::pen_tool::strip(&mut bar, &mut studio.water_stage.pen);
@@ -325,11 +325,7 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
     }
     let hover = response.hover_pos().filter(|p| view.holds(*p));
     match tool {
-        Tool::Carve => {
-            if let Some(at) = hover {
-                super::carve_tool::outline(ui, studio, &view, at);
-            }
-        }
+        Tool::Carve => super::carve_tool::marks(ui, studio, &view, hover),
         Tool::Piece => {
             if let Some(at) = hover {
                 super::piece_tool::ghost(ui, studio, &view, at);
@@ -379,11 +375,18 @@ pub(super) fn water(ui: &Ui, studio: &mut Studio, view: &CourseView, room: Rect)
     let job = studio.water_draft.job.as_ref()?;
     let restarting = studio.water_draft.setup.as_ref().is_some_and(|s| s.print != job.plays());
     // (Until the new body comes, the old one keeps the look its liquids were numbered for, with
-    // the finish as it is now, so Grade mode's changes show meanwhile.)
-    let look = match (restarting, studio.water_draft.picture.last_look()) {
-        (true, Some(last)) => Look { finish: look_here.finish.clone(), ..last.clone() },
+    // the finish and the light as they are now, so Grade mode's changes show meanwhile and a working
+    // light goes with the Carve tool.)
+    let mut look = match (restarting, studio.water_draft.picture.last_look()) {
+        (true, Some(last)) => Look {
+            finish: look_here.finish.clone(),
+            light: look_here.light.clone(),
+            lamps: look_here.lamps.clone(),
+            ..last.clone()
+        },
         _ => look_here,
     };
+    super::carve_tool::working_light(studio, &mut look);
     let rock = Rock {
         version: studio.water_stage.preview_version,
         preview: studio.water_stage.preview.as_ref().map(|p| &p.field),
@@ -436,7 +439,7 @@ pub(super) fn look_now(studio: &Studio, view: &CourseView) -> Look {
 }
 
 /// A line of words in a pill centred at `at`.
-fn pill(ui: &Ui, painter: &egui::Painter, at: Pos2, words: String) {
+pub(super) fn pill(ui: &Ui, painter: &egui::Painter, at: Pos2, words: String) {
     let small = egui::TextStyle::Small.resolve(ui.style());
     let text = painter.layout_no_wrap(words, small, style::TEXT);
     let pill = Rect::from_center_size(at, text.size() + vec2(16.0, 6.0));
@@ -840,4 +843,12 @@ fn camera_shot(studio: &Studio, view: &CourseView) -> Option<Rect> {
 #[cfg(test)]
 pub(crate) fn rooms_for_tests(full: Rect) -> (Rect, Rect, Rect) {
     rooms(full, STRIP_H)
+}
+
+#[cfg(test)]
+impl WaterStage {
+    /// How many rows the strip took last frame.
+    pub(crate) fn strip_rows(&self) -> u32 {
+        (self.strip_h.max(STRIP_H) / STRIP_H).round() as u32
+    }
 }

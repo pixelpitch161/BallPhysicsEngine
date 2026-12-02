@@ -5,6 +5,7 @@
 pub mod auto;
 pub mod auto_ui;
 pub mod camera_tool;
+pub mod carve_shapes;
 pub mod carve_tool;
 pub mod chooser;
 pub mod course_view;
@@ -27,6 +28,8 @@ pub use stage::{WaterStage, stage};
 
 #[cfg(test)]
 mod camera_tests;
+#[cfg(test)]
+mod carve_tests;
 #[cfg(test)]
 mod solid_tests;
 #[cfg(test)]

@@ -16,7 +16,7 @@ machines). A pull request runs only what its changes can affect; a push to main 
 | Tests 1/4 ... 4/4 (debug, no drawing) | every test in the workspace, split four ways by cargo-nextest, two at a time per machine; the tests that draw end at once as passed (`BPE_SKIP_GPU_TESTS=1`) | see the PR |
 | Pictures (owner's graphics card) | the tests that draw (and every other test but the Ubuntu-pinned goldens) on the owner's AMD card, native Windows; then the card-pinned pictures in release and timings | see the PR |
 | Tests | green only when all the test machines and the card passed: the one name to look for | seconds |
-| Goldens (release) | physics goldens and sound goldens in `--release` | 10-15 min |
+| Goldens (release) | physics goldens, sound goldens and the Army golden in `--release` | 10-15 min |
 | Windows cross-build | the editor and the renderer for Windows | 3-10 min |
 
 - **Splitting**: `cargo nextest run --workspace --profile ci --partition slice:<k>/4`. The slice partition lines up
@@ -27,7 +27,7 @@ machines). A pull request runs only what its changes can affect; a push to main 
   software driver run out of memory above two).
 - **Only what a change affects** (plan `docs/superpowers/plans/2026-11-21-affected-checks.md`): notes and docs
   alone run only Format. A change in `crates/<x>/` tests `x` and every crate that depends on it (nextest `-E
-  'package(..)'`, filtered before the four-way split); Goldens run only when bpe-kit or bpe-sound is picked, the
+  'package(..)'`, filtered before the four-way split); Goldens run only when bpe-kit, bpe-sound or bpe-army is picked, the
   Windows build only when bpe-studio or bpe-cli is. Anything else (`Cargo.lock`, `Cargo.toml`,
   `rust-toolchain.toml`, `.github/`, `.config/`, `assets/`, `crates/*/assets/`) runs everything. Try it locally with
   `python3 .github/scripts/affected.py main`. A new file outside these places runs everything until the script
@@ -135,6 +135,13 @@ Design `docs/superpowers/specs/2026-11-22-gpu-picture-checks-design.md`, plan
   (`Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000}`: faulting module, code, offset), and dumps land in
   `C:\Users\bpe-gpu\AppData\Local\CrashDumps`. Print them from a temporary step started by `workflow_dispatch`.
 - **Timings**: the job summary's "Timings on the owner's graphics card" (`tests/liquid_speed.rs`, `light_speed.rs`).
+- **Army mode's engine** (`bpe-army`, on the processor): `crates/bpe-army/tests/golden-army.txt` pins a hash of
+  every fighter once a second for three setups and two Lucks; one file for debug and release (bless with
+  `BLESS_GOLDEN=1 cargo test -p bpe-army --test golden`, then run it again without the variable in debug and with
+  `--release`). It runs in debug on the test machines and on the card like every test, and in release in "Goldens
+  (release)" whenever `bpe-army` is picked (`goldens_army` in `affected.py`). The card job's step "Army speed on the
+  owner's PC" (`tests/speed.rs`, ignored by default) adds its `army speed:` lines (fighters, milliseconds a step,
+  times real time) to the job summary; it never fails the run.
 
 ## Running only the tests a change needs
 

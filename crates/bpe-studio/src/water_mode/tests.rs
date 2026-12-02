@@ -314,7 +314,7 @@ fn carve_studio<'a>() -> Harness<'a, Studio> {
 #[test]
 fn carve_is_ready_on_the_rail() {
     let h = carve_studio();
-    assert!(h.query_by_label("Brush size").is_some() && h.query_by_label("Hardness").is_some());
+    assert!(h.query_by_label("Size").is_some() && h.query_by_label("Hardness").is_some());
 }
 
 #[test]
