@@ -74,9 +74,12 @@ impl Studio {
         // The sand starts over for the new scene (and stops for any other kind).
         let sand = self.sand_run.setup_of(&self.scene, &self.resolved, true);
         self.sand_run.set(sand, self.panels.inspector.render.as_ref());
-        // The light starts over for the new scene (and stops, letting its picture go, for any other kind).
+        // The light starts over for the new scene (and stops, letting its picture go, for any other kind; from one Light
+        // scene to another its thread stays and is asked for the new picture).
         self.light_stage.for_new_scene();
-        self.light_run.set(None, self.panels.inspector.render.as_ref());
+        if !self.light() {
+            self.light_run.set(None, self.panels.inspector.render.as_ref());
+        }
         let light = bpe_kit::things::light_table::LightSetup::of(&self.scene, &self.resolved);
         self.light_run.set(light, self.panels.inspector.render.as_ref());
         self.follow = follow_of(ball, ball_resolved);

@@ -43,7 +43,8 @@ impl LightRequest {
 #[derive(Clone, Debug)]
 pub struct Shown {
     pub texture: wgpu::Texture,
-    /// Moves whenever `texture` is a new one (a new size); later passes of the same size write into the same one.
+    /// Moves whenever `texture` is a new one: each new request draws into a texture of its own, and only its later
+    /// passes write into it again, so a picture is never drawn over a part of the table it doesn't show.
     pub generation: u64,
     pub print: u64,
     pub size: (u32, u32),
@@ -190,6 +191,7 @@ fn work(device: &wgpu::Device, queue: &wgpu::Queue, shared: &Shared) {
             (Some((_, at, ..)), Some(_)) if *at == asked => None,
             (_, Some(r)) => Some(r.clone()),
         };
+        let started = fresh.is_some();
         if let Some(request) = fresh {
             let draft = Quality::Draft;
             let scene = &request.setup.scene;
@@ -210,7 +212,7 @@ fn work(device: &wgpu::Device, queue: &wgpu::Queue, shared: &Shared) {
         }
         let Some((request, _, _, samples)) = &current else { continue };
         let size = request.size;
-        if texture.as_ref().is_none_or(|(t, _)| (t.width(), t.height()) != size) {
+        if started || texture.as_ref().is_none_or(|(t, _)| (t.width(), t.height()) != size) {
             generation += 1;
             texture = Some((picture_texture(device, size), generation));
         }
@@ -341,6 +343,8 @@ mod tests {
         job.ask(request(&setup, (128, 224)));
         wait(&job, |j| j.shown().is_some());
         let first = job.shown().unwrap().generation;
+        wait(&job, |j| j.shown().is_some_and(|s| s.samples > Quality::Draft.samples()));
+        assert_eq!(job.shown().unwrap().generation, first, "later passes of a request write into its texture");
         job.ask(request(&setup, (64, 112)));
         wait(&job, |j| j.shown().is_some_and(|s| s.size == (64, 112)));
         let shown = job.shown().unwrap();

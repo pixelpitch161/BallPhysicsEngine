@@ -672,6 +672,11 @@ impl Studio {
                 };
                 ui.label(RichText::new(text).small().color(colour));
             }
+            // A Light scene's light: Draft, gathering or clean.
+            if let Some((text, problem)) = crate::light_mode::stage::words(self, self.light_run.moving(false)) {
+                let colour = if problem { style::PROBLEM } else { style::MUTED };
+                ui.label(RichText::new(format!("· Light: {text}")).small().color(colour));
+            }
             // A Sand scene's sand, playing in the draft.
             if let Some(text) = self.sand_readout() {
                 let colour = if text.ends_with("stopped") { style::PROBLEM } else { style::MUTED };

@@ -30,6 +30,8 @@ pub(crate) const NEW_LIGHT_SCENE: &str =
     "Started a new Light scene. Pick Light, Glass or Mirror to add more, or drag a piece to watch the light move.";
 /// What a picture, song or font dropped on a Light scene is told.
 pub(crate) const NO_LIGHT_DROPS: &str = "Light scenes don't use pictures, songs or fonts yet.";
+/// What the timeline says in a Light scene (keyframes come with part 4).
+pub(crate) const NO_LIGHT_KEYS: &str = "A Light scene has no keyframes yet. They come in a later update.";
 /// What the stage says when the light's thread stopped.
 pub(crate) const LIGHT_STOPPED: &str =
     "The light stopped: the graphics card had a problem. Save your work and open Ball Studio again.";

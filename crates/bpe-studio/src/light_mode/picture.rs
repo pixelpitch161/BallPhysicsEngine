@@ -13,15 +13,17 @@ use crate::water_mode::course_view::CourseView;
 /// The widest picture a still stage asks for (physical pixels).
 pub const STILL_MOST_W: u32 = 1088;
 const ALIGN: u32 = bpe_light::PICTURE_ALIGN;
+const LEAST_H: u32 = 16;
+const MOST_H: u32 = 4096;
 
 /// The picture's size for a seen part `seen_px` physical pixels big: still, its width rounded down to a multiple of 64
-/// (at most [`STILL_MOST_W`]) and its height from the seen part's shape; moving, half that width rounded down to 64. 64
-/// each at least.
+/// (at most [`STILL_MOST_W`]) and its height from the seen part's shape; moving, half that width rounded down to 64. The
+/// width is 64 at least; the height 16 to 4096 (the light is stretched only past those, on no real stage).
 pub fn picture_size(seen_px: Vec2, moving: bool) -> (u32, u32) {
     let still = ((seen_px.x.max(0.0) as u32 / ALIGN) * ALIGN).clamp(ALIGN, STILL_MOST_W);
     let width = if moving { (still / 2 / ALIGN * ALIGN).max(ALIGN) } else { still };
     let shape = if seen_px.x > 0.0 { seen_px.y / seen_px.x } else { 1.0 };
-    let height = ((width as f32 * shape).round() as u32).max(ALIGN);
+    let height = ((width as f32 * shape).round() as u32).clamp(LEAST_H, MOST_H);
     (width, height)
 }
 
@@ -104,7 +106,9 @@ mod tests {
         assert_eq!(picture_size(Vec2::new(700.4, 1245.0), true), (320, 569));
         assert_eq!(picture_size(Vec2::new(2000.0, 3556.0), false), (1088, 1934));
         assert_eq!(picture_size(Vec2::new(30.0, 50.0), false), (64, 107));
-        assert_eq!(picture_size(Vec2::new(100.0, 50.0), true), (64, 64), "64 each at least");
+        assert_eq!(picture_size(Vec2::new(100.0, 50.0), true), (64, 32), "64 wide at least, the shape kept");
+        assert_eq!(picture_size(Vec2::new(1000.0, 10.0), false), (960, 16));
+        assert_eq!(picture_size(Vec2::new(64.0, 9000.0), false), (64, 4096));
         assert_eq!(picture_size(Vec2::ZERO, false), (64, 64));
     }
 }
