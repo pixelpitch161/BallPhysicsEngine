@@ -155,12 +155,18 @@ Water's. The take is about 20 MB a scene second.
 - The heap test's awake share is under 30 % (a heap of ~1,100 8 px grains has about three layers in the surface band
   the spec keeps awake); a still heap's change moment is under 2 % of its key (measured 1.4 %).
 - A spout pours at most what its mouth carries (the sketch's cap), so the pour tests' counts follow it.
-- Rolling resistance stops at most min(1/2, 1/N) of a pair's roll in a step, N the grain's contacts the step before.
+- Rolling resistance takes away the turn the contact's own push and spring give the pair in the step, plus at most
+  min(1/2, 1/N) of the pair's roll so far, N the grain's contacts the step before; all within Rolling times the push
+  times the pair's radius. Taking only the share let a round grain on a gentle slope creep at 0.7 to 1 px/s for ever
+  (the owner's card found it; the sketch does the same), so a grain on a slope gentler than its Rolling now stays put.
 - A pair's grip, rolling and bounce are the mean of the two kinds'.
 - Slopes are compared with the sketch's own means over fourteen seeds (its six-seed means read a few degrees high):
   Beach 18.4 px 25.9 (here 22.1), Beach 28.4 px 22.6 (21.5), Rocky 29.6 (30.3), each a mean over four seeds.
-- A mixed pour's foot over top only has to be over 1 (the spec's words); "still" is under a tenth of a pixel a
-  frame. Both were tightened on the software card and loosened when the owner's card read 1.02 and 3.7 px/s.
+- A mixed pour's foot over top only has to be over 1 (the spec's words), measured on a heap of 9.2 px grains (117
+  across the box; 1.03 to 1.17 by seed, a mean of 1.09). The sketch's 18.4 px heap (59 across) sorted partly by its
+  buried small grains spinning back and forth; without that and without the creep it reads 0.93 to 1.01 here: a
+  face only a few grains deep sorts little. "Still" is under a tenth of a pixel a frame (a surface grain crept at
+  3.7 px/s on the owner's card before the rolling fix).
 - A spout's grains are born clear of the solids along their fall, and every candidate goes to the card, which
   places them up to the most grains (the final review's findings).
 

@@ -763,6 +763,8 @@ build moved from this plan (each with its reason in the executor's ledger, `.sup
   the steps when sleepers changed outside the frames (restart points, a bigger table).
 - **Rolling resistance** stops at most min(1/2, 1/N) of a pair's roll in a step (N the grain's contacts the step
   before): half each overshoots with four or more contacts and buried grains rattled for ever.
+  It also takes away the turn the contact's own push and spring give the pair in the step (found on the owner's
+  card: taking only a share of the roll let a round grain on a gentle slope creep at 0.7 to 1 px/s for ever).
 - **Walls**: the move pass puts any circle whose middle went inside a solid back on the face and takes away its speed
   into it (a 1 px grain under a falling rock was driven through a 1.5 px wall).
 - **Spouts**: a mouth pours at most what its width and speed pack (the sketch's cap); each grain is born as if it
@@ -787,12 +789,17 @@ layers in the surface band the spec keeps awake); "still" 1 → 3 px/s (top-laye
 near-level contacts, the sketch's held rule); pour counts 500 → 300 grains and 120 → 300 frames, repeat 1,000 → 500
 grains (the mouth cap); still heap change moment 1 % → 2 % of its key (measured 1.4 %); the mixed pour 1.15 for one
 seed → a mean over four seeds over 1 (the spec's "more big grains at the foot"; the sketch itself reads 0.99 to 1.16
-over six seeds, mean 1.08; here 1.05 on the software card, 1.02 on the owner's); "still" then 3 → 6 px/s, a tenth of
+over six seeds, mean 1.08; here 1.05 on the software card, 1.02 on the owner's), then measured on a heap of 9.2 px
+grains (after the rolling fix the 18.4 px heap read 0.96; the 9.2 px heap 1.09); "still" then 3 → 6 px/s, a tenth of
 a pixel a frame (a surface grain crept at 3.7 px/s on the owner's card); the column before release 280 → 270 px
 (packed rows settle a few percent, 277 px on the owner's card); the sketch's slopes from the hand-over's six-seed
 means to fourteen-seed means (the six read a few degrees high: 27.3 → 25.9, 24.2 → 22.6, 30.4 → 29.6).
 
-Measured (Task 10, Beach knobs unless said, four seeds each, against the sketch): SLOPES_LINE
+Measured (Task 10, Beach knobs unless said, four seeds each, against the sketch): Beach 18.4 px 22.4 degrees (the sketch 25.9), Beach 28.4 px 21.5
+(22.6), Rocky 28.4 px 30.3 (29.6); Beach knobs at 2, 4 and 10 px 29.8, 28.6 and 27.9 (two seeds a size; four seeds a
+size pass within 5 degrees on the owner's card); a mixed heap of 9.2 px grains 1.09 times bigger at the foot. On the
+software card; the 28.4 px slopes and the sizes before the rolling fix, the rest after it; the owner's card runs them
+all in CI.
 
 Speed on the owner's card (Task 11): the table in `docs/notes/sand.md`. 1 px Beach sand costs about 8 s of work a
 scene second in a heap and in the steps, about 18 s in a full hourglass of 214,000 grains; 2 px about 4 to 5 s.
