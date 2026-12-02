@@ -1,6 +1,6 @@
 # Sand mode, the first build: real grains, from extremely fine to rocky (design)
 
-Date: 2026-12-02. Status: **waiting for Aedan's yes**. Nothing is built from this until he approves it.
+Date: 2026-12-02. Status: **approved by Aedan 2026-12-02 05:38Z** ("Approve").
 
 This is the design for the first Sand build. It comes after two rounds of ideas (round 1
 https://claude.ai/artifact/AgTCDekL7NrQqmsFLksxuK, round 2 "Falling Sand" https://claude.ai/artifact/DBt1axweZt2a7tzjgmFRw3,
