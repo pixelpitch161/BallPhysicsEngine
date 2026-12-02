@@ -1,0 +1,130 @@
+//! Heaps, mixes and rocks behave as the sketch (`docs/superpowers/plans/sand-mode/s1-engine.md`,
+//! Task 10): the sketch's heap x 3 (its box, spout and pour) poured 10 s and left 3 s, its slope
+//! read as the sketch reads it, against the hand-over's table of the sketch's own slopes
+//! (`/mnt/project-files/ballphysics/sand-mode/s1-handover.md`, means of six seeds). A heap of a few
+//! hundred grains reads several degrees differently from seed to seed, so means of four seeds are
+//! compared. Slow on a software card: run these in release.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use bpe_sand::probe::{column_tops, heap_slope};
+use bpe_sand::scenes::{self, sketch_rate};
+use bpe_sand::{GrainOut, Preset, SandGpu, SandKind};
+
+fn card() -> Option<Arc<SandGpu>> {
+    static CARD: OnceLock<Option<Arc<SandGpu>>> = OnceLock::new();
+    CARD.get_or_init(|| {
+        let (device, queue) = bpe_gfx::test_device().ok()?;
+        Some(SandGpu::new(&device, &queue))
+    })
+    .clone()
+}
+
+const SEEDS: [u32; 4] = [3, 7, 11, 13];
+
+fn knobs(preset: Preset, size: f32, seed: u32) -> SandKind {
+    SandKind { size, seed, ..SandKind::preset(preset) }
+}
+
+/// A heap of `kind` at `k` world px a sketch px, poured 10 s at the sketch's Rate `rate` and left
+/// 3 s: its grains.
+fn rested(gpu: &Arc<SandGpu>, kind: &SandKind, rate: f32, k: f32) -> Vec<GrainOut> {
+    let mut run = scenes::heap_scaled(std::slice::from_ref(kind), sketch_rate(rate), k).start(gpu);
+    run.run_to(10.0);
+    run.stop_pouring();
+    run.run_to(13.0);
+    run.sand.wait();
+    run.sand.read()
+}
+
+/// The sketch's slope of a rested heap in its box at `k`: columns a grain wide (at least 3 sketch px).
+fn slope(grains: &[GrainOut], size: f32, k: f32) -> Option<f32> {
+    let width = size.max(3.0 * k);
+    // The sketch's columns from its box's left edge (sketch x 0), on the floor (world y 900).
+    let left = -180.0 * k;
+    let count = ((360.0 * k) / width).ceil() as usize;
+    let tops = column_tops(grains, left, width, count, 900.0, 12.0 * k);
+    heap_slope(&tops, width, size)
+}
+
+/// The mean slope over the seeds (kept, as several tests ask for the same heaps).
+fn mean_slope(gpu: &Arc<SandGpu>, preset: Preset, size: f32, rate: f32, k: f32, seeds: &[u32]) -> f32 {
+    static KEPT: OnceLock<Mutex<HashMap<String, f32>>> = OnceLock::new();
+    let key = format!("{preset:?} {size} {rate} {k} {seeds:?}");
+    if let Some(s) = KEPT.get_or_init(Default::default).lock().unwrap().get(&key) {
+        return *s;
+    }
+    let slopes: Vec<f32> = seeds
+        .iter()
+        .map(|&seed| {
+            let grains = rested(gpu, &knobs(preset, size, seed), rate, k);
+            slope(&grains, size, k).unwrap_or_else(|| panic!("{preset:?} at {size} px, seed {seed}: no slope"))
+        })
+        .collect();
+    let mean = slopes.iter().sum::<f32>() / slopes.len() as f32;
+    eprintln!("{preset:?} knobs at {size} px (box x {k}): slopes {slopes:?}, mean {mean:.1}");
+    KEPT.get_or_init(Default::default).lock().unwrap().insert(key, mean);
+    mean
+}
+
+#[test]
+fn heaps_stand_at_the_sketchs_slopes() {
+    let Some(gpu) = card() else { return };
+    // (knobs, size, the sketch's Rate, the hand-over's 6-seed mean)
+    for (preset, size, rate, want) in [
+        (Preset::BeachSand, 18.4, 0.5, 27.3),
+        (Preset::BeachSand, 28.4, 0.6, 24.2),
+        (Preset::Rocky, 28.4, 0.65, 30.4),
+    ] {
+        let got = mean_slope(&gpu, preset, size, rate, 3.0, &SEEDS);
+        assert!((got - want).abs() < 4.0, "{preset:?} at {size} px stands at {got:.1} degrees, the sketch at {want}");
+    }
+}
+
+#[test]
+fn the_same_knobs_stand_alike_at_any_size() {
+    let Some(gpu) = card() else { return };
+    let slopes: Vec<f32> = [4.0f32, 8.0, 16.0]
+        .iter()
+        .map(|&size| mean_slope(&gpu, Preset::BeachSand, size, 0.5, 3.0 * size / 18.4, &SEEDS[..2]))
+        .collect();
+    let (lo, hi) = slopes.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), s| (a.min(*s), b.max(*s)));
+    assert!(hi - lo < 4.0, "Beach knobs at 4, 8 and 16 px stand at {slopes:?}");
+}
+
+#[test]
+fn a_mixed_pour_sends_big_grains_to_the_foot() {
+    let Some(gpu) = card() else { return };
+    let kind = SandKind { size: 18.4, mix: 4.8, seed: 3, ..SandKind::preset(Preset::BeachSand) };
+    let grains = rested(&gpu, &kind, 0.5, 3.0);
+    let resting: Vec<&GrainOut> = grains.iter().filter(|g| g.alive && g.at.y < 905.0).collect();
+    let tops = column_tops(&grains, -540.0, 18.4, 59, 900.0, 36.0);
+    let (peak_c, peak_top) =
+        tops.iter().enumerate().skip(2).take(55).fold((0, f32::INFINITY), |a, (c, t)| if *t < a.1 { (c, *t) } else { a });
+    let peak_x = -540.0 + 18.4 * (peak_c as f32 + 0.5);
+    let height = 900.0 - peak_top;
+    // The surface: grains within two of the biggest grains of their column's top.
+    let deep = 2.0 * kind.largest();
+    let surface = |g: &&&GrainOut| {
+        let c = (((g.at.x + 540.0) / 18.4).floor() as usize).min(58);
+        g.at.y - tops[c] < deep
+    };
+    let mean = |v: Vec<&&GrainOut>| v.iter().map(|g| g.size).sum::<f32>() / v.len().max(1) as f32;
+    let foot: Vec<&&GrainOut> =
+        resting.iter().filter(surface).filter(|g| (g.at.x - peak_x).abs() > 390.0).collect();
+    let top: Vec<&&GrainOut> = resting.iter().filter(surface).filter(|g| g.at.y < peak_top + 0.25 * height).collect();
+    let (foot_n, top_n) = (foot.len(), top.len());
+    let (at_foot, at_top) = (mean(foot), mean(top));
+    eprintln!("mixed heap: {foot_n} grains at the foot, mean {at_foot:.1} px; {top_n} at the top, mean {at_top:.1} px");
+    assert!(foot_n >= 10 && top_n >= 10, "{foot_n} at the foot, {top_n} at the top");
+    assert!(at_foot > 1.15 * at_top, "the foot's grains are {at_foot:.1} px, the top's {at_top:.1} px");
+}
+
+#[test]
+fn rocks_lock_steeper_than_round_sand() {
+    let Some(gpu) = card() else { return };
+    let beach = mean_slope(&gpu, Preset::BeachSand, 28.4, 0.6, 3.0, &SEEDS);
+    let rocky = mean_slope(&gpu, Preset::Rocky, 28.4, 0.65, 3.0, &SEEDS);
+    assert!(rocky >= beach + 3.0, "Rocky knobs stand at {rocky:.1} degrees, Beach knobs at {beach:.1}");
+}
