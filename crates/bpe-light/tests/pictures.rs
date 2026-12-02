@@ -53,6 +53,9 @@ fn strips_and_lines_match_the_exact_tracer() {
         ("graded arc", scenes::graded_arc(), 0.10),
         ("lighthouse moving", scenes::lighthouse(0.0, 0.01), 0.10),
         ("laser focus", scenes::laser_focus(), 0.10),
+        // Seams: strips cut where one surface meets another must still draw what lies past it.
+        ("touching blocks", scenes::touching_blocks(), 0.10),
+        ("ball on tank wall", scenes::ball_on_tank_wall(), 0.10),
     ];
     with_engine(|engine| {
         for (name, scene, tol) in cases {

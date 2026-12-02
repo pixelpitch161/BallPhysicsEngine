@@ -44,8 +44,8 @@ height; width from the picture's aspect).
 2. **Tracing** (`trace/strips.wgsl`, `path.wgsl`). *Strips* trace a slice's two edges and its middle together, event
    by event. Where all three meet the same surface the same way and the middle lies within 0.35 px of the edges'
    middle, the strip between the edges is filled. Where they part, the strip is cut in two halves (each re-traced
-   from the light, drawn from this event on) until it is under half a pixel; at clear glass both the reflected and the
-   passed strip are followed when each holds 2% or more of the light. Each root has a budget of 256 tasks per
+   from the light, drawn from this event on) until it is under half a pixel; at clear glass, in the first 8 glass
+   events, both the reflected and the passed strip are followed when each holds 2% or more of the light. Each root has a budget of 256 tasks per
    wavelength lane; past it, a strip that can't be split is spread into 8 lone lines across it. Scattering (a white
    surface, frosted glass, smoke) ends a strip: its glow is laid along the surface between the edges, and
    `scatter_samples` lone lines go on from points across it. *Lines* send `paths_per_root` (16) independent paths
@@ -74,8 +74,20 @@ height; width from the picture's aspect).
   corners (both tracers).
 - **A path takes 20,000 steps at most** (`path::MOST_STEPS`, events and graded steps together, both tracers): light
   trapped in a graded piece ends instead of keeping one thread busy for seconds.
+- **Re-traced strips follow their parent by event number.** A branch is recorded as a bit at its glass event's
+  number (and which way the task went); every other choice, and the roulette below 5% of a strip's light, is a draw
+  hashed from the root and the event number, so a half re-traced from the light makes the same choices without using
+  bits (keyed by a running count, one half crossing the roulette floor where its parent didn't shifted every later
+  bit). While replaying, a half doesn't split where its parent matched.
+- **Drawing starts at half-steps** (`Task.draw_from`): a step's segment, then its surface. Halves cut where the
+  edges meet different kinds of surface draw that surface (its glow, its scattered light) but not the segment their
+  parent drew; before, a seam's last half-pixel of light was lost.
+- The record count stops at 2^30 (never wraps); a root is sent in at most 64 rounds; `paths_per_root` and
+  `scatter_samples` are held to 1..=256; a pass of another picture size starts again.
 - Smoke: when the job queue is full, a strip's remaining smoke work goes back on the task stack instead of being
   dropped.
+- Lone-path jobs past the queue's four are dropped (rare: the smoke guard sends a strip back as a task first while
+  the stack has room).
 - WGSL: a function never takes a pointer to an element of a local array picked by a varying index (naga's SPIR-V
   writer panics); `class` is a reserved word.
 - The card's programs are made on first use (tracing on the first draw, the probe on the first probe). The software
@@ -169,7 +181,10 @@ Draft. The spec's "Risks" says Aedan is told before part 2 when the export targe
 ### What part 2 takes, and what is left
 
 Part 2 makes Light things and the Light scene in the editor and draws them with `LightEngine` (`FrameDesc`,
-`add_pass` until clean when still, `picture_texture` into the shared finish). Left for later parts: the Material and
+`add_pass` until clean when still, `picture_texture` into the shared finish). It has to know: `draw` and `add_pass`
+block until the pass is done (48 s at Final for the Lighthouse), so the editor draws on a worker and can only stop
+between passes; a lost device panics in the read-backs; the sums take 24 bytes a pixel (a 2160 x 3840 picture is over
+the default 128 MiB storage binding). Left for later parts: the Material and
 Look cards (part 3; `edge_catch` and `glow_inside` exist as engine numbers at 0), the Shutter setting and rigs (part
 4), Spotlight, Strip, Sun and Panel lights, more materials, graded media drawn as strips (part 9; today a graded step
 is a line).

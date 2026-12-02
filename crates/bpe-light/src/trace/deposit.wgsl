@@ -15,6 +15,7 @@ const REC_WORDS: u32 = 28u;
 const REC_SUBLINES: u32 = 16u;
 const REC_QUAD: u32 = 0u;
 const REC_POINT: u32 = 1u;
+const REC_COUNT_MOST: u32 = 0x40000000u;
 
 // Tracing: the seed sequence of this thread's records. Filling: one column's dither.
 var<private> g_dither: u32;
@@ -30,6 +31,8 @@ fn put_record(kind: u32, j0: u32, j1: u32, k: u32, share: f32, a0: vec2<f32>, b0
     g_dither = pcg(g_dither);
     // A root with more records than the room alone is sent in rounds, each keeping the next `record_cap` of them
     // (one thread writes its records in the same order every time).
+    // The count stops short of wrapping round; the processor sees a full count as overflow.
+    if (atomicLoad(&out_words[0]) >= REC_COUNT_MOST) { return; }
     var slot = atomicAdd(&out_words[0], 1u);
     if (slot < P.record_skip) { return; }
     slot = slot - P.record_skip;

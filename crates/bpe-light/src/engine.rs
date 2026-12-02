@@ -99,6 +99,10 @@ pub fn batch_roots(width: u32, height: u32) -> u32 {
 pub const RECORD_CAP: u32 = 1 << 18;
 const REC_WORDS: u32 = 28;
 const REC_BASE: u32 = 4;
+/// Where the tracing pass stops counting records (`REC_COUNT_MOST` in `trace/deposit.wgsl`), far past the room.
+const REC_COUNT_MOST: u32 = 1 << 30;
+/// Rounds one root's records are sent in at most; a root with more keeps the first rounds' light.
+const ROUNDS_MOST: u32 = 64;
 /// Events a test ray writes at most.
 pub const PROBE_EVENTS: usize = 32;
 const PROBE_WORDS: usize = 8;
@@ -131,6 +135,8 @@ pub struct LightEngine {
     exposure: f32,
     /// Roots a batch sends, when the caller picks it instead of the picture's size.
     batch: Option<u32>,
+    /// The batch size the last pass ended on.
+    last_batch: Option<u32>,
 }
 
 fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -243,6 +249,7 @@ impl LightEngine {
             k_scale: 1.0,
             exposure: 1.0,
             batch: None,
+            last_batch: None,
             fill_layout,
             fill_pipeline_layout,
             fill: None,
@@ -375,8 +382,13 @@ impl LightEngine {
         self.add_pass(scene, frame)
     }
 
-    /// Adds one more pass to the sums (a new set of samples; the frame number and pass count choose them).
+    /// Adds one more pass to the sums (a new set of samples; the frame number and pass count choose them). Passes
+    /// are meant to share the first pass's frame but for its number: the sums keep the first pass's scale. A pass of
+    /// another picture size starts again, as [`draw`](Self::draw) does.
     pub fn add_pass(&mut self, scene: &LightScene, frame: &FrameDesc) -> DrawStats {
+        if self.passes > 0 && self.size != (frame.width, frame.height) {
+            return self.draw(scene, frame);
+        }
         self.ensure_size(frame.width, frame.height);
         let roots = Roots { samples: frame.samples.max(1), slices: frame.slices };
         let packed = pack::pack(scene, frame.view, frame.width, frame.height, roots);
@@ -390,8 +402,8 @@ impl LightEngine {
             Draw::Lines => 1,
         };
         params.nearest = u32::from(frame.moment_mode == MomentMode::Nearest);
-        params.paths_per_root = frame.paths_per_root.max(1);
-        params.scatter_samples = frame.scatter_samples.max(1);
+        params.paths_per_root = frame.paths_per_root.clamp(1, 256);
+        params.scatter_samples = frame.scatter_samples.clamp(1, 256);
         params.pass_seed =
             pcg(frame.frame as u32 ^ pcg((frame.frame >> 32) as u32 ^ pcg(self.passes.wrapping_add(0x51ed))));
         self.exposure = frame.exposure;
@@ -423,7 +435,8 @@ impl LightEngine {
         // numbers add up the same in any order), so the batch follows the records: after each batch the next one is
         // sized to fill about half the room at the records per root just seen, and a batch whose records overflow
         // the room is sent again as two halves.
-        let mut size = batch;
+        // A pass after the first starts from the batch size the last pass ended on.
+        let mut size = if self.passes > 0 { self.last_batch.unwrap_or(batch).min(batch) } else { batch };
         let mut next = 0;
         let mut again: Vec<(u32, u32)> = Vec::new();
         loop {
@@ -492,7 +505,7 @@ impl LightEngine {
                 }
                 // One root with more records than the room: again, keeping the next room's worth.
                 skip += RECORD_CAP;
-                if written <= skip {
+                if written <= skip || written >= REC_COUNT_MOST || skip >= RECORD_CAP * ROUNDS_MOST {
                     break;
                 }
             }
@@ -500,6 +513,7 @@ impl LightEngine {
             longest = longest.max(t.elapsed().as_secs_f64() * 1000.0);
         }
         self.passes += 1;
+        self.last_batch = Some(size);
         DrawStats { roots: total, gpu_ms: start.elapsed().as_secs_f64() * 1000.0, batches, longest_batch_ms: longest }
     }
 
