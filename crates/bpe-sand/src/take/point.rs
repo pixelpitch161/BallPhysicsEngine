@@ -126,7 +126,7 @@ pub fn read_point(dir: &Path, frame: u32) -> anyhow::Result<SandState> {
     let b = std::fs::read(&path).with_context(|| format!("no {}", path.display()))?;
     ensure!(b.starts_with(POINT_MAGIC) && b.len() >= 12, "{} isn't a restart point", path.display());
     let size = u32::from_le_bytes(b[8..12].try_into().expect("four bytes"));
-    ensure!(u64::from(size) <= (1u64 << 26) * 200, "{} is broken", path.display());
+    ensure!(u64::from(size) <= super::codec::unpacks_to_at_most(b.len() - 8), "{} is broken", path.display());
     let raw = lz4_flex::decompress_size_prepended(&b[8..]).context("the restart point is broken")?;
     SandState::from_bytes(&raw)
 }

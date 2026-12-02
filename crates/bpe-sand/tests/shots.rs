@@ -6,7 +6,7 @@
 //! `pace`: Beach-knob sand at 1, 2, 4, 10, 30 and 90 px in the heap, the hourglass and the steps,
 //! 4 s of scene or 90 s of wall time each, a take written as it goes; one `sand pace:` line each
 //! (`SAND_SIZES=10,30` and `SAND_SETUPS=heap` pick fewer, `SAND_PACE_SECONDS` and `SAND_PACE_WALL`
-//! change the limits). `clips`: the heap, hourglass and steps at Fine sand, Beach sand and Rocky
+//! change the limits, `SAND_PACE_EVERY=5` adds a line every 5 s of scene with the pace since the last). `clips`: the heap, hourglass and steps at Fine sand, Beach sand and Rocky
 //! (and a heap of Extremely fine sand when its pace was under 60 s a scene second), 8 s each, drawn
 //! at 540 x 960 and made into mp4s by the ffmpeg named in `SAND_FFMPEG` (`SAND_CLIPS=heap-beach`
 //! picks fewer, `SAND_CLIP_SECONDS` changes the length).
@@ -81,6 +81,7 @@ fn pace() {
     let out = out_dir();
     let seconds: f32 = num("SAND_PACE_SECONDS", 4.0);
     let wall_most: f64 = num("SAND_PACE_WALL", 90.0);
+    let every: f32 = num("SAND_PACE_EVERY", 0.0);
     println!("sand pace: card {}", card.name);
     for setup_name in list::<String>("SAND_SETUPS", "heap,hourglass,steps") {
         for size in list::<f32>("SAND_SIZES", "1,2,4,10,30,90") {
@@ -95,10 +96,25 @@ fn pace() {
             writer.push(&run.sand).unwrap();
             let at = Instant::now();
             let mut frames = 0u32;
+            let (mut since, mut since_frames) = (Instant::now(), 0u32);
+            let every_frames = (every * 60.0).round() as u32;
             while (frames as f32) < seconds * 60.0 && at.elapsed().as_secs_f64() < wall_most {
                 run.frame();
                 writer.push(&run.sand).unwrap();
                 frames += 1;
+                if every_frames > 0 && frames.is_multiple_of(every_frames) {
+                    run.sand.wait();
+                    let ms = 1000.0 * since.elapsed().as_secs_f64() / f64::from(frames - since_frames);
+                    println!(
+                        "sand pace: {setup_name} {size} px at {:.0} s: grains {} awake {} ms/frame {ms:.1} \
+                         s/scene-second {:.1}",
+                        f64::from(frames) / 60.0,
+                        run.sand.count(),
+                        run.sand.report().awake,
+                        ms * 60.0 / 1000.0,
+                    );
+                    (since, since_frames) = (Instant::now(), frames);
+                }
             }
             run.sand.wait();
             let wall = at.elapsed().as_secs_f64();

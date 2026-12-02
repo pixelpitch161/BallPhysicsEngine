@@ -5,7 +5,8 @@ use std::sync::Arc;
 use bpe_sand::numbers::GRAVITY;
 use bpe_sand::pour::level_gap;
 use bpe_sand::scenes;
-use bpe_sand::{Fill, GrainOut, Preset, Sand, SandGpu, SandKind, Shapes, Spout};
+use bpe_sand::shape::ROUND;
+use bpe_sand::{Fill, Grain, GrainOut, Preset, Sand, SandGpu, SandKind, Shapes, Spout};
 use bpe_water::{Solid, SolidField};
 use glam::Vec2;
 
@@ -250,4 +251,61 @@ fn the_grain_limit_stops_the_spouts() {
     }
     sand.wait();
     assert_eq!(sand.count(), 5_000);
+}
+
+/// Births at the grain limit are the same however late the card's reports come back, and a restart
+/// point taken at the limit plays on exactly as the body does: a spout buried in a block of grains
+/// (the card drops every grain it hands over) beside a spout in free fall, filling to the limit, once
+/// waiting for the card after every frame and once never waiting.
+#[test]
+fn births_at_the_grain_limit_never_hang_on_the_reports() {
+    let Some(gpu) = card() else { return };
+    let kinds = [beach8()];
+    let f = course(&kinds, Vec2::new(-310.0, -710.0), Vec2::new(310.0, 310.0), &floor_box());
+    let block: Vec<Grain> = (0..12)
+        .flat_map(|row| {
+            (0..12).map(move |col| Grain {
+                at: Vec2::new(150.0 + 8.2 * col as f32, 291.5 - 8.2 * row as f32),
+                vel: Vec2::ZERO,
+                angle: 0.0,
+                spin: 0.0,
+                size: 8.0,
+                kind: 0,
+                shape: ROUND,
+                level: 0,
+            })
+        })
+        .collect();
+    let spouts = [
+        Spout { at: Vec2::new(200.0, 240.0), width: 80.0, rate: 300_000.0, speed: 1_200.0, ..Spout::default() },
+        Spout { at: Vec2::new(-100.0, -600.0), width: 200.0, rate: 300_000.0, ..Spout::default() },
+    ];
+    let most = block.len() as u32 + 400;
+    let start = || {
+        let mut sand = Sand::new(gpu.clone(), &f, GRAVITY, &kinds);
+        sand.add(&block);
+        sand.set_most_grains(most);
+        sand.set_spouts(&spouts);
+        sand
+    };
+    let (mut waiting, mut never) = (start(), start());
+    let mut point = None;
+    for frame in 0..90 {
+        waiting.frame();
+        waiting.wait();
+        never.frame();
+        if frame == 44 {
+            never.wait();
+            point = Some(never.state());
+        }
+    }
+    let mut resumed = Sand::from_state(gpu.clone(), &point.expect("the restart point"));
+    for _ in 0..45 {
+        resumed.frame();
+    }
+    let (w, n, r) = (waiting.read(), never.read(), resumed.read());
+    assert_eq!(n.len() as u32, most, "the limit is reached");
+    assert!(never.report().dropped > 100, "{:?}", never.report());
+    assert!(w == n, "waiting for the card changed the births: {} grains against {}", w.len(), n.len());
+    assert!(r == n, "the restart point played on differently: {} grains against {}", r.len(), n.len());
 }

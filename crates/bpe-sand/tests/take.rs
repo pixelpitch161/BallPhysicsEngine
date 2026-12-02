@@ -168,6 +168,12 @@ fn a_restart_point_from_the_take_plays_on_the_same() {
         sand.frame();
     }
     assert!(same(&quantized(&sand), &seen[180]));
+    // A shorter take made again in the same folder has no restart point at 120, though the old
+    // one's file is still there.
+    let mut again = scenes::steps(&mixed(), 0.5 * SKETCH_RATE).start(&gpu);
+    make(&mut again, &dir, 60);
+    let reader = TakeReader::open(&dir).unwrap();
+    assert!(reader.point(120).is_err(), "a restart point past the take's end");
     std::fs::remove_dir_all(&dir).ok();
 }
 

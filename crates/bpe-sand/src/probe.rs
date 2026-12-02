@@ -27,8 +27,9 @@ pub fn column_tops(grains: &[GrainOut], left: f32, width: f32, count: usize, flo
 /// A heap's slope in degrees as the sketch measures it (`Scene.slope`): the peak is the highest
 /// column, the base the lowest (the two columns by each wall left out); a straight line is fitted
 /// through each side's columns between a quarter and 85 % of the height, and the two angles are
-/// averaged. `None` when the heap is under 60 px or six sizes tall, or a side has under 4 columns.
-pub fn heap_slope(tops: &[f32], width: f32, size: f32) -> Option<f32> {
+/// averaged. `None` when the heap is under `least` px or six sizes tall, or a side has under 4
+/// columns (the sketch's `least` is 60 of its px: 60 x the box's scale over the sketch's).
+pub fn heap_slope(tops: &[f32], width: f32, size: f32, least: f32) -> Option<f32> {
     if tops.len() < 8 {
         return None;
     }
@@ -42,7 +43,7 @@ pub fn heap_slope(tops: &[f32], width: f32, size: f32) -> Option<f32> {
         base = base.max(tops[c]);
     }
     let height = base - tops[peak];
-    if height < 6.0 * size || height < 60.0 {
+    if height < 6.0 * size || height < least {
         return None;
     }
     let fit = |lo: usize, hi: usize| -> Option<f32> {
@@ -125,4 +126,25 @@ pub fn save_png(path: &std::path::Path, w: u32, h: u32, pixels: &[u8]) -> anyhow
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(pixels)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A roof about 55 px over its walls, in a box at 0.652 px a sketch px: it has a slope there
+    /// (the sketch's least, 60 of its px, is 39 px here), and none if the least were 60 px.
+    #[test]
+    fn a_small_boxs_heap_has_a_slope() {
+        let (width, n) = (4.0, 59);
+        let tops: Vec<f32> = (0..n)
+            .map(|c| {
+                let x = (c as f32 + 0.5) * width;
+                900.0 - 20.0 - 0.5 * x.min(n as f32 * width - x)
+            })
+            .collect();
+        let slope = heap_slope(&tops, width, 4.0, 60.0 * 0.652).expect("a slope");
+        assert!((slope - 26.57).abs() < 1.0, "{slope}");
+        assert!(heap_slope(&tops, width, 4.0, 60.0).is_none());
+    }
 }

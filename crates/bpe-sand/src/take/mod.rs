@@ -251,6 +251,13 @@ impl TakeReader {
 
     /// The restart point at `frame` (a multiple of [`POINT_EVERY`]).
     pub fn point(&self, frame: u32) -> anyhow::Result<SandState> {
-        point::read_point(&self.dir, frame)
+        // (A take made again in the same folder leaves the last one's later files behind.)
+        ensure!(
+            frame > 0 && frame.is_multiple_of(POINT_EVERY) && frame < self.head.frames,
+            "the take has no restart point at frame {frame}"
+        );
+        let state = point::read_point(&self.dir, frame)?;
+        ensure!(state.frames == frame, "the restart point at frame {frame} is broken");
+        Ok(state)
     }
 }

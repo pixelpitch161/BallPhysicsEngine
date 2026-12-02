@@ -45,7 +45,8 @@ fn slope(grains: &[GrainOut], size: f32, k: f32) -> Option<f32> {
     let left = -180.0 * k;
     let count = ((360.0 * k) / width).ceil() as usize;
     let tops = column_tops(grains, left, width, count, 900.0, 12.0 * k);
-    heap_slope(&tops, width, size)
+    // (The sketch's least height, 60 of its px.)
+    heap_slope(&tops, width, size, 60.0 * k)
 }
 
 /// The mean slope over the seeds (kept, as several tests ask for the same heaps).
@@ -80,15 +81,16 @@ fn heaps_stand_at_the_sketchs_slopes() {
     }
 }
 
+/// The spec's sizes: the same knobs at 2, 4 and 10 px, each in the sketch's box scaled with it.
 #[test]
 fn the_same_knobs_stand_alike_at_any_size() {
     let Some(gpu) = card() else { return };
-    let slopes: Vec<f32> = [4.0f32, 8.0, 16.0]
+    let slopes: Vec<f32> = [2.0f32, 4.0, 10.0]
         .iter()
         .map(|&size| mean_slope(&gpu, Preset::BeachSand, size, 0.5, 3.0 * size / 18.4, &SEEDS[..2]))
         .collect();
     let (lo, hi) = slopes.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), s| (a.min(*s), b.max(*s)));
-    assert!(hi - lo < 4.0, "Beach knobs at 4, 8 and 16 px stand at {slopes:?}");
+    assert!(hi - lo < 4.0, "Beach knobs at 2, 4 and 10 px stand at {slopes:?}");
 }
 
 /// A mixed heap's surface grains: the mean size at its foot over the mean size at its top.

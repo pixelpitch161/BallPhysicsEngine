@@ -130,6 +130,7 @@ pub fn candidates(
     spouts: &[Spout],
     kinds: &[SandKind],
     shapes: &[Shapes],
+    field: &SolidField,
     frame: u32,
     t: f32,
     span: f32,
@@ -187,10 +188,14 @@ pub fn candidates(
             // own size takes to come out, so a grain bigger than a frame's stream still fits.
             let speed = spout.speed.max(0.0);
             let slack = size / speed.max((gravity.length() * size).sqrt()).max(1.0);
-            let ago = h(0x33) * (span + slack);
             let across = (h(0x44) - 0.5) * (width - size).max(0.0);
-            let at = spout.at + aim * (speed * ago) + 0.5 * gravity * ago * ago + side * across;
+            let mouth = spout.at + side * across;
             let r = s.reach * size;
+            // (Never past a solid its fall from the mouth meets in that time, nor in it.)
+            let ago = clear_fall(field, mouth, aim * speed, gravity, h(0x33) * (span + slack), r - 0.02 * size);
+            // (Summed in this order, a stream in the open is born to the bit where it was before
+            // walls were looked for, so the runs measured then still stand.)
+            let at = spout.at + aim * (speed * ago) + 0.5 * gravity * ago * ago + side * across;
             if !discs.free(at, r) {
                 state.next = Some((size, shape));
                 continue;
@@ -216,6 +221,43 @@ pub fn candidates(
         state.owed = state.owed.min((4.0 * spout.rate / 60.0).max(biggest));
     }
     out
+}
+
+/// How long a grain of reach `r` may have fallen from `from`, leaving it at `v`, up to `most` seconds:
+/// `most` when its path stays `r` clear of every solid, else the last moment it is (born there, it
+/// comes at the solid, never through it). A mouth already within `r` of a solid gives `most` unless
+/// the path goes into one, then 0 (the card's check takes it from there).
+fn clear_fall(field: &SolidField, from: Vec2, v: Vec2, gravity: Vec2, most: f32, r: f32) -> f32 {
+    if most.is_nan() || most <= 0.0 {
+        return 0.0;
+    }
+    let at = |t: f32| from + v * t + 0.5 * gravity * t * t;
+    // Sphere tracing along the path: from a point `d` clear, the path can't meet the solid in less
+    // than `d` of its length (half that, as the field is read between its nodes), and never passes
+    // more than half a cell unread.
+    let fastest = (v.length() + gravity.length() * most).max(1e-3);
+    let least = 0.5 * field.layout.cell / fastest;
+    let first_under = |clear: f32| {
+        let (mut t, mut last) = (0.0f32, 0.0f32);
+        loop {
+            let d = field.at(at(t)) - clear;
+            if d < 0.0 {
+                return Some(last);
+            }
+            last = t;
+            if t >= most {
+                return None;
+            }
+            t = (t + (0.5 * d / fastest).max(least)).min(most);
+        }
+    };
+    if field.at(from) >= r {
+        first_under(r).unwrap_or(most)
+    } else if first_under(0.0).is_some() {
+        0.0
+    } else {
+        most
+    }
 }
 
 fn reach_scale(shapes: &[Shapes], g: &Grain) -> f32 {
@@ -303,27 +345,37 @@ mod tests {
     use crate::kind::Preset;
     use bpe_core::maths::Maths;
 
-    /// The sizes a spout pours, as many frames of it make them.
-    fn poured(kind: SandKind, spout: Spout, frames: u32) -> Vec<f32> {
+    /// The grains a spout pours in `field`, as many frames of it make them.
+    fn poured_in(kind: SandKind, spout: Spout, field: &SolidField, frames: u32) -> Vec<Grain> {
         let kinds = [kind];
         let shapes = [Shapes::make(&kind)];
         let mut pouring = Vec::new();
         let span = 1.0 / 60.0;
-        let mut sizes = Vec::new();
+        let mut grains = Vec::new();
         for f in 0..frames {
-            let born = candidates(
+            grains.extend(candidates(
                 std::slice::from_ref(&spout),
                 &kinds,
                 &shapes,
+                field,
                 f,
                 f as f32 * span,
                 span,
                 Vec2::new(0.0, 4200.0),
                 &mut pouring,
-            );
-            sizes.extend(born.iter().map(|g| g.size));
+            ));
         }
-        sizes
+        grains
+    }
+
+    /// The sizes a spout pours in the open, as many frames of it make them.
+    fn poured(kind: SandKind, spout: Spout, frames: u32) -> Vec<f32> {
+        let field = open(&[kind]);
+        poured_in(kind, spout, &field, frames).iter().map(|g| g.size).collect()
+    }
+
+    fn open(kinds: &[SandKind]) -> SolidField {
+        SolidField::build(crate::Sand::field_layout(kinds, Vec2::splat(-200.0), Vec2::splat(200.0)), &[])
     }
 
     /// A spout keeps its kind's mix of sizes: a grain with no room yet waits for room, rather than
@@ -338,5 +390,30 @@ mod tests {
         let mean = sizes.iter().sum::<f32>() / sizes.len() as f32;
         assert!(sizes.len() > 500, "{} grains", sizes.len());
         assert!((mean / want - 1.0).abs() < 0.05, "the poured grains are {mean} px on average, the mix's {want} px");
+    }
+
+    /// A spout's grains are never born past a wall its stream meets within the frame (each is born
+    /// where it would be had it left the mouth a moment before, which near a wall is past it), nor
+    /// in it: they are born short of it, coming at it.
+    #[test]
+    fn a_spout_never_pours_through_a_wall_by_its_mouth() {
+        let kind = SandKind::preset(Preset::BeachSand);
+        let layout = crate::Sand::field_layout(&[kind], Vec2::splat(-200.0), Vec2::splat(200.0));
+        // A wall 6 px thick, 10 px under the mouth, across the stream.
+        let wall = Solid::rect(Vec2::new(-150.0, 10.0), Vec2::new(150.0, 16.0), true, 0.0);
+        let field = SolidField::build_least(layout, &[wall], bpe_water::drops::LEAST_WALL * layout.cell);
+        let spout = Spout { at: Vec2::ZERO, width: 40.0, rate: 20_000.0, speed: 600.0, ..Spout::default() };
+        let shapes = Shapes::make(&kind);
+        let grains = poured_in(kind, spout, &field, 120);
+        assert!(grains.len() > 200, "{} grains", grains.len());
+        for g in &grains {
+            let r = shapes.get(g.shape, g.size).reach * g.size;
+            assert!(
+                g.at.y + r <= 10.0 + 0.05 * g.size,
+                "a {} px grain born at {} (the wall from y 10 to 16)",
+                g.size,
+                g.at
+            );
+        }
     }
 }

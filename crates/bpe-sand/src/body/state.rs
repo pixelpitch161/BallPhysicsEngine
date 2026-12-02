@@ -8,6 +8,7 @@ use glam::Vec2;
 
 use crate::grain::{Grain, GrainGpu};
 use crate::kind::SandKind;
+use crate::numbers::{HISTORY, MOST_GRAINS};
 use crate::pour::{Pouring, Spout};
 
 /// Everything a body holds at a frame boundary.
@@ -23,10 +24,10 @@ pub struct SandState {
     /// which one holds the last step's.
     pub springs: [Vec<[u32; 2]>; 2],
     pub parity: u8,
-    /// The grains that left, the births dropped (on the card, and refused for room), since the start.
+    /// The grains that left, and the births the card dropped (overlapping, or past the most grains),
+    /// since the start.
     pub left: u32,
     pub dropped: u32,
-    pub refused: u32,
     pub born: u32,
     /// Scene frames, every frame sent, and steps since frame 0.
     pub frames: u32,
@@ -139,7 +140,7 @@ impl SandState {
             }
         }
         o.u32(u32::from(self.parity));
-        for v in [self.left, self.dropped, self.refused, self.born, self.frames, self.played] {
+        for v in [self.left, self.dropped, self.born, self.frames, self.played] {
             o.u32(v);
         }
         o.u64(self.steps_done);
@@ -181,11 +182,16 @@ impl SandState {
         }
         let gravity = i.vec2()?;
         let layout = Layout { origin: i.vec2()?, cell: i.f32()?, cols: i.u32()?, rows: i.u32()? };
+        anyhow::ensure!(
+            layout.cols >= 2 && layout.rows >= 2 && layout.cell > 0.0 && layout.cell.is_finite(),
+            "a restart point's course is broken"
+        );
         let n = i.len(4)?;
         anyhow::ensure!(n == layout.nodes(), "a restart point's course doesn't fit its layout");
         let distance = (0..n).map(|_| i.f32()).collect::<anyhow::Result<Vec<f32>>>()?;
         let field = SolidField { layout, wetting: vec![1.0; n], owner: vec![0; n], distance };
         let n = i.len(48)?;
+        anyhow::ensure!(n <= MOST_GRAINS as usize, "a restart point holds more grains than a body may");
         let mut grains = Vec::with_capacity(n);
         for _ in 0..n {
             let mut g = GrainGpu::default();
@@ -200,13 +206,14 @@ impl SandState {
         let mut springs: [Vec<[u32; 2]>; 2] = [Vec::new(), Vec::new()];
         for s in springs.iter_mut() {
             let n = i.len(8)?;
+            // (A body writes them into buffers sized by its grains.)
+            anyhow::ensure!(n == grains.len() * HISTORY as usize, "a restart point's springs don't fit its grains");
             for _ in 0..n {
                 s.push([i.u32()?, i.u32()?]);
             }
         }
         let parity = i.u32()? as u8 & 1;
-        let (left, dropped, refused, born, frames, played) =
-            (i.u32()?, i.u32()?, i.u32()?, i.u32()?, i.u32()?, i.u32()?);
+        let (left, dropped, born, frames, played) = (i.u32()?, i.u32()?, i.u32()?, i.u32()?, i.u32()?);
         let steps_done = i.u64()?;
         let n = i.len(44)?;
         let mut spouts = Vec::with_capacity(n);
@@ -231,7 +238,7 @@ impl SandState {
             let next = waiting.then_some((size, shape.min(u32::from(u8::MAX)) as u8));
             pouring.push(Pouring { owed, recent, next });
         }
-        let most = i.u32()?;
+        let most = i.u32()?.clamp(1, MOST_GRAINS);
         Ok(SandState {
             kinds,
             gravity,
@@ -241,7 +248,6 @@ impl SandState {
             parity,
             left,
             dropped,
-            refused,
             born,
             frames,
             played,
@@ -250,5 +256,77 @@ impl SandState {
             pouring,
             most,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn small() -> SandState {
+        let layout = Layout { origin: Vec2::new(-8.0, -8.0), cell: 2.0, cols: 9, rows: 9 };
+        let n = layout.nodes();
+        let field = SolidField { layout, wetting: vec![1.0; n], owner: vec![0; n], distance: vec![5.0; n] };
+        let grain = Grain {
+            at: Vec2::new(1.0, 2.0),
+            vel: Vec2::ZERO,
+            angle: 0.5,
+            spin: 0.0,
+            size: 3.0,
+            kind: 0,
+            shape: 1,
+            level: 4,
+        };
+        let grains = vec![GrainGpu::default(); 2];
+        let springs = [vec![[1, 2]; 2 * HISTORY as usize], vec![[3, 4]; 2 * HISTORY as usize]];
+        SandState {
+            kinds: vec![SandKind::default()],
+            gravity: Vec2::new(0.0, 4200.0),
+            field,
+            grains,
+            springs,
+            parity: 1,
+            left: 0,
+            dropped: 3,
+            born: 2,
+            frames: 120,
+            played: 121,
+            steps_done: 9_000,
+            spouts: vec![Spout::default()],
+            pouring: vec![Pouring { owed: 1.5, recent: vec![(grain, 119)], next: Some((3.0, 2)) }],
+            most: 1_000,
+        }
+    }
+
+    /// A broken restart point is refused, never a panic, and never one a body can't be made from.
+    #[test]
+    fn a_broken_restart_point_is_refused_never_a_panic() {
+        let state = small();
+        let bytes = state.to_bytes();
+        assert_eq!(SandState::from_bytes(&bytes).unwrap(), state);
+        for cut in 0..bytes.len() {
+            assert!(SandState::from_bytes(&bytes[..cut]).is_err());
+        }
+        for at in 0..bytes.len() {
+            for flip in [0x01u8, 0x80, 0xff] {
+                let mut x = bytes.clone();
+                x[at] ^= flip;
+                let _ = SandState::from_bytes(&x);
+            }
+        }
+        // Springs that don't fit the grains (a body writes them into buffers sized by its grains).
+        let mut more = state.clone();
+        more.springs[0].push([5, 6]);
+        assert!(SandState::from_bytes(&more.to_bytes()).is_err());
+        // A course with no cells across.
+        let mut flat = state.clone();
+        flat.field.layout.cols = 0;
+        flat.field.layout.rows = 0;
+        flat.field.distance.clear();
+        assert!(SandState::from_bytes(&flat.to_bytes()).is_err());
+        // More grains than a body may hold is mended to the most.
+        let mut most = state;
+        most.most = u32::MAX;
+        assert_eq!(SandState::from_bytes(&most.to_bytes()).unwrap().most, crate::numbers::MOST_GRAINS);
     }
 }

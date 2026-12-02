@@ -1,9 +1,10 @@
 # Sand on the owner's card: how fast each grain size is made there (`pace`), the review clips (`clips`), or the
 # full-size look check's pictures (`look`), from a branch. Start it from Actions ("Sand on the owner's card", "Run
 # workflow"), naming the branch and what to run; the pace table, the mp4s or the pictures come back as the run's
-# artifact. A pull request can start one too, by a label: sand-card-pace, sand-card-clips, sand-card-look, or
-# sand-card-finest (the clip of extremely fine sand); a workflow only Actions can start must be on main first, a
-# label works from the branch. See docs/notes/sand.md.
+# artifact. A pull request can start one too, by a label: sand-card-pace, sand-card-clips, sand-card-look,
+# sand-card-finest (the clip of extremely fine sand) or sand-card-long-pour (a 1 px heap poured 30 s, its pace every
+# 5 s); a workflow only Actions can start must be on main first, a label works from the branch. See
+# docs/notes/sand.md.
 name: Sand on the owner's card
 
 on:
@@ -41,7 +42,11 @@ env:
 jobs:
   sand:
     name: Sand ${{ inputs.what || github.event.label.name }} on the owner's graphics card
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.label.name, 'sand-card-')
+    # (A fork's pull request never runs on the owner's computer, as in ci.yml.)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (startsWith(github.event.label.name, 'sand-card-') &&
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, Windows, bpe-gpu]
     timeout-minutes: 120
     defaults:
@@ -68,9 +73,14 @@ jobs:
               'sand-card-clips' { $what = 'clips' }
               'sand-card-look' { $what = 'look' }
               'sand-card-finest' { $what = 'clips'; $settings = 'SAND_CLIPS=heap-extremely-fine SAND_FINEST_PACE=1' }
+              # A heap of 1 px sand poured for 30 s: does its pace hold as it grows.
+              'sand-card-long-pour' { $what = 'pace'; $settings = 'SAND_SETUPS=heap SAND_SIZES=1 SAND_PACE_SECONDS=30 SAND_PACE_WALL=1800 SAND_PACE_EVERY=5' }
               default { throw "no run for the label $env:LABEL" }
             }
           }
+          # (On one line each: a line break in them would write lines of its own to GITHUB_ENV.)
+          $what = "$what" -replace '[\r\n]', ' '
+          $settings = "$settings" -replace '[\r\n]', ' '
           Add-Content -Path $env:GITHUB_ENV -Value "SAND_WHAT=$what"
           Add-Content -Path $env:GITHUB_ENV -Value "SAND_SETTINGS=$settings"
       - name: Rust (the version in rust-toolchain.toml)

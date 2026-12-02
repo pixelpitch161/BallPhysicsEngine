@@ -101,12 +101,20 @@ pub struct Head {
 }
 
 /// The most serials a moment may say (a garbled count is refused).
-const MOST: u64 = 1 << 26;
+const MOST: u64 = crate::numbers::MOST_GRAINS as u64;
+
+/// The most bytes `packed` bytes of LZ4 can unpack to (a garbled size is refused before it is made).
+pub(crate) fn unpacks_to_at_most(packed: usize) -> u64 {
+    packed as u64 * 255 + 64
+}
 
 /// Decodes a moment into `last` (a key moment first forgets every grain).
 pub fn decode(bytes: &[u8], last: &mut Vec<Kept3>) -> anyhow::Result<Head> {
     let size = bytes.get(..4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    anyhow::ensure!(size.is_some_and(|s| u64::from(s) <= MOST * 20), "a moment is broken");
+    anyhow::ensure!(
+        size.is_some_and(|s| u64::from(s) <= (MOST * 20).min(unpacks_to_at_most(bytes.len()))),
+        "a moment is broken"
+    );
     let raw = lz4_flex::decompress_size_prepended(bytes)?;
     let mut r = Reader { bytes: &raw, at: 0 };
     let frame = r.get()? as u32;
@@ -123,9 +131,10 @@ pub fn decode(bytes: &[u8], last: &mut Vec<Kept3>) -> anyhow::Result<Head> {
     let mut before = [0i32; 2];
     for _ in 0..n {
         let v = r.get()?;
-        let s = serial + 1 + (v >> 1) as i64;
-        anyhow::ensure!(s < count as i64, "a moment lists a serial past its count");
-        serial = s;
+        // (Each serial after the last: a step past the count is refused before it is added.)
+        anyhow::ensure!(v >> 1 < (count as i64 - serial - 1) as u64, "a moment lists a serial past its count");
+        serial += 1 + (v >> 1) as i64;
+        let s = serial;
         let slot = &mut last[s as usize];
         if v & 1 == 1 {
             *slot = None;
@@ -133,7 +142,7 @@ pub fn decode(bytes: &[u8], last: &mut Vec<Kept3>) -> anyhow::Result<Head> {
         }
         let (dx, dy, da) = (unzig(r.get()?), unzig(r.get()?), unzig(r.get()?));
         let base = if key { [before[0], before[1], 0] } else { slot.unwrap_or([0, 0, 0]) };
-        let q = [base[0].wrapping_add(dx), base[1].wrapping_add(dy), (base[2] + da) & 0xffff];
+        let q = [base[0].wrapping_add(dx), base[1].wrapping_add(dy), base[2].wrapping_add(da) & 0xffff];
         before = [q[0], q[1]];
         *slot = Some(q);
     }
@@ -161,5 +170,47 @@ mod tests {
         assert_eq!(r[4], None);
         assert_eq!(r[5], None);
         assert!(decode(&b[..b.len() - 3], &mut r).is_err());
+    }
+
+    /// A broken moment is refused, never a panic: every byte flipped, every length cut short, and
+    /// steps and turns at the ends of their numbers.
+    #[test]
+    fn a_broken_moment_is_refused_never_a_panic() {
+        let mut kept = Vec::new();
+        let key: Vec<Kept> = vec![[0, 10, (-20i32) as u32, 65_000], [3, 400, 900, 7], [4, 1, 2, 3]];
+        let a = encode(60, true, 5, &key, &mut kept);
+        let mut after = kept.clone();
+        let b = encode(61, false, 5, &[[3, 401, 899, 9]], &mut after);
+        for bytes in [&a, &b] {
+            for cut in 0..bytes.len() {
+                assert!(decode(&bytes[..cut], &mut kept.clone()).is_err());
+            }
+            for at in 0..bytes.len() {
+                for flip in [0x01u8, 0x10, 0x80, 0xff] {
+                    let mut x = bytes.clone();
+                    x[at] ^= flip;
+                    let _ = decode(&x, &mut kept.clone());
+                }
+            }
+        }
+        // A moment written by hand: its frame, whether it is a key, then its numbers.
+        let raw = |frame: u64, key: bool, numbers: &[u64]| {
+            let mut r = Vec::new();
+            put(&mut r, frame);
+            r.push(u8::from(key));
+            for v in numbers {
+                put(&mut r, *v);
+            }
+            lz4_flex::compress_prepend_size(&r)
+        };
+        // (count 5, 2 grains: serial 0 moved by nothing, then a step past any count)
+        assert!(decode(&raw(2, false, &[5, 2, 0, 0, 0, 0, u64::MAX - 1]), &mut kept.clone()).is_err());
+        // (count 5, 1 grain: serial 3 turned as far as a number goes)
+        let turned = decode(&raw(2, false, &[5, 1, 3 << 1, 0, 0, zig(i32::MAX)]), &mut kept.clone());
+        assert!(turned.is_ok());
+        // A size its bytes could never hold.
+        let mut big = a.clone();
+        big[..4].copy_from_slice(&(200u32 << 20).to_le_bytes());
+        assert!(decode(&big, &mut kept.clone()).is_err());
     }
 }

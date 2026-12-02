@@ -135,11 +135,9 @@ pub struct Sand {
     played: u32,
     steps_done: u64,
     /// The count last known exactly, after which frame sent; the births handed to the card in each
-    /// frame sent since (the count is at most the two together); births refused on the processor
-    /// because the body was full.
+    /// frame sent since (the count is at most the two together, and at most the most grains).
     known_at: (u32, u32),
     handed: Vec<(u32, u32)>,
-    refused: u32,
     /// The still table's bins the still grid was made with.
     still_bins: u32,
     still_dirty: bool,
@@ -246,7 +244,6 @@ impl Sand {
             steps_done: 0,
             known_at: (0, 0),
             handed: Vec::new(),
-            refused: 0,
             still_bins: LEAST_TABLE,
             still_dirty: true,
             relist: false,
@@ -356,7 +353,8 @@ impl Sand {
     /// The most grains the card can hold now: the count last known and every birth handed since.
     fn upper(&self) -> u32 {
         let (frame, count) = self.known();
-        count + self.handed.iter().filter(|h| h.0 > frame).map(|h| h.1).sum::<u32>()
+        let handed = self.handed.iter().filter(|h| h.0 > frame).map(|h| h.1).sum::<u32>();
+        (count + handed).min(self.most.max(count))
     }
 
     fn frame_gpu(&self, moving_bins: u32, births: u32) -> FrameGpu {
@@ -451,9 +449,7 @@ impl Sand {
     pub fn report(&self) -> Report {
         let mut clock = self.clock.lock().expect("the clock");
         clock.collect(&self.gpu.device, false);
-        let mut r = clock.latest;
-        r.dropped += self.refused;
-        r
+        clock.latest
     }
 
     /// The spouts (each births its grains from the next frame on).
@@ -532,6 +528,7 @@ impl Sand {
             &self.spouts,
             &self.kinds,
             &self.shapes,
+            &self.field,
             self.frames,
             t,
             span,
@@ -539,17 +536,19 @@ impl Sand {
             &mut self.pouring,
         );
         self.clock.lock().expect("the clock").collect(&self.gpu.device, false);
-        let room = self.most.saturating_sub(self.upper()) as usize;
-        self.refused += born.len().saturating_sub(room) as u32;
-        let born: Vec<GrainGpu> = born.iter().take(room).map(|g| self.gpu_grain(g)).collect();
+        // Every candidate goes to the card, which places them in order up to the most grains: how many
+        // fit can't hang on how late the card's reports come back (the frame would then depend on when
+        // they did).
+        let born: Vec<GrainGpu> = born.iter().map(|g| self.gpu_grain(g)).collect();
         self.play(steps, &born);
         self.frames += 1;
     }
 
     /// Plays `steps` steps with `born` checked and placed at the first.
     fn play(&mut self, steps: u32, born: &[GrainGpu]) {
-        // (Births never pass the most grains: frame_scaled hands no more than the room.)
-        let upper = self.upper() + born.len() as u32;
+        // (The card places births only up to the most grains.)
+        let now = self.upper();
+        let upper = (now + born.len() as u32).min(self.most.max(now));
         self.room_for(upper);
         self.births_room(born.len() as u32);
         let table = self.grown.sec.table;
@@ -951,7 +950,6 @@ impl Sand {
             parity: self.parity as u8,
             left: head[6],
             dropped: head[7],
-            refused: self.refused,
             born: head[14],
             frames: self.frames,
             played: self.played,
@@ -979,13 +977,12 @@ impl Sand {
         queue.write_buffer(&sand.grown.atoms, 5 * 4, bytemuck::cast_slice(&head));
         queue.write_buffer(&sand.grown.atoms, 14 * 4, bytemuck::bytes_of(&state.born));
         sand.parity = usize::from(state.parity & 1);
-        sand.refused = state.refused;
         sand.frames = state.frames;
         sand.played = state.played;
         sand.steps_done = state.steps_done;
         sand.spouts = state.spouts.clone();
         sand.pouring = state.pouring.clone();
-        sand.most = state.most;
+        sand.most = state.most.clamp(1, MOST_GRAINS);
         sand.known_at = (state.played, count);
         sand.relist = true;
         sand.still_dirty = true;
