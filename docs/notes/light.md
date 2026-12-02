@@ -198,9 +198,83 @@ Draft. The spec's "Risks" says Aedan is told before part 2 when the export targe
 
 Part 2 makes Light things and the Light scene in the editor and draws them with `LightEngine` (`FrameDesc`,
 `add_pass` until clean when still, `picture_texture` into the shared finish). It has to know: `draw` and `add_pass`
-block until the pass is done (48 s at Final for the Lighthouse), so the editor draws on a worker and can only stop
+block until the pass is done (3.4 s at Final for the Lighthouse since the speed part), so the editor draws on a worker and can only stop
 between passes; a lost device panics in the read-backs; the sums take 24 bytes a pixel (a 2160 x 3840 picture is over
 the default 128 MiB storage binding). Left for later parts: the Material and
 Look cards (part 3; `edge_catch` and `glow_inside` exist as engine numbers at 0), the Shutter setting and rigs (part
 4), Spotlight, Strip, Sun and Panel lights, more materials, graded media drawn as strips (part 9; today a graded step
 is a line).
+
+## Speed part (as built)
+
+Plan: `docs/superpowers/plans/light-mode/speed-part.md`. Aedan chose "Speed up the engine first" (2026-12-02) when
+part 1 missed every speed target. The light the engine draws is part 1's: the tests below hold it to rounding, and
+the grain at every quality level matches part 1's table.
+
+### What changed
+
+- **Handing work on** (`trace/strips.wgsl`, `trace_main`, `relay_main`). A root runs on one thread, and one thread is
+  slow (each step waits on memory), so a batch took as long as its slowest root, about 30 times the average in the
+  Lighthouse. Now a thread that has done `HAND_ON` (64) units of work with two or more tasks waiting writes the tasks
+  out after the records (`SPILL_WORDS` 68 words each: the root, the task, its own record seed sequence, the work and
+  lane-task counts so far, its saved strip) and stops; relay passes run each on a thread of its own until none are
+  left (`HAND_ON_DEPTH` 48 hand-ons at most). The budgets count on from the root's numbers, so a root does the same
+  work; the processor sends relay passes in rounds of eight (`RELAY_ROUND`), the window and the workgroups worked
+  out on the card and copied to their own dispatch buffer (a buffer can't be a pass's storage and its dispatch source
+  at once).
+- **Saved reflected strips.** A reflected branch at clear glass keeps its three paths, already reflected, in one of
+  eight per-thread slots and goes on from them instead of being traced again from the light (four in ten of a
+  Lighthouse root's work was that). All slots taken: traced from the light as before. Whole numbers are kept in their
+  own array (`g_cpu`): carried as a float's bits they can be flushed to zero.
+- **Exact starting light per lane.** `init_path` and `set_mask` keep `start` to the lanes a strip holds. Part 1's
+  strip keeping one lane of four kept the four-lane start, so its roulette floor was four times too high (and a saved
+  strip and one traced from the light disagreed).
+- **Reflected strips keep their lanes.** At dispersive glass only the passed light splits into lanes; the reflected
+  strip carries all four, each with its own Fresnel share (`lane_reflectance`).
+- **Strip fill in columns** (`trace/fill.wgsl`). A strip segment whose first and last sub-lines walk the same axis is
+  one record, filled a column at a time with all its sub-lines added up before each pixel is written once (dither
+  hashed from the record's seed, the column and the row). One Lighthouse sample at full size went from 215 million
+  pixel writes to 52 million.
+- **Records of 20 words**, plain stores, each edge's start colour and one keep (haze thins every wavelength alike).
+- **Bigger batches.** The record room comes from the device's storage binding (up to 2^21 records, and room for one
+  handed-on task every eight records; 2 GiB bindings on the owner's card, so the full room). Batches double while
+  tracing takes under 150 ms, halve past 300 ms, and keep to half the room at the records and hand-ons per root just
+  seen. A root's work budget keeps its records far under the room, so part 1's rounds for one root are gone.
+- **Poses in the tables** (`pose_base`): wgpu allows eight storage buffers a stage, and the counters needed one.
+- **A lamp's starting medium** is worked out once a thread (every path of a sample starts at the same disc point).
+- Kept: part 1's sample sequence. A four-dimensional Kronecker sequence cut the Lighthouse's worst grain by a third
+  but more than doubled the lamp in a tank's (rms 0.83 to 2.01 at 16 samples).
+- Not done: more slices (a narrower slice doesn't shorten the slowest root, and every root re-traces its start; work
+  rose with slices on both cards); halves still re-trace their paths from the light (saving their two edges would
+  need a middle-only replay: the next lever for Draft).
+
+### Measured on the card (RX 9070 XT, runs 46974202517 and 46977971234, 2026-12-02)
+
+| Scene (strips) | Draft (4, 540 x 960) | Good (16) | Best (64) | Final (256) |
+| --- | --- | --- | --- | --- |
+| Lighthouse, still | 55 ms, rms 5.9 | 0.27 s, rms 2.4 | 0.87 s, rms 1.4 | 3.4 s, rms 0.69 |
+| Lighthouse, turning | 54 ms, rms 6.3 | 0.30 s, rms 2.9 | 0.91 s, rms 1.7 | 3.6 s, rms 0.74 |
+| Lamp in a tank | 16 ms | 0.11 s, rms 0.81 | 0.39 s, clean | 1.4 s, clean |
+| Mirror room | 46 ms | 49 ms, clean | 55 ms, clean | 136 ms, clean |
+| Laser focus | 10 ms | 12 ms | 14 ms | 22 ms, rms 2.9 |
+| Ball in water | 34 ms | 43 ms | 85 ms | 127 ms, rms 6.7 |
+
+Part 1 on the same card: Lighthouse Draft 152 ms, Final 58 s, Best film 14.9 s a frame; lamp in a tank Final 15.1 s;
+ball in water Final 3.5 s. The 240-frame turning Lighthouse film at Best: **0.89 s a frame** on average (2.3 s at
+most), so a 30 s video takes about **27 minutes**.
+
+On card profiles: the Draft frame is the critical path of handed-on work (the sum over relay passes of each pass's
+slowest thread), about 28 µs a unit; handing on at 64 units gave 51 ms, at 128 61 ms, at 256 68 ms, at 512 88 ms.
+Bigger frames are now limited by the fill (about 40 ms for 260,000 records) as much as the tracing.
+
+**Against the targets:** *Final under 5 s*: **met** (3.4 s, rms 0.69 as before). *A 30 s moving video at Best under
+30 minutes*: **met** (about 27 minutes, from the film). *Draft at 30 frames a second*: the Lighthouse, the hardest
+scene, plays at about 18 (55 ms), **still missed** by about 1.7 times; the other harness scenes are at 30 or over
+except the mirror room (46 ms) and frosted glass with smoke (95 ms, its scattered lone lines).
+
+### Checks added
+
+- `tests/pictures.rs`: `the_picture_does_not_depend_on_the_batches` (Lighthouse at 270 x 480 in batches of 64 roots
+  and as sent: the same to the last bit); `handing_work_on_and_saved_strips_keep_the_picture` (each turned off with
+  `set_options`: no pixel moves by more than 1e-4 of the brightest, total light within 1e-6; measured 2e-7 and 1e-5).
+- `tests/card_look.rs`: a `levels` part (the quality table alone).

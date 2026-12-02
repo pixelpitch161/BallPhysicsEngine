@@ -53,11 +53,12 @@ numbers together (a four-dimensional Kronecker sequence) keeps rms (2.76) and cu
    denormals) and goes on from them instead of re-tracing from the light. All slots taken: it re-traces as before.
    Matches re-tracing to the last bit on the prism and the RGB lasers, and to rounding (1,309 words of 777,600, at
    most 3 in a million) on the Lighthouse. Cuts a Lighthouse root's work by about a third.
-6. **Tasks handed on (relay passes).** A thread that has done `HAND_ON` (256) work and has two or more tasks waiting
+6. **Tasks handed on (relay passes).** A thread that has done `HAND_ON` (64; card profile 5: Draft 51 ms at 64,
+   61 at 128, 68 at 256, 88 at 512) work and has two or more tasks waiting
    writes them all out after the records and stops; a relay pass then runs each on a thread of its own, and so on.
    A handed-on task carries its root, the task, the work and lane-task counts so far (so the budgets end the same
    work: total work is unchanged to the unit), a seed sequence of its own, its saved strip and its hand-on count
-   (`HAND_ON_DEPTH` 24 at most, then it finishes on its thread). On the software card the slowest thread's work in a
+   (`HAND_ON_DEPTH` 48 at most, then it finishes on its thread). On the software card the slowest thread's work in a
    Draft batch falls from 9,853 to about 2,000 (the sum of each relay pass's slowest thread). Relay passes go in rounds
    of eight per submit (the window and workgroups are worked out on the card, `relay_main`, and copied to a separate
    dispatch buffer); the processor reads the counters once a round.
@@ -68,8 +69,10 @@ numbers together (a four-dimensional Kronecker sequence) keeps rms (2.76) and cu
    single root with too many records go.
 8. **Poses in the tables.** Pose keys move into the shared `tables` array (`pose_base`), freeing a storage binding
    (wgpu allows eight a stage).
-9. **Samples spread in four dimensions.** `sample_of` uses the generalised golden ratio of four dimensions for the
-   wavelength offset, moment and disc point together.
+9. **Samples: part 1's sequence kept.** A four-dimensional Kronecker sequence (wavelength offset, moment and disc
+   point together) cut the Lighthouse's worst grain (99.9th percentile 26.9 to 18.4 at stage size) but more than
+   doubled the lamp in a tank's (rms 0.83 to 2.01 at 16 samples), so it was dropped. With part 1's sequence the
+   software card's grain matches part 1's (lamp in a tank 0.84, Lighthouse 2.37, RGB lasers 37.2 at 16 samples).
 
 Not done, and why: more slices (a narrower slice doesn't shorten the slowest root, and every root re-traces its
 start: work rose with slices on both cards); a lower Draft picture size (would change what Draft shows); fewer
@@ -91,8 +94,8 @@ light is right and only the speed is the issue).
 
 Files: `crates/bpe-light/src/trace/{strips,deposit,fill,path,params,geom}.wgsl`, `src/engine.rs`, `src/pack.rs`.
 
-- [ ] Remove the variant flags (`P.pad4` bits 1, 2, 4, 8, 16, 32, 64, 256): saved strips and hand-ons always on, the
-      Kronecker samples always used, roulette and fixed-sample debug paths gone.
+- [ ] Remove the variant flags (`P.pad4` bits 1, 2, 4, 8, 16, 32, 64, 256): saved strips and hand-ons always on,
+      part 1's samples, roulette and fixed-sample debug paths gone.
 - [ ] Replace `pad4` with `options`: bit 0 turns saved strips off, bit 1 turns hand-ons off, set only through
       `#[doc(hidden)] LightEngine::set_options` for the tests that compare them.
 - [ ] Remove the measuring code: `P.profile` and its counters in `fill.wgsl`, `path.wgsl`, `strips.wgsl`;
@@ -109,16 +112,18 @@ File: `crates/bpe-light/tests/pictures.rs`.
 
 - [ ] `the_picture_does_not_depend_on_the_batches`: Lighthouse at 270 x 480, 2 samples, default batches versus
       `set_batch_roots(Some(64))`: raw sums equal to the last bit.
-- [ ] `handing_work_on_keeps_the_picture`: the same frame with hand-ons off and on; `handed_on > 0` when on; total
-      light within 1e-6 and no pixel off by more than 1e-4 of the brightest (only record seeds differ).
-- [ ] `saved_strips_keep_the_picture`: the same with saved strips off and on, the same bounds.
+- [ ] `handing_work_on_and_saved_strips_keep_the_picture`: the same frame with each turned off and on;
+      `handed_on > 0` when on and the slowest thread's work larger when off; total light within 1e-6 and no pixel off
+      by more than 1e-4 of the brightest (only record seeds and rounding differ).
 
-Verify: the three pass on the software card; the existing six picture tests pass unchanged.
+Verify: both pass on the software card; the existing six picture tests pass unchanged.
 
 ### Task 3: the whole Light test set and the probe tests
 
 - [ ] `cargo test -p bpe-light -- --test-threads=2` (debug) and the release picture tests.
 - [ ] Remove `tests/speed_probe.rs` (its checks became Task 2's tests).
+- [ ] Grain against part 1 on the software card (main in a worktree, Lighthouse, lamp in a tank, RGB lasers at
+      540 x 960, 16 samples): within a few percent.
 
 ### Task 4: one speed table on the card (milestone)
 

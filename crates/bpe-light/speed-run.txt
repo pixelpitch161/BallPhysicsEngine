@@ -1,2 +1,0 @@
-levels,film
-# run 7: quality levels and the film with part 1 sample sequence kept
