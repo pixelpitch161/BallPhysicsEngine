@@ -4,7 +4,7 @@
 use crate::{Kind, Setup, Side, SquadSetup};
 
 fn squad(side: Side, kind: Kind, x: f32, y: f32, wide: u32, deep: u32) -> SquadSetup {
-    SquadSetup { side, kind, x, y, wide, deep }
+    SquadSetup::new(side, kind, x, y, wide, deep)
 }
 
 /// Every test setup, by name, in a fixed order.

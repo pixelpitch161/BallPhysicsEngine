@@ -85,7 +85,7 @@ mod tests {
 
     /// A battle of one Blue and one Red spearman on a field `n` screens across and down, the Blue one running.
     fn runner_on(n: f32) -> Battle {
-        let one = |side, x| SquadSetup { side, kind: Kind::Spearmen, x, y: 100.0, wide: 1, deep: 1 };
+        let one = |side, x| SquadSetup::new(side, Kind::Spearmen, x, 100.0, 1, 1);
         let field = (FIELD.0 * n, FIELD.1 * n);
         let mut b = Battle::new(&Setup {
             squads: vec![one(Side::Blue, 50.0), one(Side::Red, 200.0)],
