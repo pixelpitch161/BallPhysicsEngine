@@ -205,6 +205,18 @@ drips (as the 8 px draft does at 1.0). Before R4 the finals at 2 and 1.5 px were
 and 0.28. The time a final takes grows with the slider (more steps a frame); at 1.0 fewer drops are in the air at
 once (it drips), so the run is not as much longer as its steps.
 
+On the owner's card (RX 9070 XT, `timing`: the review's 40 px tap pour, 4 s, as built; the processor was busy with a
+CI build during the run, the card was free), wall seconds for each second of water:
+
+| detail | 0.2 | 0.5 | 1.0 |
+| --- | --- | --- | --- |
+| 2 px | 1.16 s (32 steps, 51,033 drops) | 1.49 s (38 steps) | 2.60 s (75 steps, 32,246 drops) |
+| 1.5 px | 1.33 s (32 steps, 102,136 drops) | 2.68 s (58 steps) | 5.29 s (115 steps, 52,608 drops) |
+
+Before R4 a final at 2 or 1.5 px never took more than 32 steps a frame, so it cost about what 0.2 costs now. The
+default liquid (0.5) now costs about 1.3 times that at 2 px and 2 times at 1.5 px; Surface pull 1 about 2.2 and 4
+times. (The before run on the card was left out to save time: the 32-step rows stand in for it.)
+
 ### Step 2: measured, nothing kept
 
 The joined share at every detail after step 1 (open column, Surface pull 0.5), and how wide the stream is where it
@@ -266,3 +278,21 @@ that rises in round bubbles and bursts at the top. The pictures at 6 s: before, 
 as built, a whole pool with bubbles. No empty hole lasts more than about a second at any time (1.2 s at most, in
 the splash). (The first runs of this measure counted only rows near the pool's top and seeded the open air there,
 which missed the froth over it, and counted the room along every water face as a hole; both fixed.)
+
+The same pour at 2 px on the owner's card (as built; a CI picture job shared the card, which moves only the wall
+time, 38 s for the 6 s; the before run was left out to save time):
+
+| t | empty holes | of them older than 1 s | oldest empty hole | holes with air | pool top |
+| --- | --- | --- | --- | --- | --- |
+| 3.0 s | 317,184 px² | 0 | 0.7 s | 20,672 px² | 880 |
+| 3.5 s | 264,672 px² | 97,152 px² | 1.2 s | 32,768 px² | 884 |
+| 4.0 s | 248,416 px² | 62,784 px² | 1.7 s | 63,440 px² | 800 |
+| 4.5 s | 37,056 px² | 416 px² | 2.2 s | 102,096 px² | 840 |
+| 5.0 s | 7,392 px² | 0 | 0.2 s | 95,248 px² | 576 |
+| 5.5 s | 32,400 px² | 0 | 0.5 s | 120,800 px² | 612 |
+| 6.0 s | 1,120 px² | 0 | 0.1 s | 24,560 px² | 460 |
+
+At 2 px the splash lasts longer (the pool forms by about 5 s, not 4.5 s) and in it room stays empty for up to 2 s,
+but by 4.5 s nearly all of it holds air. Once the pool has formed no empty hole is older than half a second; the
+empty room left is young churn (at most 32,400 px², against under 600 px² at 3 px), and the closed-in air rises out
+(120,800 px² with air at 5.5 s, 24,560 px² at 6 s).

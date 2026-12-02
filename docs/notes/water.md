@@ -2540,6 +2540,8 @@ Plan: `docs/superpowers/plans/water-fixes/r4-truer-water.md` (its "As built and 
   with the skin at 75 %) and 58 at 1.5 px (it was 32 at 30 %); 3 px and every draft are unchanged. Finals at 0.2, 0.5
   and 1.0 are three different pours at 2 and 1.5 px: a long stream, a shorter one that beads lower down, and a tap
   that drips (as the draft does at 1.0). Before, everything above 0.43 at 2 px and 0.28 at 1.5 px was the same pour.
+- **What it costs** (the owner's card, the review's tap pour): a final second of water takes 1.16 s at 2 px and
+  1.33 s at 1.5 px at 0.2 (32 steps, as every final did before), 1.49 s and 2.68 s at 0.5, 2.60 s and 5.29 s at 1.0.
 
 ### Air closed in by water, up to 400 px (`drops/air.rs`, `shaders/air.wgsl`)
 
@@ -2547,7 +2549,9 @@ Plan: `docs/superpowers/plans/water-fixes/r4-truer-water.md` (its "As built and 
   wider or taller than about twice that got no air drops (only round its rim). An empty hole in still water closes by
   itself (a 200 px hole in the still box is gone in a quarter to half a second), but a big pour's churning pool keeps
   opening new ones, so it stayed a froth of ragged empty holes (the review's wide pour at 6 s: 70,000 px² of them
-  at 3 px; as built under 600 px², the room taken by bubbles that rise and burst).
+  at 3 px; as built under 600 px², the room taken by bubbles that rise and burst). At 2 px on the owner's card the
+  splash lasts a little longer (the pool forms by about 5 s); once it has formed no empty hole is older than half a
+  second.
 - **The pieces of open room**: on the same frames (the last step of a frame that measures the deep cells), the cells
   that are neither full nor solid are joined into pieces (`cs_air_open_init`, `cs_air_open_join`: a union of each
   cell with the one to its right and the one under it, each piece's root its lowest slot, the same pieces whatever
