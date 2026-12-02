@@ -159,3 +159,17 @@ Sand S1 landed on main while this was in review and added "Sand speed on the own
 continue-on-error pace table, on every change that picks `bpe-sand`). It is a timing like the others, so it follows
 trim A too: `timings == 'true' && sand == 'true'`. A branch can still be measured on demand with the
 `sand-card-pace` label (`sand-card.yml`).
+
+## As built
+
+- PR #273 (merged 2026-12-02, main 5a26fbe): trims A, B and C, and D's step. Its own full run passed every job.
+  The card job showed the new shape: "Timings on the card", "Army speed" and "Sand speed" skipped. Its test step
+  still took about 30 minutes, almost all of it bpe-sand's GPU tests (behaviour tests 1,090 to 1,378 s each),
+  which Sand S1 had just added. They are the card job's length now whenever bpe-sand is picked (any change
+  reaching bpe-core, bpe-gfx or bpe-water). The Sand thread was told; that is its call or the owner's.
+- D failed softly on that run, as designed: `sccache --stop-server 2>$null` with no server running printed to
+  stderr, and under the card's PowerShell a native program's stderr becomes an error that ends the step. So
+  `RUSTC_WRAPPER` stayed unset and the job built as before. The follow-up runs every sccache call through
+  `Invoke-Sccache`, which uses `Start-Process` with output to files and waits for that one process only (at most a
+  minute). Output to files also means a server the call leaves running can't hold the step's output open. The
+  repository's other steps get round the same stderr trap with `cmd /c "… 2>&1"`.

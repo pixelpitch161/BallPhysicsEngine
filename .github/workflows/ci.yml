@@ -369,10 +369,22 @@ jobs:
           $env:SCCACHE_DIR = "$root\cache"
           $env:SCCACHE_CACHE_SIZE = '10G'
           $env:SCCACHE_IDLE_TIMEOUT = '7200'
+          # sccache prints to stderr, which PowerShell turns into an error that ends the step, and a call can leave a
+          # server running that must not hold this step's output open: so each call writes to files, and only that
+          # call is waited for (a minute at most).
+          function Invoke-Sccache([string]$Exe, [string]$Arg) {
+            $f = Join-Path $env:RUNNER_TEMP "sccache$Arg"
+            $p = Start-Process -FilePath $Exe -ArgumentList $Arg -NoNewWindow -PassThru `
+              -RedirectStandardOutput "$f.out" -RedirectStandardError "$f.err"
+            $null = $p.Handle  # keeps ExitCode readable on Windows PowerShell
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); return [pscustomobject]@{ Code = -1; Text = 'timed out' } }
+            [pscustomobject]@{ Code = $p.ExitCode; Text = (Get-Content "$f.out", "$f.err" -ErrorAction SilentlyContinue) }
+          }
           # A server left from an earlier job would keep its own settings: stop it, then start this job's.
-          & $exe --stop-server 2>$null | Out-Null
-          & $exe --start-server
-          if ($LASTEXITCODE -ne 0) { throw "The sccache server didn't start." }
+          $null = Invoke-Sccache $exe '--stop-server'
+          $start = Invoke-Sccache $exe '--start-server'
+          $start.Text
+          if ($start.Code -ne 0) { throw "The sccache server didn't start ($($start.Code))." }
           # Below normal like the tests, so its compiles don't crowd out the Linux checks beside this job.
           Get-Process -Name sccache -ErrorAction SilentlyContinue |
             ForEach-Object { try { $_.PriorityClass = 'BelowNormal' } catch { } }
@@ -441,9 +453,20 @@ jobs:
         if: always() && env.RUSTC_WRAPPER != ''
         continue-on-error: true
         run: |
-          $stats = & $env:RUSTC_WRAPPER --show-stats
+          # sccache prints to stderr, which PowerShell turns into an error that ends the step, and a call can leave a
+          # server running that must not hold this step's output open: so each call writes to files, and only that
+          # call is waited for (a minute at most).
+          function Invoke-Sccache([string]$Exe, [string]$Arg) {
+            $f = Join-Path $env:RUNNER_TEMP "sccache$Arg"
+            $p = Start-Process -FilePath $Exe -ArgumentList $Arg -NoNewWindow -PassThru `
+              -RedirectStandardOutput "$f.out" -RedirectStandardError "$f.err"
+            $null = $p.Handle  # keeps ExitCode readable on Windows PowerShell
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); return [pscustomobject]@{ Code = -1; Text = 'timed out' } }
+            [pscustomobject]@{ Code = $p.ExitCode; Text = (Get-Content "$f.out", "$f.err" -ErrorAction SilentlyContinue) }
+          }
+          $stats = (Invoke-Sccache $env:RUSTC_WRAPPER '--show-stats').Text
           $stats
-          & $env:RUSTC_WRAPPER --stop-server | Out-Null
+          $null = Invoke-Sccache $env:RUSTC_WRAPPER '--stop-server'
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Build store (sccache) on the owner's PC"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
           $stats | Where-Object { "$_" -match '^(Compile requests|Cache hits|Cache misses|Non-cacheable calls|Cache size)\s' } |

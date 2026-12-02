@@ -117,7 +117,9 @@ Design `docs/superpowers/specs/2026-11-22-gpu-picture-checks-design.md`, plan
   `target` because the runner account can't add folders to `F:\bpe-gpu` itself); linked programs (test programs,
   the editor, build scripts, proc-macros) still build each time. The step downloads the pinned release once into
   `F:\bpe-gpu\target\sccache` with curl's retries, checks the zip's and the exe's SHA-256 (the exe's again each run),
-  starts the server (below normal, two hours idle at most) and only then sets `RUSTC_WRAPPER`; any failure leaves it
+  starts the server (below normal, two hours idle at most; every sccache call goes through `Invoke-Sccache`,
+  `Start-Process` with output to files, because a native program's stderr ends a step on the card's PowerShell and
+  a server left running must not hold the step's output open) and only then sets `RUSTC_WRAPPER`; any failure leaves it
   unset and the job builds as before. "Build store hits" puts sccache's counts in the job summary and stops its
   server. Never add it to "Refresh GPU pictures" (its write token and own build folder keep pull requests' builds
   away from it). To start the store fresh, delete `F:\bpe-gpu\target\sccache\cache`.
