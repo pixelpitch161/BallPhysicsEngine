@@ -232,7 +232,7 @@ fn material_u(m: &MaterialLook) -> MaterialU {
             finite(m.outline, 0.0).max(0.0),
             finite(m.wet_marks, 0.0).clamp(0.0, 1.0),
         ],
-        edge: c4(linear3(m.outline_colour), 0.0),
+        edge: c4(linear3(m.outline_colour), finite(m.takes_light, 1.0).max(0.0)),
         texture: [1.0, 0.0, 0.0, 0.0],
     }
 }

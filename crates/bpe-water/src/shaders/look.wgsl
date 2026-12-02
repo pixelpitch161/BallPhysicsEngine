@@ -14,10 +14,13 @@
 // 4. `fs_light`: the light map, on a grid fixed to the course: each lamp's light at the texel,
 //    marched back to the lamp through the solid field (soft shadows, glass tints) and the liquid
 //    (its colour taken away, caustics from its surface's curve). Once for the shot, once over the
-//    whole course at the spread light's texel (lighting the faces, for bounced light).
+//    whole course at the spread light's texel (lighting the faces, for bounced light). In the shot's,
+//    a texel inside a solid holds the light its face takes (R6): the light that comes to it through
+//    the solid from where it first comes out toward the lamp, fading with how far it came through.
 // 5. `fs_spread_in`, `fs_spread_down`, `fs_spread_gather`: the spread light over the whole course:
-//    what glows and what bounces lamp light, with its mips, gathered at each texel by cones all round
-//    marched through the solid field (cone tracing: wider cones read coarser mips).
+//    what glows and what bounces lamp light (the liquid, the solids' faces, the back), with its mips,
+//    gathered at each texel by cones all round marched through the solid field (cone tracing: wider
+//    cones read coarser mips); inside a solid, by cones that first come out of it (its face's).
 // 6. `fs_look`: the picture, back to front: the back (its contact shadow, paper's cut-out shadow),
 //    the liquid (see-through over the bent back, its surface, glow, bands, outline), shafts, the
 //    solids (lit at their face, rounded by Depth, their outlines), in linear light.
@@ -61,7 +64,7 @@ struct MaterialL {
     second: vec4<f32>,
     // Depth (world px), Roughness, Outline (world px), Wet marks
     shape: vec4<f32>,
-    // linear Outline colour, 0
+    // linear Outline colour, Takes light
     edge: vec4<f32>,
     // where its texture is read: (a, b, c, d) takes p to (a p.x - b p.y + c, b p.x + a p.y + d)
     // (a moving part's goes with it; every other's is (1, 0, 0, 0))
@@ -155,6 +158,10 @@ struct LB {
 @group(0) @binding(32) var bounce_map: texture_2d<f32>;
 // The shot's light as if there were no liquid.
 @group(0) @binding(33) var lfree: texture_2d<f32>;
+// The light the solids' faces take, in the shot's light map (light rgb, 1 inside a solid), and the
+// spread light they take (light rgb times its texel's closed share, the closed share).
+@group(0) @binding(31) var lface: texture_2d<f32>;
+@group(0) @binding(40) var spread_f: texture_2d<f32>;
 // `fs_half`'s fourth source, and the motion node field with its mips: (Σ k vx, Σ k vy, Σ k |v|², Σ k),
 // speeds in SPEED_UNIT.
 @group(0) @binding(34) var half_m: texture_2d<f32>;
@@ -211,6 +218,15 @@ const CONE_TAN: f32 = 0.1317;
 const CONE_STEPS: i32 = 48;
 // The spread pyramid's openness of glass.
 const GLASS_OPEN: f32 = 0.7;
+// A solid's face takes a lamp's light by `exp(-t / soak)`, `t` how far the light comes through the
+// solid to it: `soak` is this share of the lamp's Reach (150 world px at the default 600).
+const FACE_SOAK: f32 = 0.25;
+// The same for the spread light on a face (world px).
+const FILL_SOAK: f32 = 120.0;
+// A face takes nothing past this many soaks of solid.
+const SOAKS: f32 = 4.0;
+// How much of the light falling on the back it gives off into the room (the rest comes toward you).
+const BACK_BOUNCE: f32 = 0.5;
 // The surface's bend and depth are read from the ladder at about this blur (world px).
 const SMOOTH_SURFACE: f32 = 24.0;
 // The least splat radius, picture px (plain's `LEAST_R`).
@@ -664,6 +680,8 @@ struct LightOut {
     @location(1) d: vec4<f32>,
     // the light as if there were no liquid (opaque liquid is lit on its front by it)
     @location(2) f: vec4<f32>,
+    // inside a solid, the light its face takes (the shot's map only)
+    @location(3) r: vec4<f32>,
 };
 
 fn glass_at(p: vec2<f32>) -> bool {
@@ -872,6 +890,25 @@ fn sun_comes_through(q: vec2<f32>, d: f32, towards: vec2<f32>) -> bool {
     return field_at(on) < 0.0 && owner_at(on) == 0u;
 }
 
+// How far along `towards` (unit) from `p`, inside a solid, the first open space (or glass) is: stepped
+// by the depth (never past a face, the field's band clamped deeper in), at least `least`; `most` when
+// it isn't within `most`.
+fn come_out(p: vec2<f32>, towards: vec2<f32>, most: f32, least: f32) -> f32 {
+    var t = 0.0;
+    for (var i = 0; i < MOST_STEPS; i++) {
+        if t >= most {
+            return most;
+        }
+        let q = p + towards * t;
+        let d = field_at(q);
+        if d >= 0.0 || glass_at(q) {
+            return t;
+        }
+        t += max(-d, least);
+    }
+    return most;
+}
+
 // What one ray from a point to a lamp meets: what the solids leave of the light (`vis`), glass's
 // tint, how deep the liquid is for the light (`tau`) and the caustic of the surface it came into the
 // liquid through.
@@ -988,8 +1025,10 @@ fn march(p: vec2<f32>, towards: vec2<f32>, dist: f32, texel: f32, shadows: bool,
     return out;
 }
 
-// Lamp `n`'s light at world point `p` (the march's least step `texel`).
-fn lamp_light(n: u32, p: vec2<f32>, texel: f32) -> LampLight {
+// Lamp `n`'s light at world point `p` (the march's least step `texel`). `face`: `p` is inside a solid,
+// and the light is what its face takes (R6): each ray first comes out of the solid toward the lamp and
+// is marched from there, its light fading by `exp(-t / soak)` with how far `t` it came through.
+fn lamp_light(n: u32, p: vec2<f32>, texel: f32, face: bool) -> LampLight {
     let lamp = lu.lamps[n];
     let kind = u32(lamp.place.z + 0.5);
     let aim = lamp.aim.xy;
@@ -1044,6 +1083,8 @@ fn lamp_light(n: u32, p: vec2<f32>, texel: f32) -> LampLight {
     if kind == 2u && shadows {
         dist = sun_way_in(p, towards, dist, texel);
     }
+    // (A Sun's soak is its share of the default Reach.)
+    let soak = FACE_SOAK * select(max(lamp.more.x, 1.0), REACH, kind == 2u);
     // How wide the lamp looks from a point (radians): a deep point sees the surface's caustics blurred
     // over this times its depth.
     let seen = 0.02 + 0.2 * softness;
@@ -1061,10 +1102,31 @@ fn lamp_light(n: u32, p: vec2<f32>, texel: f32) -> LampLight {
             to = select(-aim, d / max(far, 1e-6), far > 1e-3);
             k = min(k_soft, far / max(quarter, 1e-3));
         }
-        let ray = march(p, to, far, texel, shadows, k, seen, kind == 2u);
+        // (A face: from where the ray comes out of the solid. With Shadows off solids stop none of its
+        // light, so the face is lit as the open would be.)
+        var start = p;
+        var through = 1.0;
+        if face && shadows {
+            let out_at = come_out(p, to, min(far, SOAKS * soak), texel);
+            if out_at >= far {
+                // It never comes out: a Sun's light comes in through this rock (all of it reaches the
+                // face); a lamp inside the solid lights nothing.
+                if kind != 2u {
+                    continue;
+                }
+                far = 0.0;
+            } else if out_at >= SOAKS * soak {
+                continue;
+            } else {
+                start = p + to * out_at;
+                far -= out_at;
+                through = exp(-out_at / soak);
+            }
+        }
+        let ray = march(start, to, far, texel, shadows, k, seen, kind == 2u);
         // In its shadow its light takes its Shadow colour, by its Shadow strength.
         let shade = mix(vec3<f32>(1.0), lamp.shade.rgb, (1.0 - ray.vis) * lamp.more.w);
-        let free = lit * ray.tint * shade;
+        let free = lit * ray.tint * shade * through;
         out.free += free;
         out.light += free * exp(-ray.tau) * ray.caustic;
     }
@@ -1101,17 +1163,28 @@ fn fs_light(in: FullOut) -> LightOut {
         d0 = field_at(p);
     }
     var out: LightOut;
+    out.r = vec4<f32>(0.0);
     if d0 < 0.0 && !glass_at(p) {
         out.l = vec4<f32>(0.0);
         out.d = vec4<f32>(0.0);
         out.f = vec4<f32>(0.0);
+        // The light the face takes here, in the shot's map (none where the solid takes none).
+        if lb.lo.w < 0.5 {
+            var face = vec3<f32>(0.0);
+            if lu.materials[owner_at(p)].edge.w > 0.0 {
+                for (var n = 0u; n < lu.counts.y; n++) {
+                    face += lamp_light(n, p, texel, true).light;
+                }
+            }
+            out.r = vec4<f32>(face, 1.0);
+        }
         return out;
     }
     var sum = vec3<f32>(0.0);
     var free = vec3<f32>(0.0);
     var way = vec3<f32>(0.0);
     for (var n = 0u; n < lu.counts.y; n++) {
-        let light = lamp_light(n, p, texel);
+        let light = lamp_light(n, p, texel, false);
         let w = luma(light.free);
         sum += light.light;
         free += light.free;
@@ -1142,8 +1215,8 @@ fn openness(p: vec2<f32>, size: f32) -> f32 {
     return select(0.0, o, inside);
 }
 
-// What a base texel gives off (its liquid's glow, and the lamp light its faces and liquid bounce)
-// and how much of it the liquid covers (which stops light passing it).
+// What a base texel gives off (its liquid's glow, and the lamp light its faces, its liquid and the back
+// bounce) and how much of it the liquid covers (which stops light passing it).
 @fragment
 fn fs_spread_in(in: FullOut) -> @location(0) vec4<f32> {
     let at = vec2<i32>(floor(in.pos.xy));
@@ -1161,7 +1234,9 @@ fn fs_spread_in(in: FullOut) -> @location(0) vec4<f32> {
         let liquid_colour = tint.rgb / max(tint.a, 1e-4);
         let solid = 1.0 - o;
         let solid_colour = lu.materials[owner_at(p)].colour.rgb;
-        e += lu.light.y * lit * (liquid * liquid_colour + solid * solid_colour);
+        // (The back, where no liquid covers it, throws its share into the room: R6's fill light.)
+        let back = max(o - liquid, 0.0) * BACK_BOUNCE;
+        e += lu.light.y * lit * (liquid * liquid_colour + solid * solid_colour + back * back_albedo(p));
     }
     return vec4<f32>(e, liquid);
 }
@@ -1190,24 +1265,26 @@ fn given_off(p: vec2<f32>, size: f32) -> vec4<f32> {
     return mix(bilinear0(spread_eo, t0, k0), bilinear0(spread_eo, t1, k1), m - floor(m));
 }
 
-// The spread light at a base texel: cones all round, each marched out through the solid field (which
-// stops it, glass only partly) gathering what is given off along it from the mip that matches its
-// width, until what it has passed covers it.
-@fragment
-fn fs_spread_gather(in: FullOut) -> @location(0) vec4<f32> {
-    let at = vec2<i32>(floor(in.pos.xy));
-    let base = lu.spread.z;
-    let p = spread_point(at);
-    let o = openness(p, base);
-    if o <= 0.0 {
-        return vec4<f32>(0.0);
-    }
+// The light gathered at world point `p` (the spread light's base texel `base` world px): cones all
+// round, each marched out through the solid field (which stops it, glass only partly) gathering what
+// is given off along it from the mip that matches its width, until what it has passed covers it.
+// `face`: `p` is inside a solid and this is the light its face takes (R6): each cone first comes out
+// of the solid, its light fading by `exp(-t / FILL_SOAK)` with how far `t` it came through.
+fn gathered(p: vec2<f32>, base: f32, face: bool) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     for (var c = 0; c < CONES; c++) {
         let angle = 2.0 * PI * (f32(c) + 0.5) / f32(CONES);
         let way = vec2<f32>(cos(angle), sin(angle));
         var t = 0.5 * base;
         var through = 1.0;
+        if face {
+            let out_at = come_out(p, way, SOAKS * FILL_SOAK, 0.5 * base);
+            if out_at >= SOAKS * FILL_SOAK {
+                continue;
+            }
+            t = out_at + 0.5 * base;
+            through = exp(-out_at / FILL_SOAK);
+        }
         var light = vec3<f32>(0.0);
         for (var n = 0; n < CONE_STEPS; n++) {
             let q = p + way * t;
@@ -1231,7 +1308,34 @@ fn fs_spread_gather(in: FullOut) -> @location(0) vec4<f32> {
         }
         sum += light;
     }
-    return vec4<f32>(sum / f32(CONES) * SPREAD_GAIN * o, o);
+    return sum / f32(CONES) * SPREAD_GAIN;
+}
+
+struct SpreadOut {
+    // the light in the open: rgb times the texel's openness, its openness
+    @location(0) open: vec4<f32>,
+    // the light on a solid's face: rgb times the texel's closed share, its closed share
+    @location(1) face: vec4<f32>,
+};
+
+// The spread light at a base texel, in its open share and on the face of its closed share.
+@fragment
+fn fs_spread_gather(in: FullOut) -> SpreadOut {
+    let at = vec2<i32>(floor(in.pos.xy));
+    let base = lu.spread.z;
+    let p = spread_point(at);
+    let o = openness(p, base);
+    var out: SpreadOut;
+    out.open = vec4<f32>(0.0);
+    out.face = vec4<f32>(0.0);
+    if o > 0.0 {
+        out.open = vec4<f32>(gathered(p, base, false) * o, o);
+    }
+    let c = 1.0 - o;
+    if c > 0.0 && all(p >= lu.course.xy) && all(p <= lu.course.zw) {
+        out.face = vec4<f32>(gathered(p, base, true) * c, c);
+    }
+    return out;
 }
 
 // ---- 6. the picture ----
@@ -1270,6 +1374,25 @@ fn spread_at(p: vec2<f32>) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     let s = bilinear0(spread_s, (p - lu.spread.xy) / lu.spread.z - 0.5, 0);
+    return select(vec3<f32>(0.0), s.rgb / max(s.a, 1e-3), s.a > 1e-3);
+}
+
+// The lamps' light a solid's face takes at world point `p` (inside it), between the shot's texels
+// inside solids.
+fn face_light_at(p: vec2<f32>) -> vec3<f32> {
+    if lu.shot.w < 0.5 {
+        return vec3<f32>(0.0);
+    }
+    let l = bilinear0(lface, (p - lu.shot.xy) / lu.shot.z - 0.5, 0);
+    return select(vec3<f32>(0.0), l.rgb / max(l.a, 1e-3), l.a > 1e-3);
+}
+
+// The spread light a solid's face takes at world point `p`, between its texels by how closed they are.
+fn face_spread_at(p: vec2<f32>) -> vec3<f32> {
+    if lu.counts.w == 0u {
+        return vec3<f32>(0.0);
+    }
+    let s = bilinear0(spread_f, (p - lu.spread.xy) / lu.spread.z - 0.5, 0);
     return select(vec3<f32>(0.0), s.rgb / max(s.a, 1e-3), s.a > 1e-3);
 }
 
@@ -1905,8 +2028,18 @@ fn composed(in: FullOut) -> Composed {
         // shadow starts, and carried deep in it would draw lines out from the solid's middle.)
         let fade = exp(-(deep_in / spill) * (deep_in / spill));
         let at_face = w + n * (deep_in + 1.5 * max(lu.shot.z, u.grid.z));
-        let lit = light_at(at_face) * fade;
-        let spread_lit = spread_at(w + n * (deep_in + 1.5 * lu.spread.z)) * fade;
+        // Its face across its lit side (R6): the light that comes to it through the solid from the
+        // lamps and from round it, by how much it Takes light; at least its rim's. (Glass is open in the
+        // light maps: its own point's light.)
+        let takes = mat.edge.w;
+        var face_l = vec3<f32>(0.0);
+        var face_s = vec3<f32>(0.0);
+        if takes > 0.0 {
+            face_l = takes * select(face_light_at(w), light_at(w), kind == 1u);
+            face_s = takes * select(face_spread_at(w), spread_at(w), kind == 1u);
+        }
+        let lit = max(light_at(at_face) * fade, face_l);
+        let spread_lit = max(spread_at(w + n * (deep_in + 1.5 * lu.spread.z)) * fade, face_s);
         let l3 = lamp_3d(light_way_at(at_face));
         var normal = vec3<f32>(0.0, 0.0, 1.0);
         if kind != 4u && depth > 0.0 {
