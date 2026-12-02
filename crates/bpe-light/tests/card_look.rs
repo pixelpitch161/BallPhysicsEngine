@@ -304,7 +304,11 @@ fn profile(engine: &mut LightEngine, out: &Path) {
         let mut f = frame(&scene, size, Draw::Strips, samples, 0);
         f.scatter_samples = 8;
         for _ in 0..runs {
-            let (ms, st) = timed(engine, &scene, &f);
+            let t = Instant::now();
+            let st = engine.draw(&scene, &f);
+            let _ = engine.picture_texture();
+            engine.device().poll(wgpu::PollType::wait_indefinitely()).ok();
+            let ms = t.elapsed().as_secs_f64() * 1e3;
             let line = format!(
                 "{}x{}\t{samples} samples\thand on {hand_on}\t{ms:.1} ms\tbatches {}\thanded on {}\tmost work {}",
                 size.0, size.1, st.batches, st.handed_on, st.most_work
