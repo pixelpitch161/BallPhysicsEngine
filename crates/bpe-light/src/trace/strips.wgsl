@@ -573,5 +573,4 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         run_task(t, l, smp, lanes, root_seed, &stack, &top);
     }
-    atomicMax(&out_words[1], g_work);
 }

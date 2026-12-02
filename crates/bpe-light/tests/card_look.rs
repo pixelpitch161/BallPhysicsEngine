@@ -230,7 +230,7 @@ fn save_with_crops(out: &Path, name: &str, rgba: &[u8]) {
 /// Four seconds of the Lighthouse turning a quarter turn a second, at Best, 60 frames a second, the shutter open
 /// half of each frame; the time each frame took.
 fn film(engine: &mut LightEngine, out: &Path) {
-    let frames: u32 = std::env::var("TMP_FILM_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(240);
+    let frames = 240u32;
     let fps = 60.0f32;
     let turn_per_s = 0.25f32;
     let shutter = turn_per_s / fps * 0.5;
@@ -257,9 +257,7 @@ fn film(engine: &mut LightEngine, out: &Path) {
         f.scatter_samples = Quality::Best.scatter_samples();
         f.view = View { centre: Vec2::ZERO, height: scene.table.size.y };
         f.exposure = exposure;
-        eprintln!("film frame {n} starts");
         let (ms, rgba) = timed(engine, &scene, &f);
-        eprintln!("film frame {n}: {ms:.0} ms");
         total += ms;
         most = most.max(ms);
         match child.as_mut() {

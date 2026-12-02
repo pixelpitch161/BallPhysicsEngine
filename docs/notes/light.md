@@ -74,6 +74,13 @@ height; width from the picture's aspect).
   corners (both tracers).
 - **A path takes 20,000 steps at most** (`path::MOST_STEPS`, events and graded steps together, both tracers): light
   trapped in a graded piece ends instead of keeping one thread busy for seconds.
+- **A root has a work budget** (`deposit.wgsl`: a path step, each of a strip's three paths counting, or a record
+  written is one unit). Past `ROOT_WORK_SPLIT` (24,576) its strips stop splitting and branching and finish as lone
+  lines; past `ROOT_WORK_MOST` (49,152) the root stops. Found by the harness film: on its second frame one Lighthouse
+  root, its light caught in hundreds of thin strips bouncing inside a prism, wrote 214,000 records and took 2.4 s
+  on the card, and Windows reset the card. Harness roots at full size use at most 18,000 units (the graded arc as
+  lines; Lighthouse 8,800, mirror room 5,500, ball in water 16,600), so only trapped light meets the budget. The
+  card runs a root on one thread, so a root's time is what the budget bounds, not a batch's.
 - **Re-traced strips follow their parent by event number.** A branch is recorded as a bit at its glass event's
   number (and which way the task went); every other choice, and the roulette below 5% of a strip's light, is a draw
   hashed from the root and the event number, so a half re-traced from the light makes the same choices without using
@@ -161,15 +168,20 @@ they differ only when pieces move.
 A turning frame needs as many samples as a still one at this shutter: the blur is a few pixels, too small to hide
 grain.
 
+The table is from before the review's fixes. On the final code (runs 46906437252 and 46928294099) the still
+Lighthouse at Final takes 58 s and the film's turning Lighthouse at Best 14.9 s a frame (16.0 s at most), about a
+fifth slower: the fixes draw the light at seams and surface splits that the first build lost. The 240-frame film
+holds its brightness from frame to frame (the frame average moves at most 0.4 of 255 levels between frames).
+
 **Against the targets** (spec section 2):
 
 - *Draft plays at 30 frames a second at the stage's size*: the Lighthouse Draft frame takes 152 ms, about 6.5 frames
   a second. **Missed** by about five times.
-- *Final draws a clean full-size Lighthouse frame in under 5 seconds*: 48 s, and still just short of clean (rms
-  0.68, 99.9% 6.4). **Missed** by about ten times.
+- *Final draws a clean full-size Lighthouse frame in under 5 seconds*: 58 s on the final code (48 s before the
+  review's fixes), and still just short of clean (rms 0.68, 99.9% 6.4). **Missed** by about twelve times.
 - *A 30-second video with moving pieces at Best exports in under 30 minutes*: the harness film (240 frames of the
-  turning Lighthouse at Best) took 11.9 s a frame (12.7 s at most), so 1,800 frames take about **6 hours**.
-  **Missed** by about twelve times.
+  turning Lighthouse at Best) took 14.9 s a frame on the final code (16.0 s at most), so 1,800 frames take about
+  **7.5 hours**. **Missed** by about fifteen times.
 
 Where the time goes: the Lighthouse's lamp sits inside a ring of flint prisms in haze, and at every glass face a strip
 keeps both the reflected and the passed light (each over 2% of the root's), so one sample fills the haze many times
