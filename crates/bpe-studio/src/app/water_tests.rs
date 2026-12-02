@@ -247,6 +247,23 @@ fn new_asks_what_kind_then_about_unsaved_work_and_cancel_keeps_the_scene() {
 }
 
 #[test]
+fn a_new_water_scene_starts_carved_as_the_room_picked() {
+    use crate::water_mode::{ChooserOutcome, NewScene};
+    use bpe_kit::modules::water::{SCREEN, StartingRoom};
+    let ctx = egui::Context::default();
+    let mut studio = Studio::blank();
+    let new = NewScene { room: StartingRoom::FunnelIntoJar, ..NewScene::water(ReadyLook::Neon) };
+    studio.answer_chooser(ChooserOutcome::Create(new), &ctx);
+    if let Some(action) = studio.confirm.take() {
+        studio.perform(action, &ctx);
+    }
+    assert!(studio.water());
+    let carving = bpe_kit::things::water::carving_of(&studio.scene);
+    assert_eq!(carving, StartingRoom::FunnelIntoJar.strokes(SCREEN));
+    assert!(!studio.history.can_undo(), "a new scene, not an edit");
+}
+
+#[test]
 fn the_chooser_goes_when_a_scene_opens_and_blocks_no_headless_start() {
     use crate::water_mode::Chooser;
     assert!(Studio::blank().chooser.is_none() && Studio::headless().chooser.is_none());

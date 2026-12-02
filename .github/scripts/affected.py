@@ -8,7 +8,7 @@ argument; `--all` runs everything) and prints GitHub Actions outputs:
   full=true|false     true when a shared file changed (Cargo.lock, the workspace Cargo.toml, CI, shared assets ...)
   packages=a b ...    the crates to test: the changed crates plus every crate that depends on them
   filter=...          the cargo-nextest filterset for those crates (all() on a full run)
-  goldens_kit, goldens_sound, windows = true|false
+  goldens_kit, goldens_sound, goldens_army, windows = true|false
 
 Anything this script doesn't recognise runs everything: a skipped test must never be a surprise.
 """
@@ -81,6 +81,7 @@ def decide(paths):
         "filter": "all()" if full else " | ".join(f"package({p})" for p in sorted(packages)) or "none()",
         "goldens_kit": flag(code and "bpe-kit" in packages),
         "goldens_sound": flag(code and "bpe-sound" in packages),
+        "goldens_army": flag(code and "bpe-army" in packages),
         "windows": flag(code and bool({"bpe-studio", "bpe-cli"} & packages)),
     }
 

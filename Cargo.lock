@@ -217,6 +217,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bpe-army"
+version = "0.1.0"
+dependencies = [
+ "bpe-army",
+ "bpe-core",
+]
+
+[[package]]
 name = "bpe-cli"
 version = "0.1.0"
 dependencies = [
