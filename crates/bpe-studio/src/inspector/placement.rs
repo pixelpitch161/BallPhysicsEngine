@@ -127,6 +127,14 @@ pub(super) fn position_rows(
             edits.push(Edit::Transform(t));
         }
     }
+    // (A Water Lamp is pointed by its Aim: a turn would do nothing.)
+    if scene.sim == bpe_core::SimKind::Water && thing.kind == bpe_kit::things::water::LAMP {
+        return;
+    }
+    // A squad has its place and nothing more: it faces the enemy on its own, and never rides.
+    if scene.sim == bpe_core::SimKind::Army {
+        return;
+    }
     let rotation = grid_label(ui, lw, "Rotation").on_hover_text("How far it is turned, clockwise");
     let mut degrees = t.rotation.to_degrees();
     let before = degrees;

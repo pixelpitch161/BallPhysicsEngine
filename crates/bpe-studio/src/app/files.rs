@@ -13,7 +13,17 @@ impl Studio {
         bpe_kit::ensure_camera(&mut scene, &self.kit.registry);
         // And a mixer card, for its sound.
         bpe_kit::ensure_mixer(&mut scene, &self.kit.registry);
+        // An Army scene's squads stand where the battle shows them (a file changed by hand may put
+        // one past the edge).
+        bpe_kit::things::army::fit_squads(&mut scene);
         self.saved = scene.clone();
+        // (Auto draft detail picks again for the new scene, the last play's frames still teaching it
+        // what the card costs; the finals an edit stopped were the last scene's.)
+        if self.playing {
+            self.water_frames_played();
+        }
+        self.water_draft.auto.forget_scene();
+        self.water_final.superseded.clear();
         self.scene = scene;
         self.path = path;
         self.history = History::default();
@@ -43,7 +53,7 @@ impl Studio {
         self.particle_print = bpe_runtime::beside_fingerprint(ball, ball_resolved, &self.kit.sims);
         self.particle_job = ParticleJob::start_if_wanted(ball, ball_resolved, self.kit.sims.clone(), 0.0);
         // The water starts over for the new scene (and stops for a Balls scene).
-        let water = crate::water_mode::draft::WaterRun::setup_of(&self.scene, &self.resolved);
+        let water = self.water_draft.setup_of(&self.scene, &self.resolved);
         self.water_draft.set(water, self.panels.inspector.render.as_ref());
         self.water_final.stale = true;
         // (A make of the scene before goes no further, and exports nothing.)
@@ -51,6 +61,10 @@ impl Studio {
         if !self.water() {
             self.water_final.picture.free(self.panels.inspector.render.as_ref());
         }
+        // The battle starts over for the new scene (and stops for any other kind); the stage lets go
+        // of its drag and picture but keeps its side, piece and switch.
+        self.army_stage.for_new_scene(self.panels.inspector.render.as_ref());
+        self.army_run.set(bpe_kit::things::army::setup_of(&self.scene, &self.resolved));
         self.follow = follow_of(ball, ball_resolved);
         self.light_probe = light_probe_of(ball, ball_resolved, &self.follow);
         self.revision += 1;
@@ -65,8 +79,9 @@ impl Studio {
         }
     }
 
-    /// Starts a new scene as the chooser was answered: the blank Balls project, or a Water scene
-    /// (its settings, a camera and the course) that remembers the look it was started with.
+    /// Starts a new scene as the chooser was answered: the blank Balls project, a Water scene (its
+    /// settings, a camera and the course) that remembers the look it was started with, or an empty
+    /// Army scene.
     pub fn new_scene(&mut self, new: crate::water_mode::NewScene) {
         let reg = &self.kit.registry;
         let scene = match new.sim {
@@ -80,11 +95,13 @@ impl Studio {
             bpe_core::SimKind::Water => {
                 bpe_kit::things::water::start_water_scene_in(reg, new.look, new.room, &new.name)
             }
+            bpe_core::SimKind::Army => bpe_kit::things::army::new_army_scene(reg, &new.name),
         };
         self.replace_scene(scene, None);
         self.status = match new.sim {
             bpe_core::SimKind::Balls => "Started a new scene.".into(),
             bpe_core::SimKind::Water => "Started a new Water scene.".into(),
+            bpe_core::SimKind::Army => crate::army_mode::NEW_ARMY_SCENE.into(),
         };
     }
 

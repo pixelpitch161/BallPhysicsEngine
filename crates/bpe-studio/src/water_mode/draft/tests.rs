@@ -103,7 +103,7 @@ fn the_draft_keeps_its_wet_marks_going_back() {
     assert!(wet_by(&played, 120) > wet_by(&played, 30), "the tap wets more by 2 s");
     wait_for(&job, 30);
     assert_eq!(marks(&job), played, "going back keeps the marks (read against frame 30, those after are dry)");
-    job.restart(setup(&scene, &reg));
+    job.restart(setup(&scene, &reg), 500_000);
     let started = std::time::Instant::now();
     while job.busy() || job.reached() != Some(30) {
         assert!(started.elapsed().as_secs() < 300, "the new body gets to 30");
@@ -169,7 +169,7 @@ fn a_new_setup_replaces_the_body_and_its_drawing() {
         (live.generation, job.plays())
     };
     let fine = setup(&chamber(&reg, "fine"), &reg);
-    job.restart(fine.clone());
+    job.restart(fine.clone(), 500_000);
     wait_for(&job, 20);
     let live = job.live().lock().unwrap();
     let live = live.as_ref().unwrap();
@@ -225,6 +225,38 @@ fn the_draft_stops_pouring_at_its_most() {
     assert!(job.full());
     // A frame's births past the most at the very most (a coarse tap makes about six a frame).
     assert!((1_000..=1_020).contains(&job.count()), "{}", job.count());
+}
+
+/// Each setup given brings its own most (Auto draft detail's picks hold the final's).
+#[test]
+fn a_draft_holds_the_most_it_is_given_with_each_setup() {
+    let reg = bpe_kit::registry();
+    let scene = chamber(&reg, "coarse");
+    let job = job(&scene, &reg, 500_000);
+    wait_for(&job, 5);
+    job.restart(setup(&scene, &reg), 1_000);
+    wait_for(&job, 400);
+    assert!(job.full());
+    assert!((1_000..=1_020).contains(&job.count()), "{}", job.count());
+}
+
+/// The draft times the frames it plays (Water fixes R1): a whole second after the warm ones, at
+/// the body's cell; a new body starts timing again.
+#[test]
+fn the_draft_times_its_frames() {
+    let reg = bpe_kit::registry();
+    let scene = chamber(&reg, "coarse");
+    let job = job(&scene, &reg, 500_000);
+    wait_for(&job, 5);
+    assert_eq!(job.pace(), None, "nothing timed yet");
+    wait_for(&job, 100);
+    let pace = job.pace().expect("a second timed");
+    assert_eq!((pace.cell, pace.seconds), (12.0, 1));
+    assert!(pace.worst_ms > 0.0 && pace.worst_ms.is_finite(), "{pace:?}");
+    assert!(pace.drops > 0 && pace.steps >= 1.0, "{pace:?}");
+    job.restart(setup(&chamber(&reg, "normal"), &reg), 500_000);
+    wait_for(&job, 5);
+    assert_eq!(job.pace(), None, "a new body times again");
 }
 
 #[test]

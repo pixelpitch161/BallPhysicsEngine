@@ -45,6 +45,11 @@ pub(super) enum P {
     DeepDown,
     DeepUp,
     DeepPush,
+    AirOpenInit,
+    AirOpenJoin,
+    AirOpenJump,
+    AirOpenFlat,
+    AirOpenSeed,
     AirFind,
     AirSumA,
     AirSumB,
@@ -78,7 +83,9 @@ pub(super) enum P {
 /// liquids' weights differ); for moving parts (movers.wgsl) 32 the still field, 33 the parts' own grids,
 /// 34 the water's push on the driven parts (part 5b). The thick stages (thick.wgsl) keep each drop's
 /// gradient in 13, their speeds in 6 and their number in 9, free once a step's Finish has run. 35
-/// and 36 are uniforms (part 9a, tiles.wgsl): each tile's slot, and the live tiles.
+/// and 36 are uniforms (part 9a, tiles.wgsl): each tile's slot, and the live tiles. 37 joins the cells
+/// that are neither full nor solid into pieces and 38 holds each piece's box, for the air closed in by
+/// water (part R4, air.wgsl).
 pub(super) const ENTRIES: &[(&str, &[u32])] = &[
     ("cs_predict", &[0, 1, 2, 3, 4, 6, 7, 15, 16, 34]),
     ("cs_sum_a", &[0, 1, 7, 8, 9]),
@@ -104,7 +111,12 @@ pub(super) const ENTRIES: &[(&str, &[u32])] = &[
     ("cs_deep_down", &[0, 1, 21, 22, 35, 36]),
     ("cs_deep_up", &[0, 1, 21, 35, 36]),
     ("cs_deep_push", &[0, 1, 11, 14, 15, 21, 22, 23, 31, 34, 35, 36]),
-    ("cs_air_find", &[0, 1, 8, 11, 15, 19, 20, 27, 35, 36]),
+    ("cs_air_open_init", &[0, 1, 15, 19, 20, 37, 38, 35, 36]),
+    ("cs_air_open_join", &[0, 1, 37, 35, 36]),
+    ("cs_air_open_jump", &[0, 1, 37, 35, 36]),
+    ("cs_air_open_flat", &[0, 1, 37, 38, 35, 36]),
+    ("cs_air_open_seed", &[0, 1, 15, 19, 20, 37, 38, 35, 36]),
+    ("cs_air_find", &[0, 1, 8, 11, 15, 19, 20, 27, 37, 35, 36]),
     ("cs_air_sum_a", &[0, 1, 27, 28, 35, 36]),
     ("cs_air_sum_b", &[0, 1, 28, 35, 36]),
     ("cs_air_dead", &[0, 1, 2, 3, 5, 8, 28, 35, 36]),
@@ -222,6 +234,8 @@ mod tests {
         assert_eq!(ENTRIES[P::DeepWalls as usize].0, "cs_deep_walls");
         assert_eq!(ENTRIES[P::DeepFresh as usize].0, "cs_deep_fresh");
         assert_eq!(ENTRIES[P::DeepPush as usize].0, "cs_deep_push");
+        assert_eq!(ENTRIES[P::AirOpenInit as usize].0, "cs_air_open_init");
+        assert_eq!(ENTRIES[P::AirOpenSeed as usize].0, "cs_air_open_seed");
         assert_eq!(ENTRIES[P::AirFind as usize].0, "cs_air_find");
         assert_eq!(ENTRIES[P::AirBorn as usize].0, "cs_air_born");
         assert_eq!(ENTRIES[P::Movers as usize].0, "cs_movers");

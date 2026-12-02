@@ -5,6 +5,7 @@
 
 mod aim_job;
 mod app;
+mod army_mode;
 mod audio_out;
 mod drops;
 mod eq_curve;

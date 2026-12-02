@@ -202,20 +202,39 @@ pub struct WaterSetup {
     pub print: u64,
     /// Draft or Final.
     pub detail: Detail,
+    /// The most drops a body of it holds (its pours stop there): [`DRAFT_MOST`] for a draft at its
+    /// own detail, [`FINAL_MOST`] for the final and for a draft at a cell Auto picked (it plays
+    /// live, and at the Final cell it must pour what the final pours).
+    pub most: u32,
     world: Keyed,
     /// The Course's Rock card.
     rock: Keyed,
 }
 
+/// The scene's Water card as it is at the start (its Draft and Final detail, its course).
+pub fn water_world(scene: &Scene, resolved: &Resolved) -> WaterWorld {
+    Keyed::of(scene, resolved, ThingId::ROOT, SlotId::Water).unwrap_or_default().card(0.0)
+}
+
 impl WaterSetup {
-    /// The scene's water at its Draft detail.
+    /// The scene's water at its Draft detail (Auto: 8 px, as Normal, where no editor picks it).
     pub fn of(scene: &Scene, resolved: &Resolved) -> WaterSetup {
-        WaterSetup::of_detail(scene, resolved, Detail::Draft)
+        WaterSetup::of_detail(scene, resolved, Detail::Draft, None)
     }
 
     /// The scene's water at its Final detail (Make final, part 8).
     pub fn final_of(scene: &Scene, resolved: &Resolved) -> WaterSetup {
-        WaterSetup::of_detail(scene, resolved, Detail::Final)
+        WaterSetup::of_detail(scene, resolved, Detail::Final, None)
+    }
+
+    /// The scene's draft at `cell` pixels a cell (Auto draft detail, Water fixes R1). At the Final
+    /// detail's cell it is the final's own setup ([`WaterSetup::final_of`], its print the take's),
+    /// so the draft's water is the final's.
+    pub fn draft_at(scene: &Scene, resolved: &Resolved, cell: f32) -> WaterSetup {
+        if cell.to_bits() == water_world(scene, resolved).final_detail.cell_px().to_bits() {
+            return WaterSetup::final_of(scene, resolved);
+        }
+        WaterSetup::of_detail(scene, resolved, Detail::Draft, Some(cell))
     }
 
     /// The same at `cell` pixels a cell (tests, and the measuring runs).
@@ -227,13 +246,18 @@ impl WaterSetup {
         self
     }
 
-    fn of_detail(scene: &Scene, resolved: &Resolved, detail: Detail) -> WaterSetup {
+    /// The scene's water at `detail`, at `cell` pixels a cell when given (else the detail's own).
+    fn of_detail(scene: &Scene, resolved: &Resolved, detail: Detail, cell: Option<f32>) -> WaterSetup {
         let world = Keyed::of(scene, resolved, ThingId::ROOT, SlotId::Water).unwrap_or_default();
         let w: WaterWorld = world.card(0.0);
-        let cell = match detail {
+        let most = match (detail, cell) {
+            (Detail::Draft, None) => DRAFT_MOST,
+            _ => FINAL_MOST,
+        };
+        let cell = cell.unwrap_or(match detail {
             Detail::Draft => w.draft_detail.cell_px(),
             Detail::Final => w.final_detail.cell_px(),
-        };
+        });
         let size = w.course_size();
         let course = course_of(scene).filter(|id| resolved.things.contains_key(id));
         let strokes = Arc::new(if course.is_some() { carving_of(scene) } else { Strokes::default() });
@@ -310,6 +334,9 @@ impl WaterSetup {
             Detail::Final => "final_detail",
         };
         world.hash_into(Some(&world_keys(detail_key)), &mut h);
+        // (The cell itself too, Auto's picks being one setting's value at many cells, and the most
+        // drops, where the pours stop.)
+        (cell.to_bits(), most).hash(&mut h);
         strokes.hash64().hash(&mut h);
         rock.hash_into(Some(&["wetting"]), &mut h);
         for l in &liquids {
@@ -353,6 +380,7 @@ impl WaterSetup {
             notes,
             print,
             detail,
+            most,
             world,
             rock,
         };

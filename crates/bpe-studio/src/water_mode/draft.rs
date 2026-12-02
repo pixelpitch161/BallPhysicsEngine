@@ -17,11 +17,15 @@ use std::time::Duration;
 use std::time::Instant;
 
 use bpe_gfx::wgpu;
-use bpe_kit::things::water::draft::WaterSetup;
+use bpe_kit::modules::water::{DraftDetail, FinalDetail};
+use bpe_kit::things::water::draft::{WaterSetup, water_world};
 use bpe_water::copies::Copies;
 use bpe_water::draw::{LookDraw, LookGpu, WetField};
 use bpe_water::follow::{FollowFrame, Summary};
 use bpe_water::{SolidField, Water, WaterGpu};
+
+use super::auto::AutoDetail;
+use super::pace::DraftPace;
 
 /// Frames between two restart copies (2 s).
 pub const COPY_EVERY: u32 = 120;
@@ -42,12 +46,45 @@ pub struct WaterRun {
     pub setup: Option<Arc<WaterSetup>>,
     pub job: Option<DraftJob>,
     pub picture: super::picture::StagePicture,
+    /// Auto draft detail's pick, and what it knows of the card (Water fixes R1; kept when the
+    /// draft stops).
+    pub auto: AutoDetail,
+    /// A pace the tests set in place of the thread's (they have no graphics card).
+    #[cfg(test)]
+    pub pretend_pace: Option<DraftPace>,
 }
 
 impl WaterRun {
-    /// The setup for `scene`: `None` for a Balls scene.
-    pub fn setup_of(scene: &bpe_core::Scene, resolved: &bpe_core::Resolved) -> Option<WaterSetup> {
-        (scene.sim == bpe_core::SimKind::Water).then(|| WaterSetup::of(scene, resolved))
+    /// The setup for `scene`: `None` for a Balls scene. At Auto draft detail, at the cell Auto
+    /// picked (the final's own setup at the Final detail's cell).
+    pub fn setup_of(&self, scene: &bpe_core::Scene, resolved: &bpe_core::Resolved) -> Option<WaterSetup> {
+        (scene.sim == bpe_core::SimKind::Water).then(|| {
+            let w = water_world(scene, resolved);
+            match w.draft_detail {
+                DraftDetail::Auto => WaterSetup::draft_at(scene, resolved, self.auto.cell(w.final_detail)),
+                _ => WaterSetup::of(scene, resolved),
+            }
+        })
+    }
+
+    /// How long the draft's frames took, once a whole second of them is timed.
+    pub fn pace(&self) -> Option<DraftPace> {
+        #[cfg(test)]
+        if self.pretend_pace.is_some() {
+            return self.pretend_pace;
+        }
+        self.job.as_ref().and_then(DraftJob::pace)
+    }
+
+    /// Whether the draft is too big for the card at its cell, so no water plays.
+    pub fn too_big(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.too_big() && !job.busy())
+    }
+
+    /// Whether `scene` is a Water scene at Auto draft detail, and its Final detail.
+    pub fn auto_of(scene: &bpe_core::Scene, resolved: &bpe_core::Resolved) -> Option<FinalDetail> {
+        let w = (scene.sim == bpe_core::SimKind::Water).then(|| water_world(scene, resolved))?;
+        (w.draft_detail == DraftDetail::Auto).then_some(w.final_detail)
     }
 
     /// Whether `new` plays other water than the setup held.
@@ -80,13 +117,14 @@ impl WaterRun {
                     self.job = None;
                 }
                 if let Some(job) = &self.job {
-                    job.restart(setup.clone());
+                    job.restart(setup.clone(), setup.most);
                 }
                 self.setup = Some(setup);
             }
             None => {
                 self.picture.free(render);
-                *self = WaterRun::default();
+                let auto = std::mem::take(&mut self.auto);
+                *self = WaterRun { auto, ..WaterRun::default() };
             }
         }
     }
@@ -96,12 +134,7 @@ impl WaterRun {
         if self.job.is_none()
             && let Some(setup) = &self.setup
         {
-            self.job = DraftJob::start(
-                &render.device,
-                &render.queue,
-                setup.clone(),
-                bpe_kit::things::water::draft::DRAFT_MOST,
-            );
+            self.job = DraftJob::start(&render.device, &render.queue, setup.clone(), setup.most);
         }
     }
 }
@@ -120,12 +153,16 @@ pub struct Live {
     pub generation: u64,
 }
 
+/// A setup asked for, with the most drops its body holds.
+type Asked = (Arc<WaterSetup>, u32);
+
 /// What the thread and the editor share.
 struct Shared {
     target: AtomicU32,
     stop: AtomicBool,
-    /// The newest setup asked for, and how many have been asked for (counted under its lock).
-    pending: Mutex<(Option<Arc<WaterSetup>>, u64)>,
+    /// The newest setup asked for with the most drops its body holds, and how many have been asked
+    /// for (counted under its lock).
+    pending: Mutex<(Option<Asked>, u64)>,
     /// How many setups asked for the body is built from.
     built: AtomicU64,
     /// The print of the setup the body plays.
@@ -145,6 +182,8 @@ struct Shared {
     /// What the camera follows at the end of each frame the body has played (part 9c), and the
     /// body's generation they are of.
     follow: Mutex<(u64, Vec<FollowFrame>)>,
+    /// How long the body's frames took, once a whole second is timed (Water fixes R1).
+    pace: Mutex<Option<DraftPace>>,
 }
 
 /// The water draft's thread.
@@ -161,7 +200,7 @@ impl DraftJob {
         let shared = Arc::new(Shared {
             target: AtomicU32::new(0),
             stop: AtomicBool::new(false),
-            pending: Mutex::new((Some(setup), 1)),
+            pending: Mutex::new((Some((setup, most)), 1)),
             built: AtomicU64::new(0),
             plays: AtomicU64::new(0),
             live: Mutex::new(None),
@@ -173,6 +212,7 @@ impl DraftJob {
             failed: AtomicBool::new(false),
             too_big: AtomicBool::new(false),
             follow: Mutex::new((0, Vec::new())),
+            pace: Mutex::new(None),
         });
         let (device, queue, theirs) = (device.clone(), queue.clone(), shared.clone());
         let handle = std::thread::Builder::new()
@@ -188,12 +228,23 @@ impl DraftJob {
                     most,
                     generation: 0,
                     summary: None,
+                    pace: DraftPace::default(),
+                    last_end: None,
                 };
                 while !theirs.stop.load(Ordering::Relaxed) {
-                    if run.work(&theirs) {
-                        theirs.let_the_stage_in();
-                    } else {
-                        std::thread::park_timeout(Duration::from_millis(100));
+                    match run.work(&theirs) {
+                        Worked::Nothing => {
+                            run.last_end = None;
+                            std::thread::park_timeout(Duration::from_millis(100));
+                        }
+                        Worked::Other => {
+                            run.last_end = None;
+                            theirs.let_the_stage_in();
+                        }
+                        Worked::Frame(timing) => {
+                            run.time(&theirs, timing);
+                            theirs.let_the_stage_in();
+                        }
                     }
                 }
             })
@@ -201,13 +252,19 @@ impl DraftJob {
         Some(DraftJob { shared, thread: Some(handle) })
     }
 
-    /// Starts the draft over with `setup` (the newest one given wins).
-    pub fn restart(&self, setup: Arc<WaterSetup>) {
+    /// Starts the draft over with `setup`, its body holding at most `most` drops (the newest one
+    /// given wins).
+    pub fn restart(&self, setup: Arc<WaterSetup>, most: u32) {
         if let Ok(mut pending) = self.shared.pending.lock() {
-            pending.0 = Some(setup);
+            pending.0 = Some((setup, most));
             pending.1 += 1;
         }
         self.unpark();
+    }
+
+    /// How long the body's frames took, once a whole second of them is timed.
+    pub fn pace(&self) -> Option<DraftPace> {
+        self.shared.pace.lock().ok().and_then(|p| *p)
     }
 
     fn unpark(&self) {
@@ -337,6 +394,27 @@ impl Drop for FailGuard {
     }
 }
 
+/// What one piece of the thread's work was.
+enum Worked {
+    /// Nothing to do.
+    Nothing,
+    /// A new body, a step back or the last frames' follow maps.
+    Other,
+    /// A frame played.
+    Frame(FrameTiming),
+}
+
+/// What it takes to time a frame played: when it started, the submission to wait for when it
+/// came after a rest (`None`: right after the last frame, so the card's pace shows without
+/// waiting), its drops and steps, and whether it is timed at all (not a frame that kept a copy).
+struct FrameTiming {
+    started: Instant,
+    wait: Option<wgpu::SubmissionIndex>,
+    drops: u32,
+    steps: u32,
+    timed: bool,
+}
+
 /// The thread's own side.
 struct Run {
     water_gpu: Arc<WaterGpu>,
@@ -347,9 +425,35 @@ struct Run {
     generation: u64,
     /// The body's follow maps, summed (part 9c).
     summary: Option<Summary>,
+    /// How long the body's frames took (Water fixes R1), and when the last frame played ended
+    /// (`None` after anything but a frame).
+    pace: DraftPace,
+    last_end: Option<Instant>,
 }
 
 impl Run {
+    /// Times a frame played: waits for the card when it came after a rest (with the body's lock
+    /// let go, so the stage is never kept waiting by this), and shows each whole second to the
+    /// editor.
+    fn time(&mut self, shared: &Shared, frame: FrameTiming) {
+        if let Some(index) = frame.wait {
+            let wait = wgpu::PollType::Wait { submission_index: Some(index), timeout: None };
+            let _ = self.water_gpu.device().poll(wait);
+        }
+        if !frame.timed {
+            self.last_end = None;
+            return;
+        }
+        let seconds = self.pace.seconds;
+        self.pace.record(frame.started.elapsed().as_secs_f32() * 1000.0, frame.drops, frame.steps);
+        if self.pace.seconds != seconds
+            && let Ok(mut pace) = shared.pace.lock()
+        {
+            *pace = self.pace.timed();
+        }
+        self.last_end = Some(Instant::now());
+    }
+
     /// Sums the follow maps `water` has handed out since the last time, and shows the new frames
     /// to the stage.
     fn sum_follow(&mut self, shared: &Shared, maps: Vec<bpe_water::follow::FollowMap>) {
@@ -367,20 +471,21 @@ impl Run {
         }
     }
 
-    /// Does one piece of work: a new body, a step back or a frame on. `false` when there is
-    /// nothing to do.
-    fn work(&mut self, shared: &Shared) -> bool {
+    /// Does one piece of work: a new body, a step back or a frame on.
+    fn work(&mut self, shared: &Shared) -> Worked {
         let pending = shared.pending.lock().ok().and_then(|mut p| p.0.take().map(|s| (s, p.1)));
-        if let Some((setup, asked)) = pending {
+        if let Some(((setup, most), asked)) = pending {
+            self.most = most;
             self.begin(shared, setup);
             shared.built.store(asked, Ordering::Release);
-            return true;
+            return Worked::Other;
         }
-        let Some(setup) = self.setup.clone() else { return false };
+        let Some(setup) = self.setup.clone() else { return Worked::Nothing };
         let target = shared.target.load(Ordering::Acquire);
-        let Ok(mut live) = shared.live.lock() else { return false };
-        let Some(live) = live.as_mut() else { return false };
+        let Ok(mut live) = shared.live.lock() else { return Worked::Nothing };
+        let Some(live) = live.as_mut() else { return Worked::Nothing };
         let at = live.water.frames();
+        let mut worked = Worked::Other;
         if target < at {
             self.copies.drop_after(target);
             match self.copies.newest_at_or_before(target) {
@@ -388,6 +493,9 @@ impl Run {
                 None => live.water = setup.start(self.water_gpu.clone(), &live.field, self.most),
             }
         } else if at < target {
+            // (Timed from the end of the last frame when it follows one at once: the card's pace.)
+            let started = self.last_end.unwrap_or_else(Instant::now);
+            let after_rest = self.last_end.is_none();
             // (As the final and the export play a frame: its moving parts where they are next, the
             // taps, rain and drains as the frame has them, none of the pours while the draft holds its
             // most liquid.)
@@ -398,27 +506,37 @@ impl Run {
             let maps = water.follow_maps();
             live.wet.mark(&live.water.drop_buffers(), now);
             let water = &mut live.water;
-            if now % COPY_EVERY == 0 && !self.copies.has(now) {
+            let (drops, steps) = (water.liquid(), water.steps_last_frame());
+            // (After a rest, the card's own time for the frame: an empty submission after it.)
+            let wait = after_rest.then(|| self.water_gpu.queue().submit(std::iter::empty()));
+            let copied = now % COPY_EVERY == 0 && !self.copies.has(now);
+            if copied {
                 let size = copy_size(water);
                 self.copies.keep(now, size, water.copy());
                 self.copies.prune(COPIES_MOST);
             }
             self.sum_follow(shared, maps);
+            worked = Worked::Frame(FrameTiming { started, wait, drops, steps, timed: !copied });
         } else if self.summary.as_ref().is_some_and(|s| (s.frames().len() as u32) < at) {
             // (At the playhead: the last frames' follow maps, so the shot there is the water's.)
             let maps = live.water.finish_reports();
             self.sum_follow(shared, maps);
         } else {
-            return false;
+            return Worked::Nothing;
         }
         shared.reached.store(live.water.frames(), Ordering::Release);
         shared.count.store(live.water.liquid(), Ordering::Release);
         shared.full.store(live.water.liquid() >= self.most, Ordering::Release);
-        true
+        worked
     }
 
     /// A new body for `setup`, built with the body's lock let go, then swapped in.
     fn begin(&mut self, shared: &Shared, setup: Arc<WaterSetup>) {
+        self.pace = DraftPace::new(setup.cell);
+        self.last_end = None;
+        if let Ok(mut pace) = shared.pace.lock() {
+            *pace = None;
+        }
         let field = setup.field();
         // (A course too big for the card at the draft's detail plays nothing and says so.)
         let too_big = bpe_water::too_big(&self.water_gpu.device().limits(), &field.layout).is_some();

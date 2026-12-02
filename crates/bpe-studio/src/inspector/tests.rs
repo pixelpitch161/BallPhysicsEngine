@@ -1822,3 +1822,99 @@ fn a_piece_made_driven_takes_its_kinds_ready_settings() {
     assert!(edits::apply(&mut scene, &reg, &mut inspector, (gate, &[gate, bucket]), (0.0, None), driven()));
     assert_eq!(scene.things[&bucket].slots[&SlotId::Moves].params.get("catches"), None, "Catches stays off");
 }
+
+/// A Water scene with a Lamp at the middle (and a room carved round it when `room`), and the Lamp.
+fn lamp_scene(room: bool) -> (Scene, ThingId) {
+    use bpe_kit::things::water::{LAMP, course_of, new_water_scene};
+    let reg = bpe_kit::registry();
+    let mut scene = new_water_scene(&reg, "");
+    let lamp = bpe_kit::add_thing(&mut scene, &reg, LAMP, ThingId::ROOT).unwrap();
+    if room {
+        let course = course_of(&scene).unwrap();
+        let dot = bpe_core::Stroke { points: vec![[0.0, 0.0]], size: 400.0, strength: 1.0, ..Default::default() };
+        let card = scene.things.get_mut(&course).unwrap().slots.get_mut(&SlotId::Form).unwrap();
+        card.params.set("carved", Value::Strokes(bpe_core::Strokes { list: vec![dot] }));
+    }
+    (scene, lamp)
+}
+
+#[test]
+fn a_lamp_in_rock_says_it_lights_nothing() {
+    let (scene, lamp) = lamp_scene(false);
+    assert!(shown(&harness_of(scene, Some(lamp)), water_lamp::IN_ROCK), "all rock round it");
+    let (scene, lamp) = lamp_scene(true);
+    assert!(!shown(&harness_of(scene, Some(lamp)), water_lamp::IN_ROCK), "in the room");
+}
+
+#[test]
+fn dim_the_room_dims_it_only_when_pressed() {
+    let (mut scene, lamp) = lamp_scene(true);
+    let reg = bpe_kit::registry();
+    let second = bpe_kit::add_thing(&mut scene, &reg, bpe_kit::things::water::LAMP, ThingId::ROOT).unwrap();
+    let ambient = |h: &Harness<'_, State>| {
+        let card = &h.state().resolved.things[&ThingId::ROOT].slots[&SlotId::WaterLight].params;
+        bpe_kit::modules::water::WaterLightCard::from_params(card).ambient
+    };
+    // Only on the scene's first lamp.
+    let h = harness_of(scene.clone(), Some(second));
+    assert!(!shown(&h, water_lamp::DIM_THE_ROOM));
+    let mut h = harness_of(scene, Some(lamp));
+    assert!(shown(&h, water_lamp::FULLY_LIT) && shown(&h, water_lamp::DIM_THE_ROOM));
+    assert_eq!(ambient(&h), 1.0, "nothing changes until it is pressed");
+    h.get_by_label(water_lamp::DIM_THE_ROOM).click();
+    h.run();
+    assert_eq!(ambient(&h), 0.25);
+    assert!(h.state().inspector.own_step, "an undo step of its own");
+    assert!(!shown(&h, water_lamp::DIM_THE_ROOM), "the room is dim now");
+}
+
+#[test]
+fn a_water_lamp_has_no_rotation() {
+    let h = water_harness(Some(bpe_kit::things::water::LAMP));
+    assert!(shown(&h, "Aim"), "its Lamp card");
+    assert!(!shown(&h, "Rotation"), "it is pointed by its Aim");
+}
+
+/// A new Army scene with one Blue spearmen squad, and what is selected (`None`: the squad).
+fn army_harness(root: bool) -> Harness<'static, State> {
+    let reg = bpe_kit::registry();
+    let mut scene = bpe_kit::things::army::new_army_scene(&reg, "");
+    let squad = bpe_kit::things::army::add_squad(
+        &mut scene,
+        &reg,
+        bpe_army::Side::Blue,
+        bpe_army::Kind::Spearmen,
+        9,
+        3,
+        Vec2::ZERO,
+    )
+    .unwrap();
+    harness_of(scene, Some(if root { ThingId::ROOT } else { squad }))
+}
+
+#[test]
+fn the_inspector_shows_only_what_an_army_scene_has() {
+    // A squad: its place, and its Squad card, which stays.
+    let h = army_harness(false);
+    for row in ["Position", "Squad", "Side", "Kind", "Wide", "Deep"] {
+        assert!(shown(&h, row), "{row} shows");
+    }
+    for row in ["Rotation", "Attach", "Stick to screen", "Z-order", "Remove Squad", "Look", "Motion"] {
+        assert!(!shown(&h, row), "{row} is not a squad's");
+    }
+    // The scene: the video, the picture and the battle, which stays.
+    let mut h = army_harness(true);
+    for card in ["Video", "Picture", "Battle", "Luck", "Squads can run away"] {
+        assert!(shown(&h, card), "{card} shows");
+    }
+    for card in ["Sound", "World", "Background", "Grade", "Remove Battle", "Open in Grade mode"] {
+        assert!(!shown(&h, card), "{card} is not an Army scene's");
+    }
+    // Nothing in it is keyed: the battle plays out on its own.
+    menu_of(&mut h, "Bloom");
+    assert!(h.query_by_label("Copy Value").is_some(), "the menu is open");
+    assert!(h.query_by_label("Create Keyframe").is_none_or(|n| n.accesskit_node().is_disabled()));
+    let def = bpe_kit::SceneSettings::defs().iter().find(|d| d.key == "bloom").unwrap();
+    let scene = &h.state().scene;
+    assert!(!mark_for(scene, def, &Address::own(ThingId::ROOT, "bloom")).can_key);
+}

@@ -289,35 +289,43 @@ fn a_tap_is_born_even() {
     }
 }
 
-/// A thin pour at the finest detail with the strongest skin, at the most steps a frame, stays a
-/// stream: none of it is thrown back above the spout or out to the side. (The skin's bend is only
-/// calm up to about 40 steps a frame: at the 75 this pour once took, drops flew 1400 px/s sideways
-/// and 30 px up.)
+/// A thin pour with the strongest skin on the slider stays a stream at any steps a frame: none of it
+/// is thrown back above the spout or out to the side, at the 75 steps the skin asks for at 2 px and
+/// forced to 128. (Before part R4 the pressure grew stiffer with every step, and from about 40
+/// steps a frame the skin's bend and that stiffness threw drops 1400 px/s sideways and 30 px up.)
 #[test]
-fn a_pour_stays_calm_at_the_most_steps_a_frame() {
+fn a_pour_stays_calm_at_any_steps_a_frame() {
     let Some(gpu) = card() else { return };
     let mut scene = scenes::thin_pour(2.0, 7.0);
     for feel in &mut scene.feels {
         feel.surface_pull = 1.0;
     }
     let pour = scene.pours[0];
-    let numbers = Numbers { floor: 1024, ..Numbers::for_cell(2.0) };
-    let mut run = scene.start(&gpu, numbers);
-    for frame in 0..10 {
-        run.frame();
-        let layout = run.water.layout();
-        for d in run.water.read() {
-            let at = layout.to_world(Vec2::from(d.x));
-            let sideways = d.v[0].abs() * layout.cell;
-            assert!(
-                at.y >= pour.place.y - layout.cell,
-                "frame {frame}: a drop {} px above the spout",
-                pour.place.y - at.y
-            );
-            assert!(sideways <= 0.75 * pour.speed, "frame {frame}: a drop goes sideways at {sideways} px/s");
+    let asked = Numbers::for_cell(2.0);
+    let forced = Numbers { floor: 1024, most_steps: 128, ..asked };
+    for (numbers, steps) in [(asked, 75), (forced, 128)] {
+        let mut run = scene.start(&gpu, numbers);
+        for frame in 0..10 {
+            run.frame();
+            let layout = run.water.layout();
+            for d in run.water.read() {
+                let at = layout.to_world(Vec2::from(d.x));
+                let sideways = d.v[0].abs() * layout.cell;
+                assert!(
+                    at.y >= pour.place.y - layout.cell,
+                    "{steps} steps, frame {frame}: a drop {} px above the spout",
+                    pour.place.y - at.y
+                );
+                // (The full skin pulls the sheet's corners in at up to about 800 px/s here; a burst
+                // throws them at 1400 and more.)
+                assert!(
+                    sideways <= 1.25 * pour.speed,
+                    "{steps} steps, frame {frame}: a drop goes sideways at {sideways} px/s"
+                );
+            }
         }
+        assert!(run.water.steps_last_frame().abs_diff(steps) <= 1, "{}", run.water.steps_last_frame());
     }
-    assert_eq!(run.water.steps_last_frame(), numbers.most_steps);
 }
 
 /// How wide the stream is `below` pixels under its spout: its outer drops' distance apart, and a

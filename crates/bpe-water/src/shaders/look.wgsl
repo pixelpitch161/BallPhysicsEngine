@@ -69,12 +69,17 @@ struct MaterialL {
 };
 
 struct LampL {
-    // world place, kind (0 Spot, 1 Strip, 2 Sun), Shadows (0 or 1)
+    // world place, kind (0 Spot, 1 Strip, 2 Sun, 3 Point), Shadows (0 or 1)
     place: vec4<f32>,
     // linear Colour times Brightness, Softness
     colour: vec4<f32>,
     // the way it shines (unit), half its Spread (radians; π or more: all round), Length (world px)
     aim: vec4<f32>,
+    // Reach (world px), Falloff (0 Gentle, 1 Real, 2 Soft, 3 Linear, 4 None), Cone edge (radians),
+    // Shadow strength
+    more: vec4<f32>,
+    // linear Shadow colour, 0
+    shade: vec4<f32>,
 };
 
 struct LU {
@@ -98,6 +103,10 @@ struct LU {
     // water seconds, the largest Ripples, the paper's largest Depth (world px), the water frame
     // drawn for the wet marks (below 0: none)
     time: vec4<f32>,
+    // the box a Sun's light comes into (the shot, within the course): lo, hi
+    sun: vec4<f32>,
+    // linear Ambient colour times Ambient, 0
+    ambient: vec4<f32>,
     liquids: array<LiquidL, 16>,
     lamps: array<LampL, 16>,
     // by owner: 0 the rock, 1 to 64 the pieces and walls
@@ -171,6 +180,15 @@ const ETA: f32 = 1.33;
 const SHADOW_REACH: f32 = 44.0;
 // The nearest a caustic's focusing reads 1 / |1 - t / f| at: its brightest is 1 over it.
 const CAUSTIC_NEAREST: f32 = 1.0 / 6.0;
+// The curvature (1 / world px) under which a surface counts as straight when the lamp's blur washes
+// its caustic (`caustic_at`'s `kept`): a lens this weak focuses about 1000 px down.
+const KEPT_FLOOR: f32 = 0.004;
+// How much the drops' own grain moves the surface's curve read finely (1 / world px): a finer read
+// that differs from the blurred one by less is no lens of its own (`lens_curve`).
+const GRAIN_CURVE: f32 = 0.004;
+// The coarsest the lens's fine read gets (world px): as fine as the blur down to 12 px, never coarser
+// than this, so a lump keeps its strength as a lens however deep the point under it.
+const LENS_READ: f32 = 24.0;
 // The liquid's surface in the coarse amount (the node fields' level 1).
 const COARSE_LEVEL: f32 = 0.5;
 // How far from a point in the air its lamp's light may go into the liquid and still focus on it
@@ -652,10 +670,8 @@ fn glass_at(p: vec2<f32>) -> bool {
     return material_kind(owner_at(p)) == 1u;
 }
 
-// How far from `p` along `way` (unit) to the course's edge.
-fn to_edge(p: vec2<f32>, way: vec2<f32>) -> f32 {
-    let lo = lu.course.xy;
-    let hi = lu.course.zw;
+// How far from `p` along `way` (unit) to the edge of the box `lo` to `hi`.
+fn to_box(p: vec2<f32>, way: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>) -> f32 {
     var t = 1e9;
     if way.x > 1e-6 {
         t = min(t, (hi.x - p.x) / way.x);
@@ -689,13 +705,13 @@ fn surface_bend(q: vec2<f32>, k: i32) -> vec3<f32> {
     return vec3<f32>(kappa, -vec2<f32>(ax, ay) / sqrt(g2));
 }
 
-// The surface's curvature at `q` (with the ripples on a surface that faces up or down) and its
-// outward way, read from the amount at the level a blur of `blur` world px spans, at least level 1,
-// mixed between the two nearest levels, so the drops' grain and a deep point's wide view of the
-// surface neither speckle it nor step it. (Never finer than 12 world px: the drops' own jagged
-// outline is no lens.)
-fn bend_at(q: vec2<f32>, blur: f32) -> vec3<f32> {
-    let level = clamp(log2(max(blur, 12.0) / u.grid.z), 1.0, 4.0);
+// The surface's curvature at `q` (with the ripples on a surface that faces up or down, seen blurred
+// over `blur` world px) and its outward way, read from the amount at the level a blur of `read` world
+// px spans, at least level 1, mixed between the two nearest levels, so the drops' grain and a deep
+// point's wide view of the surface neither speckle it nor step it. (Never finer than 12 world px: the
+// drops' own jagged outline is no lens.)
+fn bend_at(q: vec2<f32>, read: f32, blur: f32) -> vec3<f32> {
+    let level = clamp(log2(max(read, 12.0) / u.grid.z), 1.0, 4.0);
     var b = vec3<f32>(0.0);
     for (var k = 1; k <= 4; k++) {
         let w = level_share(level, k);
@@ -714,27 +730,58 @@ fn focus_sum(x: f32) -> f32 {
     return sign(x) * select(a, 1.0 + log(a), a > 1.0);
 }
 
+// The lens's curve from the surface's curve read finely (`fine`) and as the lamp's blur sees it
+// (`wide`): the blurred one, moved toward the fine one by as much as they differ past the drops' grain.
+fn lens_curve(fine: f32, wide: f32) -> f32 {
+    let d = fine - wide;
+    return wide + sign(d) * max(abs(d) - GRAIN_CURVE, 0.0);
+}
+
 // How much the surface crossed at `q` focuses light `t` px under it, seen blurred over `blur` px,
 // the light coming in along `towards` reversed, as the light texel of `texel` world px sees it.
 fn caustic_at(q: vec2<f32>, t: f32, blur: f32, towards: vec2<f32>, texel: f32) -> f32 {
-    let here = bend_at(q, blur);
-    let n = here.yz;
+    // The lens is the surface's own curve read finely (as the blur, 12 to 24 world px), moved toward
+    // the curve the lamp's blur sees where the two differ by less than the drops' own grain. Read only
+    // as blurred, a small lump is a weaker lens with a longer focus, and every depth under it found
+    // itself near a focus (a bright curtain down to the floor); read at 12 px at every depth, the
+    // grain beaded the deep lines under a wave, whose focus a small change of curve moves far. The
+    // lamp's size, seen over `blur`, also washes the caustic out by the share of the curve that
+    // survives the blur: a wave wider than the blur keeps it; a lump focuses just under itself and
+    // fades past its focus.
+    let read = clamp(blur, 12.0, LENS_READ);
+    let fine = bend_at(q, read, blur);
+    let wide = bend_at(q, blur, blur).x;
+    let n = fine.yz;
+    let here = lens_curve(fine.x, wide);
     // A curved surface focuses as a lens: 1 / |1 - t / f|, f = η / ((η - 1) κ). Its bright lines are
     // much thinner than a light texel where they come to a focus, so the texel takes the focusing
     // over all of itself (from the curvature a texel along the surface, and its own depth across
     // it), not at its middle alone: a line read at texel middles only beads where it slants across
     // them.
-    let along = bend_at(q + vec2<f32>(-n.y, n.x) * texel, blur).x;
+    let next = q + vec2<f32>(-n.y, n.x) * texel;
+    let along = lens_curve(bend_at(next, read, blur).x, bend_at(next, blur, blur).x);
     let lens = (ETA - 1.0) / ETA;
-    let x = 1.0 - t * here.x * lens;
-    let spans = lens * (texel * abs(here.x) + t * abs(along - here.x));
+    let x = 1.0 - t * here * lens;
+    let spans = lens * (texel * abs(here) + t * abs(along - here));
     var c = 1.0 / max(abs(x), CAUSTIC_NEAREST);
     if spans > 1e-4 {
         c = (focus_sum(x + 0.5 * spans) - focus_sum(x - 0.5 * spans)) / spans;
     }
-    // Light grazing the surface is mostly thrown off it, and what gets in isn't focused.
+    // (Of the two curves' sizes, evened out where the surface is nearly straight: there the two reads
+    // cross zero at slightly different places, and their bare ratio flickered from texel to texel.)
+    let kept = clamp((abs(wide) + KEPT_FLOOR) / (abs(here) + KEPT_FLOOR), 0.0, 1.0);
+    // Light grazing the surface is mostly thrown off it, and what gets in isn't focused. Within the
+    // blur of a solid the amount's edge is the solid's (its coarse levels count it empty), not the
+    // water's curve: no lens.
     let facing = smoothstep(0.15, 0.5, abs(dot(n, towards)));
-    return clamp(mix(1.0, c, lu.light.z * facing), 0.0, 8.0);
+    // (The curve's reads reach two of its level's texels each way: as far as twice the blur.)
+    let near = 2.0 * max(blur, 12.0);
+    let wall = smoothstep(0.5 * near, near, field_at(q));
+    // A churned surface (its speeds spread, as where a film or a pour meets a pool) is no steady
+    // lens: its lumps come and go faster than they focus, so what reaches under it is the light's
+    // mean, not a bright line held still under the churn.
+    let calm = 1.0 - smoothstep(0.5 * FOAM_CHURN.x, FOAM_CHURN.x, churn_at(q, 2.0 * FOAM_REACH).spread);
+    return clamp(mix(1.0, c, lu.light.z * facing * kept * wall * calm), 0.0, 8.0);
 }
 
 // The amount's level the light finds the surface it comes in through on: about 12 world px, so a
@@ -763,51 +810,83 @@ struct LampLight {
     free: vec3<f32>,
 };
 
-// Lamp `n`'s light at world point `p` (the march's least step `texel`).
-fn lamp_light(n: u32, p: vec2<f32>, texel: f32) -> LampLight {
-    let lamp = lu.lamps[n];
-    let kind = u32(lamp.place.z + 0.5);
-    let aim = lamp.aim.xy;
-    let softness = lamp.colour.w;
-    var towards = vec2<f32>(0.0, -1.0);
-    var dist = 0.0;
-    var shine = 1.0;
-    var k_soft = mix(32.0, 2.0, softness);
+// How much of its light lamp `lamp` gives `dist` world px from it (its Reach and Falloff).
+fn falloff_at(lamp: LampL, dist: f32) -> f32 {
+    let reach = max(lamp.more.x, 1.0);
+    let kind = u32(lamp.more.y + 0.5);
+    if kind == 0u {
+        return reach / (reach + dist);
+    }
+    let x = dist / reach;
+    if x >= 1.0 {
+        return 0.0;
+    }
+    if kind == 1u {
+        let w = 1.0 - x * x * x * x;
+        return w * w / (1.0 + 16.0 * x * x);
+    }
     if kind == 2u {
-        // Sun: from far away against its aim, to the course's edge.
-        towards = -aim;
-        dist = to_edge(p, towards);
-    } else if kind == 1u {
-        // Strip: the nearest point of its line, shining to its aim's side.
-        let across = vec2<f32>(-aim.y, aim.x);
-        let half_len = 0.5 * lamp.aim.w;
-        let s = clamp(dot(p - lamp.place.xy, across), -half_len, half_len);
-        let d = lamp.place.xy + across * s - p;
-        dist = length(d);
-        towards = select(-aim, d / max(dist, 1e-6), dist > 1e-3);
-        let facing = dot(-towards, aim);
-        shine = smoothstep(-0.05, 0.05 + 0.6 * softness, facing) * REACH / (REACH + dist);
-        k_soft = k_soft / (1.0 + 0.5 * lamp.aim.w / max(dist, 1.0));
-    } else {
-        // Spot: a cone round its aim.
-        let d = lamp.place.xy - p;
-        dist = length(d);
-        towards = select(-aim, d / max(dist, 1e-6), dist > 1e-3);
-        let half_angle = lamp.aim.z;
-        if half_angle < PI {
-            let angle = acos(clamp(dot(-towards, aim), -1.0, 1.0));
-            let edge = max(radians(2.0), softness * half_angle);
-            shine = 1.0 - smoothstep(half_angle - 0.5 * edge, half_angle + 0.5 * edge, angle);
+        let w = 1.0 - x * x;
+        return w * w;
+    }
+    if kind == 3u {
+        return 1.0 - x;
+    }
+    return 1.0;
+}
+
+// Where a Sun's light, coming in from the edge of its box `dist` world px from `p` along `towards`,
+// first comes out of the course's rock into open space (its distance from `p`): the rock it meets at
+// the box's edge is the course's own roof, which it comes in through. A Piece or Wall ends the walk
+// (they cast its shadows), and so does open space.
+fn sun_way_in(p: vec2<f32>, towards: vec2<f32>, dist: f32, texel: f32) -> f32 {
+    var back = 0.0;
+    for (var i = 0; i < MOST_STEPS; i++) {
+        if back >= dist {
+            break;
         }
-        shine *= REACH / (REACH + dist);
+        let q = p + towards * (dist - back);
+        let d = field_at(q);
+        if d >= 0.0 || owner_at(q) != 0u {
+            break;
+        }
+        back += max(-d, texel);
     }
-    var out: LampLight;
-    out.light = vec3<f32>(0.0);
-    out.free = vec3<f32>(0.0);
-    if shine <= 1e-4 || luma(lamp.colour.rgb) <= 0.0 {
-        return out;
+    return max(dist - back, 0.0);
+}
+
+// How far toward the Sun from the face of the rock nearest a point the rock must go on for its light
+// to come through it (world px): a ledge thinner than this still casts a soft edge.
+const SUN_THROUGH: f32 = 64.0;
+
+// Whether the solid nearest `q` (`d` from it) is the course's rock that a Sun's light comes in
+// through (`sun_way_in`): rock that goes on toward the Sun (`towards`). Such rock, beside the ray or
+// the face it came out of, casts no soft edge: the light just beside the ray comes through it too.
+// (A Piece, a Wall or a thin ledge of rock in the open still does.)
+fn sun_comes_through(q: vec2<f32>, d: f32, towards: vec2<f32>) -> bool {
+    let face = q - field_normal(q) * d;
+    if owner_at(face) != 0u {
+        return false;
     }
-    let shadows = lamp.place.w > 0.5;
+    let on = face + towards * SUN_THROUGH;
+    return field_at(on) < 0.0 && owner_at(on) == 0u;
+}
+
+// What one ray from a point to a lamp meets: what the solids leave of the light (`vis`), glass's
+// tint, how deep the liquid is for the light (`tau`) and the caustic of the surface it came into the
+// liquid through.
+struct Ray {
+    vis: f32,
+    tint: vec3<f32>,
+    tau: vec3<f32>,
+    caustic: f32,
+};
+
+// The march from `p` along `towards` (unit) for `dist` world px (its least step `texel`): shadows
+// soft by `k_soft` (when `shadows`), the liquid's light taken away, and the caustic of the surface
+// it came in through, seen blurred by the lamp's size `seen` (radians). `sun`: a Sun's light, which the
+// course's rock it comes through casts no soft edge on (`sun_comes_through`).
+fn march(p: vec2<f32>, towards: vec2<f32>, dist: f32, texel: f32, shadows: bool, k_soft: f32, seen: f32, sun: bool) -> Ray {
     var vis = 1.0;
     var tau = vec3<f32>(0.0);
     var tint = vec3<f32>(1.0);
@@ -818,9 +897,8 @@ fn lamp_light(n: u32, p: vec2<f32>, texel: f32) -> LampLight {
     // How far along the march it first went into the liquid (0: the point is in it).
     var t_in = 0.0;
     var surface = false;
-    // How wide the lamp looks from a point (radians): a deep point sees the surface's caustics blurred
-    // over this times its depth.
-    let seen = 0.02 + 0.2 * softness;
+    // A drop's lump: what one drop can cover of the light that crosses it (world px).
+    let lump = 0.5 * u.grid.z;
     var t = 0.5 * texel;
     var last_t = 0.0;
     for (var step_n = 0; step_n < MOST_STEPS; step_n++) {
@@ -843,9 +921,9 @@ fn lamp_light(n: u32, p: vec2<f32>, texel: f32) -> LampLight {
             } else {
                 // (Never softer than the field's reach allows: past SHADOW_REACH it says only
                 // "far", and a penumbra cut off there would end in a hard edge. Glass, which the light
-                // goes through, casts no soft edge.)
+                // goes through, casts no soft edge; nor does the rock a Sun's light came out of.)
                 let soft = max(k_soft * d / t, d / SHADOW_REACH);
-                if soft < vis && !glass_at(q) {
+                if soft < vis && !glass_at(q) && !(sun && sun_comes_through(q, d, towards)) {
                     vis = soft;
                 }
                 stride = max(d, texel);
@@ -857,16 +935,25 @@ fn lamp_light(n: u32, p: vec2<f32>, texel: f32) -> LampLight {
         let any_here = density_at(q, 4).a > 0.0;
         if any_here {
             let s = max(texel, 0.04 * t);
-            // (Level 1 at least: the drops' own grain would speckle the light texel by texel.)
-            let level = clamp(log2(max(s / u.grid.z, 1.0)), 1.0, 5.0);
-            var sigma = vec3<f32>(0.0);
+            // (Level 1 at least: the drops' own grain would speckle the light texel by texel. Coarser
+            // as the lamp's size spreads its shadows: a drop's shadow softens away from it as a
+            // solid's does.)
+            let level = clamp(log2(max(max(s, t / k_soft) / u.grid.z, 1.0)), 1.0, 5.0);
+            var dens = vec4<f32>(0.0);
             for (var k = 1; k <= 5; k++) {
                 let w = level_share(level, k);
                 if w > 0.0 {
-                    sigma += w * density_at(q, k).rgb;
+                    dens += w * density_at(q, k);
                 }
             }
-            tau += sigma * s;
+            // A lump of liquid takes at most what it covers of the light crossing it: a few lone
+            // drops of an opaque liquid cast a faint shadow, not a black line, while a body of it
+            // (its amount near 1) takes it all. (Clear liquids are the same either way.)
+            if dens.a > 1e-6 {
+                let sigma = dens.rgb / dens.a;
+                let covers = (vec3<f32>(1.0) - exp(-sigma * lump)) / lump;
+                tau += dens.a * mix(covers, sigma, smoothstep(0.25, 0.75, dens.a)) * s;
+            }
             stride = min(stride, s);
         } else {
             // (Half a coarse texel at a time, a whole one where the level above is empty too: a far
@@ -893,9 +980,94 @@ fn lamp_light(n: u32, p: vec2<f32>, texel: f32) -> LampLight {
         last_t = t;
         t += stride;
     }
-    let free = lamp.colour.rgb * shine * clamp(vis, 0.0, 1.0) * tint;
-    out.light = free * exp(-tau) * caustic;
-    out.free = free;
+    var out: Ray;
+    out.vis = clamp(vis, 0.0, 1.0);
+    out.tint = tint;
+    out.tau = tau;
+    out.caustic = caustic;
+    return out;
+}
+
+// Lamp `n`'s light at world point `p` (the march's least step `texel`).
+fn lamp_light(n: u32, p: vec2<f32>, texel: f32) -> LampLight {
+    let lamp = lu.lamps[n];
+    let kind = u32(lamp.place.z + 0.5);
+    let aim = lamp.aim.xy;
+    let softness = lamp.colour.w;
+    var towards = vec2<f32>(0.0, -1.0);
+    var dist = 0.0;
+    var shine = 1.0;
+    let k_soft = mix(32.0, 2.0, softness);
+    // A Strip's shadows are marched from four points along it (its quarters' middles), so a block
+    // under it leaves a penumbra as wide as the strip; its light is its nearest point's, as before.
+    var rays = 1;
+    if kind == 2u {
+        // Sun: from far away against its aim, into its box (the shot) at the box's edge; a point
+        // outside the shot (the whole course on the stage, a light map's margin, the bounce map)
+        // from the course's edge, so its shadows still fall there.
+        towards = -aim;
+        let in_shot = all(p >= lu.sun.xy) && all(p <= lu.sun.zw);
+        let lo = select(lu.course.xy, lu.sun.xy, in_shot);
+        let hi = select(lu.course.zw, lu.sun.zw, in_shot);
+        dist = to_box(p, towards, lo, hi);
+    } else if kind == 1u {
+        // Strip: the nearest point of its line, shining to its aim's side.
+        let across = vec2<f32>(-aim.y, aim.x);
+        let half_len = 0.5 * lamp.aim.w;
+        let s = clamp(dot(p - lamp.place.xy, across), -half_len, half_len);
+        let d = lamp.place.xy + across * s - p;
+        dist = length(d);
+        towards = select(-aim, d / max(dist, 1e-6), dist > 1e-3);
+        let facing = dot(-towards, aim);
+        shine = smoothstep(-0.05, 0.05 + 0.6 * softness, facing) * falloff_at(lamp, dist);
+        rays = 4;
+    } else {
+        // Spot (a cone round its aim) or Point (all round).
+        let d = lamp.place.xy - p;
+        dist = length(d);
+        towards = select(-aim, d / max(dist, 1e-6), dist > 1e-3);
+        let half_angle = lamp.aim.z;
+        if kind == 0u && half_angle < PI {
+            let angle = acos(clamp(dot(-towards, aim), -1.0, 1.0));
+            let edge = max(lamp.more.z, radians(0.5));
+            shine = 1.0 - smoothstep(half_angle - 0.5 * edge, half_angle + 0.5 * edge, angle);
+        }
+        shine *= falloff_at(lamp, dist);
+    }
+    var out: LampLight;
+    out.light = vec3<f32>(0.0);
+    out.free = vec3<f32>(0.0);
+    if shine <= 1e-4 || luma(lamp.colour.rgb) <= 0.0 {
+        return out;
+    }
+    let shadows = lamp.place.w > 0.5;
+    if kind == 2u && shadows {
+        dist = sun_way_in(p, towards, dist, texel);
+    }
+    // How wide the lamp looks from a point (radians): a deep point sees the surface's caustics blurred
+    // over this times its depth.
+    let seen = 0.02 + 0.2 * softness;
+    let lit = lamp.colour.rgb * shine / f32(rays);
+    for (var r = 0; r < rays; r++) {
+        var to = towards;
+        var far = dist;
+        var k = k_soft;
+        if rays > 1 {
+            // (Each quarter as soft as it is wide from here, so the four rays' penumbras meet in
+            // one even ramp, with no steps between them.)
+            let quarter = 0.25 * lamp.aim.w;
+            let d = lamp.place.xy + vec2<f32>(-aim.y, aim.x) * ((f32(r) - 1.5) * quarter) - p;
+            far = length(d);
+            to = select(-aim, d / max(far, 1e-6), far > 1e-3);
+            k = min(k_soft, far / max(quarter, 1e-3));
+        }
+        let ray = march(p, to, far, texel, shadows, k, seen, kind == 2u);
+        // In its shadow its light takes its Shadow colour, by its Shadow strength.
+        let shade = mix(vec3<f32>(1.0), lamp.shade.rgb, (1.0 - ray.vis) * lamp.more.w);
+        let free = lit * ray.tint * shade;
+        out.free += free;
+        out.light += free * exp(-ray.tau) * ray.caustic;
+    }
     return out;
 }
 
@@ -1185,7 +1357,7 @@ fn back_lit(p: vec2<f32>) -> vec3<f32> {
     let far = max(field_at(p), 0.0);
     let ao = 1.0 - AO_DARK * (1.0 - smoothstep(0.0, AO_REACH, far));
     let shade = paper_shadow(p);
-    return back_albedo(p) * shade * (lu.light.x * ao + light_at(p) + spread_at(p));
+    return back_albedo(p) * shade * (lu.ambient.rgb * ao + light_at(p) + spread_at(p));
 }
 
 // The liquids' shares at picture pixel `px` (summing to 1; none: liquid 0's).
@@ -1270,6 +1442,8 @@ const FIZZ_SHARE: f32 = 0.3;
 // The mean speed (world px a second, over FOAM_REACH) past which fizz fades out, and is gone: in
 // fast water the bubbles ride the flow, and a still lattice rising through it reads as printed.
 const FIZZ_STILL: vec2<f32> = vec2<f32>(250.0, 600.0);
+// Fizz's bubbles next to the Bubble size (the trapped air's).
+const FIZZ_SIZE: f32 = 0.6;
 
 // The liquid's motion round world point `p`, over about `size` world px: its mean speed (world px a
 // second) and the spread of its speeds about that mean (world px a second, `E|v|² - |Ev|²` rooted),
@@ -1326,10 +1500,10 @@ fn foam_at(p: vec2<f32>, mean: vec2<f32>, size: f32, t: f32) -> f32 {
 // Fizz at world point `p`: small bubbles up to `size` world px across (each its own, from half of it)
 // rising at FIZZ_RISE from a lattice that rises with them (one spot a cell of 3 sizes), each living
 // `life` seconds, fading in and out, then born again somewhere else in its cell; `count` of the
-// spots have one. How much of the point
-// a bubble's rim takes and how much its inside (rim, inside), at water time `t`, `scale` picture px
+// spots have one. How much of the point a bubble's rim takes and how much its inside (x, y), and how
+// far below the point the bubble there was born (z, world px), at water time `t`, `scale` picture px
 // a world px.
-fn fizz_at(p: vec2<f32>, size: f32, life: f32, count: f32, t: f32, scale: f32) -> vec2<f32> {
+fn fizz_at(p: vec2<f32>, size: f32, life: f32, count: f32, t: f32, scale: f32) -> vec3<f32> {
     let spacing = 3.0 * size;
     let q = vec2<f32>(p.x, p.y + FIZZ_RISE * t) / spacing;
     let c = vec2<i32>(floor(q));
@@ -1338,7 +1512,7 @@ fn fizz_at(p: vec2<f32>, size: f32, life: f32, count: f32, t: f32, scale: f32) -
     let age = aged - floor(aged);
     let h = c + vec2<i32>(born * 31, born * 17);
     if hash2(h + vec2<i32>(3, 5)) >= count {
-        return vec2<f32>(0.0);
+        return vec3<f32>(0.0);
     }
     // (A bubble's radius is a sixth of its cell, so it is always inside it.)
     let centre = vec2<f32>(c) + 1.0 / 6.0 + (2.0 / 3.0) * vec2<f32>(hash2(h), hash2(h + vec2<i32>(57, 11)));
@@ -1351,7 +1525,21 @@ fn fizz_at(p: vec2<f32>, size: f32, life: f32, count: f32, t: f32, scale: f32) -
     let inner = 1.0 - smoothstep(1.0 - ring - aa, 1.0 - ring + aa, d);
     // (Bubbles smaller than a pixel fade rather than flicker.)
     let shown = smoothstep(0.0, 0.2, age) * (1.0 - smoothstep(0.7, 1.0, age)) * min(r_px, 1.0);
-    return vec2<f32>(outer - inner, inner) * shown;
+    return vec3<f32>(vec2<f32>(outer - inner, inner) * shown, FIZZ_RISE * age * life);
+}
+
+// How much fizz is born at world point `born` (picture pixel `px` is `below` picture px above it):
+// where the water churns (its speeds' spread over twice FOAM_REACH, from half of FOAM_CHURN's start
+// to its start) or holds trapped air (the splats' air there, when it is in the picture). Still water
+// with no air makes none: fizz drawn everywhere still read as dust.
+fn fizz_source(born: vec2<f32>, px: vec2<i32>, below: f32) -> f32 {
+    let churned = smoothstep(0.5 * FOAM_CHURN.x, FOAM_CHURN.x, churn_at(born, 2.0 * FOAM_REACH).spread);
+    let at = px + vec2<i32>(0, i32(round(below)));
+    var aired = 0.0;
+    if at.y < i32(u.size.y) {
+        aired = smoothstep(0.1 * u.splat.z, 0.5 * u.splat.z, textureLoad(look0, at, 0).b);
+    }
+    return max(churned, aired);
 }
 
 // ---- wet marks (6b) ----
@@ -1421,7 +1609,7 @@ fn composed(in: FullOut) -> Composed {
     let far = field_at(w);
     let face = face_at(w);
     let scale = u.view.z;
-    let ambient = lu.light.x;
+    let ambient = lu.ambient.rgb;
     let lamp_l = light_at(w);
     let spread_l = spread_at(w);
     var colour = back_lit(w);
@@ -1659,7 +1847,10 @@ fn composed(in: FullOut) -> Composed {
                 if deep_enough > 0.0 {
                     let still = 1.0 - smoothstep(FIZZ_STILL.x, FIZZ_STILL.y, length(churn_at(w, FOAM_REACH).mean));
                     let count = FIZZ_SHARE * bubble.w;
-                    fizz = fizz_at(w, size, max(lives.x, 0.05), count, lu.time.x, scale) * deep_enough * still;
+                    let f = fizz_at(w, FIZZ_SIZE * size, max(lives.x, 0.05), count, lu.time.x, scale);
+                    if f.x + f.y > 0.0 {
+                        fizz = f.xy * deep_enough * still * fizz_source(w + vec2<f32>(0.0, f.z), px, f.z * scale);
+                    }
                 }
                 body = mix(body, 1.1 * body + 0.08 * bubble_lit, fizz.y);
                 body = mix(body, bubble_lit, max(rim, 0.85 * fizz.x));
@@ -1864,7 +2055,7 @@ fn vs_extra(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> E
         let r = max(0.5 * min(l.sizes.z, MOST_SPRITE) * scale, 1.0);
         p = head + c * (MIST_HAZE * r);
         out.off = c * MIST_HAZE;
-        let lit = lu.light.x + light_at(world) + spread_at(world);
+        let lit = lu.ambient.rgb + light_at(world) + spread_at(world);
         out.colour = vec4<f32>(l.mist.rgb * lit, 0.0);
         out.more = vec4<f32>(share, r, 0.0, 0.0);
     }

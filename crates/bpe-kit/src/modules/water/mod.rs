@@ -21,13 +21,13 @@ pub use carve::{CarveCard, CarveMask, CarvePaint, layout_for, mask_for};
 pub use liquid::{FeelCard, HeatCard, MixesWhen, MixingCard};
 pub use liquids::{ReadyLiquid, apply_liquid};
 pub use look::{
-    BackCard, BackShows, ColourFrom, GlowFrom, LampCard, LampKind, LightQuality, WaterLightCard, WaterLook,
+    BackCard, BackShows, ColourFrom, GlowFrom, LampCard, LampFalloff, LampKind, LightQuality, WaterLightCard, WaterLook,
 };
 pub use looks::{Keep, ReadyLook, apply_look};
 pub use pieces::{PALETTE, default_size, placed};
 pub use places::{CourseEdge, DrainCard, DrainKind, ForceCard, ForceKind, PourCard, PourKind};
 pub use rooms::StartingRoom;
-pub use scene::{DraftDetail, FinalDetail, SCREEN, WaterWorld};
+pub use scene::{DraftDetail, FinalDetail, SCREEN, WaterWorld, auto_ladder};
 pub use solids::{Joint, LineEnds, MaterialCard, MaterialKind, MovesCard, MovesKind, PieceKind, PieceShape, WallLine};
 
 use bpe_core::{ModuleKind, Registry, SettingDef, Settings, SlotId};
@@ -244,7 +244,7 @@ fn cards() -> [WaterCard; 16] {
         card(
             LAMP,
             "Lamp",
-            "A light in the course: a spot, a strip or the sun.",
+            "A light in the course: a spot, a point, a strip or the sun.",
             SlotId::Main,
             LampCard::defs,
             &[things::LAMP],
@@ -302,15 +302,22 @@ mod tests {
     #[test]
     fn detail_reads_as_the_design_says() {
         assert_eq!(
-            [DraftDetail::Coarse, DraftDetail::Normal, DraftDetail::Fine].map(DraftDetail::cell_px),
-            [12.0, 8.0, 6.0]
+            [DraftDetail::Coarse, DraftDetail::Normal, DraftDetail::Fine, DraftDetail::VeryFine]
+                .map(DraftDetail::cell_px),
+            [12.0, 8.0, 6.0, 4.0]
         );
+        assert_eq!(DraftDetail::Auto.cell_px(), 8.0, "Auto is Normal where no editor picks it");
+        assert_eq!(<DraftDetail as bpe_core::Choice>::from_name("very_fine"), Some(DraftDetail::VeryFine));
+        assert_eq!(<DraftDetail as bpe_core::Choice>::from_name("auto"), Some(DraftDetail::Auto));
+        assert_eq!(auto_ladder(FinalDetail::Normal), [12.0, 8.0, 6.0, 4.0, 3.0, 2.0]);
+        assert_eq!(auto_ladder(FinalDetail::Fine), [12.0, 8.0, 6.0, 4.0, 3.0, 1.5]);
+        assert_eq!(auto_ladder(FinalDetail::Coarse), [12.0, 8.0, 6.0, 4.0, 3.0]);
         assert_eq!(
             [FinalDetail::Coarse, FinalDetail::Normal, FinalDetail::Fine].map(FinalDetail::cell_px),
             [3.0, 2.0, 1.5]
         );
         let w = WaterWorld::default();
-        assert_eq!((w.draft_detail, w.final_detail), (DraftDetail::Normal, FinalDetail::Normal));
+        assert_eq!((w.draft_detail, w.final_detail), (DraftDetail::Auto, FinalDetail::Normal));
         assert_eq!(w.gravity, glam::Vec2::new(0.0, 4000.0), "as today's default liquid falls: 8 x 500");
     }
 

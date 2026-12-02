@@ -17,8 +17,13 @@ pub fn short_length(seconds: f64) -> String {
 }
 
 /// Keeps `scene` in the video as one undo step, and picks it. A Water scene's clips play its final
-/// when made, else its draft (Water mode part 10).
+/// when made, else its draft (Water mode part 10). An Army scene can't go in a video yet: it is left
+/// out, and the status line says so.
 pub fn keep(studio: &mut Studio, mut scene: Scene) -> Option<KeptId> {
+    if scene.sim == bpe_core::SimKind::Army {
+        studio.status = crate::army_mode::NO_ARMY_VIDEO.into();
+        return None;
+    }
     bpe_kit::ensure_camera(&mut scene, &studio.kit.registry);
     bpe_kit::ensure_mixer(&mut scene, &studio.kit.registry);
     let name = scene.name.clone();

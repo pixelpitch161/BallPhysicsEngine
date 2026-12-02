@@ -12,7 +12,9 @@
 //! tile order with each row of tiles' first one. A cell in no live tile reads as what the whole grid
 //! held there (no drops, no pressure, full, no depth share, its solids worked out on the spot), so
 //! while every drop is inside the ring the water is the same to the bit as with every tile live
-//! ([`Tiles::new`]'s `all`).
+//! ([`Tiles::new`]'s `all`). One exception (part R4, `air.wgsl`): room closed in by water that holds a
+//! whole tile with no drop in it or in the ring round it is open room with sparse tiles, and trapped air
+//! with every tile live, when it is no wider or taller than `Numbers::air_enclosed_most`.
 
 use std::collections::BTreeSet;
 

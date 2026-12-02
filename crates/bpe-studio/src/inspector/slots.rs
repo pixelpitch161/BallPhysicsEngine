@@ -81,8 +81,8 @@ fn slot_header(
             .labelled_by(label.id)
             .on_hover_text("What kind of settings fill this card");
         }
-        // The cards a Water thing is made of stay on it.
-        let stays = cx.scene.sim == bpe_core::SimKind::Water && water_keeps(kind, slot);
+        // The cards a Water thing is made of stay on it, and so do an Army scene's.
+        let stays = keeps(cx.scene.sim, kind, slot);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if stays {
                 return;

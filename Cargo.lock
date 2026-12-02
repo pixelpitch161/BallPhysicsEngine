@@ -278,6 +278,7 @@ name = "bpe-kit"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bpe-army",
  "bpe-core",
  "bpe-dsp",
  "bpe-gfx",
@@ -339,6 +340,7 @@ name = "bpe-studio"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bpe-army",
  "bpe-cli",
  "bpe-core",
  "bpe-dsp",

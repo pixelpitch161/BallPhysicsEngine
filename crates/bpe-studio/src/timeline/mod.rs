@@ -295,7 +295,11 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             ui.label(RichText::new(hint).small().color(style::MUTED));
         } else if groups.is_empty() {
             ui.add_space(6.0);
-            let hint = "Right-click a setting and pick Create keyframe. Its lane shows up here under its thing.";
+            let hint = if studio.army() {
+                crate::army_mode::NO_ARMY_KEYS
+            } else {
+                "Right-click a setting and pick Create keyframe. Its lane shows up here under its thing."
+            };
             ui.label(RichText::new(hint).small().color(style::MUTED));
         }
         let mut index = 0;
@@ -426,7 +430,8 @@ fn final_lane(ui: &mut Ui, studio: &mut Studio, ruler: &Ruler) {
                 if at > from {
                     painter.rect_filled(span(from, at.min(end)), 0.0, style::TEXT.gamma_multiply(0.3));
                 }
-                parts.push(format!("being made, at {}", clock(f64::from(at) / 60.0)));
+                let how = if job.by_itself { "being made by itself" } else { "being made" };
+                parts.push(format!("{how}, at {}", clock(f64::from(at) / 60.0)));
             }
             // (A make of the scene as it was before an edit: none of it is this scene's.)
             Some(_) => parts.push("the scene as it was being made".into()),

@@ -11,9 +11,10 @@ exported. Balls scenes are untouched: no golden or pinned picture changed.
 
 ### The rule: a scene is one kind (`bpe-core`)
 
-- `Scene.sim: SimKind { Balls, Water }` (`bpe-core/src/sim.rs`), default Balls and left out of a Balls file, so
-  every older file loads as a Balls scene. **Scene files are format 13**; 12 still opens (`OLDEST_FORMAT`), and a
-  loaded file becomes 13 when it is saved again (`save::mend_loaded` sets it).
+- `Scene.sim: SimKind { Balls, Water }` (`bpe-core/src/sim.rs`; Army since Army mode part B, `army.md`), default
+  Balls and left out of a Balls file, so every older file loads as a Balls scene. **Scene files are format 14** (13
+  until Army mode); 12 still opens (`OLDEST_FORMAT`), and a loaded file becomes the newest when it is saved again
+  (`save::mend_loaded` sets it).
 - Ten new `SlotId`s after Grade: `Water`, `WaterLight` ("Light"), `Back`, `Form` ("Shape"), `Material`, `Moves`,
   `Feel`, `Mixing`, `Heat`, `Main` ("Settings"). `SlotId::in_sim(sim)` says which scene kind a card belongs to
   (Look, Shader and Grade belong to both); `SlotId::shown_in(sim)` is the inspector's card order
@@ -1884,10 +1885,10 @@ frame. **Driven** parts are part 5b; buckets are 5c.
 
 ### Known, left for later
 
-- **A fast thin part can let water through.** A frame takes at most 32 steps (more bend the skin and throw pours),
-  so a part whose point moves more than about half its wall a step leaks; the stage says `TOO_FAST` for it. A part
-  swept through the water at Final detail (finer cells, so thinner walls as the water takes them) needs to be
-  thicker than at Draft.
+- **A fast thin part can let water through.** A frame takes at most 32 steps for fast water (`most_steps`; part R4
+  lets the skin ask for more, not a moving part), so a part whose point moves more than about half its wall a step
+  leaks; the stage says `TOO_FAST` for it. A part swept through the water at Final detail (finer cells, so thinner
+  walls as the water takes them) needs to be thicker than at Draft.
 - **Eased keys can dip below the smallest Scale key** (a custom curve can overshoot); `least_scale` reads the keys'
   values, so `TOO_FAST` can miss the dip.
 - **The band round a part shrinks with its Scale**: far from a tiny part the field reads the still field's distance
@@ -2393,3 +2394,296 @@ but one field.
   samples), too much for every pointer move; it shows only after the click.
 - **Smooth all replaces the strokes** with one closed dig, so the brush's history is gone (undo brings it back).
 - **Lasso and Polygon rebuild the whole shape** on each point; a very long lasso on a big course could stutter.
+
+## Water review fixes R3: lights that work (as built)
+
+Design: `specs/2026-12-01-water-review-fixes-design.md` (R3). Plan, with the cause of each glitch:
+`plans/water-fixes/r3-lights-that-work.md`.
+
+### The light drawing (`bpe-water draw/look/{inputs,numbers,mod}.rs`, `shaders/look.wgsl`)
+
+- **Lamp** gains `reach` (600) and `falloff` (`LampFalloff`: Gentle is the old `reach / (reach + d)`; Real, Soft,
+  Linear and None end at Reach), `cone_edge` (degrees, 9: the old ramp), `shadow_colour` and `shadow_strength`
+  (in shadow the light takes `mix(1, colour, (1 - vis) x strength)`), and `rides: Option<u16>` (a moving part's
+  owner number). `LampKind::Point` (kind code 3) lights all round with shadows. `LightLook.ambient_colour` tints
+  every place the ambient lights (`back_lit`, `composed`, the mist). `Look.sun_from` is the box a Sun comes into.
+- `lamp_light` is the lamp's geometry, then one `march` per ray (`Ray { vis, tint, tau, caustic }`). A **Sun**
+  starts at its box's edge (`to_box` with `lu.sun`; a point outside the box, past the shot, from the course's edge
+  instead) and, with Shadows on, walks in through the course's rock (`sun_way_in`: owner 0 only, sphere-stepped) to
+  where it first comes out; no rock its light comes in through casts a soft edge (`sun_comes_through`: the solid
+  nearest a march step is course rock that goes on 64 px toward the Sun from its face), so a slanted Sun through a
+  side wall, or past a wall's end, is even. Rock further in and every Piece and Wall still shadow. A **Strip**
+  marches four rays to its quarters' middles, each as soft as its quarter is wide from the point (`k = far /
+  quarter`), so its penumbra is one even ramp as wide as the strip.
+- **Lone drops** take only what they cover: a march step adds `a x mix((1 - e^(-σ lump)) / lump, σ, smoothstep(0.25,
+  0.75, a))` (lump half a cell), and the level it reads grows with `t / k_soft` as a solid's penumbra does. Two paint
+  drops under a soft Sun throw a faint shadow that fades (it was a black line down the course); a body of paint
+  still shades fully.
+- **Caustics** read the lens finely (`bend_at(q, read, blur)`, `read` the blur kept to 12 to 24 px; the ripples
+  still blurred by the blur), move it to the blurred curve where the two differ by less than the drops' grain
+  (`lens_curve`, 0.004 / px), wash it out by the share of the curve that survives the lamp's blur (`kept`, evened
+  out where the surface is nearly straight), fade it near solids (`wall`), and fade it where the surface churns (`calm`: `churn_at` over
+  60 px, from 30 to 60 px/s of spread). The churn fade is what removed the review's pale curtain under a film
+  running into a pool (the light pass now binds the motion field, binding 35); a steady lump's focus stays.
+- **Fizz** is drawn only as much as its birth point (below it by its rise) churns or holds trapped air
+  (`fizz_source`), at 0.6 of the Bubble size. A settled pool's speeds spread about 2 px/s (measured at 8 and 4 px),
+  far under the 30 px/s where fizz starts.
+- `numbers::carried(lamp, textures)` takes a riding lamp's place and aim to where its part's map puts them; `draw`
+  carries the lamps before filling the uniform.
+
+### The kit (`modules/water/{look,looks}.rs`, `things/water/look.rs`)
+
+- `LampCard`: Cone edge (Spot), Reach and Falloff (Spot, Strip, Point), Shadow colour and strength (with Shadows;
+  section "Its shadows"), Position (`offset`, keyframable) and Rides on (a Target; section "Its motion"), Flicker
+  (Amount, Speed, Seed; section "Its flicker"), and two hidden settings, Waits for room and Put at. The three sections
+  are new in `bpe-core` `SECTION_ORDER`, after Lamp, so the card reads Lamp first. `WaterLightCard` gains Ambient colour. Every new number is keyframable; none changes the physics print.
+- `look_of`: a lamp's place is its place plus Position at `time`; Rides on gives the owner number (its place among
+  the enabled Pieces and Walls, from 1); Flicker multiplies Brightness with the Balls' Candle flicker (pure in time);
+  `sun_from` is the keyed shot (`keyed_shot`). `lamp_place`, `lamp_at`, `lamp_carried` (its place taken on by its
+  Keyframed part's pose since its start), `Solidity` (the carved mask, cutting pieces, and pieces and walls that
+  aren't glass, at a time), `in_rock` and `lamp_in_rock` (not a Sun, Shadows on, where its part has carried it).
+- `apply_look` puts each lamp at the open place nearest its share of the shot (`nearest_open`: 8 px rings, each
+  place's openness taken once, first 24 px clear, then 8, then any). In a course with nothing open it puts the lamp at its share with Waits for room on and Put at
+  noted; `settle_lamps` moves each waiting lamp still at Put at (and with no Position) into the nearest open place
+  once there is one (looked for within a screen and a half), and clears every flag: a lamp moved by hand stays.
+
+### The editor (`bpe-studio water_mode/{stage,held,lamp_handles,solid_edit,picture}.rs`, `inspector/water_lamp.rs`)
+
+- **Markers** sit where a lamp is at the playhead (`stage::lamp_now`: Position, carried by its part as the draft's
+  picture last posed it, `StagePicture::carrying`). A Point shows short rays; a lamp in rock a red ring and cross.
+- **Handles** (Select, the picked lamp): a Spot's tip (Aim), its cone's side ends (Spread), the Reach ring; a
+  Strip's ends (Length) and tick (Aim); a Sun's arrow (Aim). They write through `set_or_key` (a key at the playhead
+  when keyed); Shift turns in 15 degree steps. `solid_edit::select` takes a press on a lamp's dot first
+  (`lamp_handles::dot_at`), then a piece's or wall's handles, markers and bodies, and the Reach ring last
+  (`ring_at`); a click on the ring keeps the lamp picked.
+- **Dragging a lamp** (`drag_lamp`) takes the point back from its part's carry, then keys Position when it is
+  keyed, else moves its place (less Position); it clears Waits for room. `lamp_handles::settle` runs each frame
+  after the tools, so lamps settle in the same frame (and undo step) as the carve that makes the first room.
+- **The light while a press is held** (`held.rs`): the press is noted (the look without lamps, Light card and time;
+  the preview count; the playhead) and the light stays at its quality until anything else changes (a piece moved
+  or moulded, carving, the rest of the look, the playhead while paused), then it is Draft to the press's end.
+- `look_now` sets `sun_from` to the shot the stage follows (`follow::shot_at`); the exports set the view they draw
+  (`bpe-cli water.rs`, `seen`).
+- **Inspector**: under a Water Lamp's name, "This lamp is inside rock and lights nothing." for a lamp in rock, and on
+  the scene's first lamp with Ambient 1 or more "The room is fully lit (Ambient 1), so this lamp barely shows." with
+  **Dim the room so this lamp shows** (`Edit::DimTheRoom`: Ambient 0.25, keyed at the playhead when keyed, its own
+  undo step). No Rotation row for a Water Lamp.
+
+### Tests
+
+- `bpe-water --test look`: tests 23 to 34 (Point lamp, Reach and Falloff, Cone edge, shadow colour and strength,
+  ambient colour, Sun through the roof (slanted through a side wall, past a corner, and past a narrow shot's side),
+  a Sun's light past a wall's end, Strip penumbra, lone paint drops, no curtain under a lump (still and
+  churned), fizz only where churned, a riding lamp); test 21 rewritten (a lone drop's shadow is deepest under it
+  and fades smoothly, no dashes); the old test 15 (fizz in still water) is gone.
+- `bpe-kit`: `the_lamps_essentials_reach_the_look`, `flicker_is_pure_in_time`, `a_lamp_rides_on_the_part_it_names`,
+  `a_lamp_in_rock_is_found`, `a_riding_lamp_is_judged_where_it_was_carried`, `a_looks_lamps_go_in_the_open`, `lamps_wait_for_the_first_room`,
+  `a_lamp_moved_by_its_position_stays`.
+- `bpe-studio`: `lamp_tests` (handles set Aim, Spread and Reach and key a keyed Aim; dragging a lamp keys a keyed
+  Position; the light keeps its quality while only the light changes), inspector `a_lamp_in_rock_says_it_lights_nothing`,
+  `dim_the_room_dims_it_only_when_pressed`, `a_water_lamp_has_no_rotation`.
+
+### Known, left for later
+
+- `lamp_in_rock` carries a lamp only by its part's keys: a Driven or tipping part's moves are the water's, so a lamp
+  riding one is judged at its place.
+- A Sun lights the shot from the shot's edge, so a part just past the shot's side throws no shadow into it until
+  the camera brings it in (the decision in the design); on the stage, past the shot, the Sun comes from the
+  course's edge.
+- The stage's markers follow a part only as the draft's picture last posed it (the Final view shows the final's
+  water, the markers the draft's poses).
+
+## R1: the draft is the final (as built)
+
+Spec: `docs/superpowers/specs/2026-12-01-water-review-fixes-design.md` (R1); plan:
+`docs/superpowers/plans/water-fixes/r1-the-draft-is-the-final.md` (its Decisions list every call). The review found
+the draft and the final differ at every detail. R1 makes the draft play the final's own water where the card can, and
+makes the final by itself in the background while the scene rests, so the stage shows the final wherever it is made.
+
+- **Auto draft detail** (`bpe-kit modules/water/scene.rs`): Draft detail gains `Auto` (the default: a scene that never
+  set it opens at Auto) and `Very fine` (4 px). `auto_ladder(final)` is 12, 8, 6, 4, 3 px where coarser than the
+  Final cell, then the Final cell itself. Outside the editor (the command line's `--draft`, Video mode's draft clips,
+  posters) Auto is 8 px. `WaterSetup::draft_at(scene, resolved, cell)` is the draft at any cell, and at the Final cell
+  it is `final_of` itself (the same print, so the draft's water is the final's by construction). Every setup's print
+  hashes its cell and its most drops; `WaterSetup.most` is `DRAFT_MOST` (500 k) for a fixed detail and `FINAL_MOST`
+  (8 M) for the final and for Auto's picks, and the draft thread takes the most with each setup
+  (`DraftJob::restart(setup, most)`).
+- **The draft's pace** (`bpe-studio water_mode/pace.rs`, `draft.rs`): the draft thread times each frame: back to back
+  from the end of the last frame (the card's own pace, as `Water::frame` waits for the report two frames back), after a
+  rest from its start to the card finishing it (an empty submit polled with the body's lock let go). The first 10
+  frames of a body are left out; `DraftPace` keeps the slowest whole second's mean ms, drops and steps.
+  `DraftJob::pace()` is `None` until a whole second is timed; a new body starts again.
+- **Auto's picks** (`water_mode/auto.rs`, `auto_ui.rs`; `WaterRun.auto`, kept when the draft stops): never while
+  playing. The first pick for a scene (opened, or its Final detail changed) comes once the final's drops are estimated:
+  with a known card cost the finest rung predicted at most half a frame (`CardCost::predict`: ms a million drop-steps
+  x drops at the cell x steps, `min(32, 128 / cell)`), else 8 px; never a rung `bpe_water::too_big` refuses. When a
+  play stops, and before a physics edit starts the draft over while paused: a slowest second over a frame steps one
+  rung coarser (and marks that rung too slow at these drops), under half a frame one finer unless that rung was found
+  too slow with about as many drops (more than 0.8 of them) or the card can't hold it; no whole second timed, no move.
+  A draft too big for the card at its rung steps coarser at once, and that rung is never tried again for the scene.
+  While paused, drops estimated well past what Auto picked for (1.25 times) pick again, coarser only
+  (`AutoDetail::drops_grew`). The drops are estimated at 8 px at the finest (a finer draft's count is no slower to
+  read), and from a part-made own take when it holds more. The cost learned is kept with the editor's settings for
+  the window's card.
+- **The status line** says `· Water: 52,300 drops (draft 3 px, Auto)`, and at the Final cell `(draft 2 px, Auto: the
+  same as the final)`.
+- **Finals made by themselves** (kit `finals.rs`, `make.rs`): a take made by itself has a `by-itself` file in its
+  folder; Make final (any make not by itself) and an export that uses a whole final remove it. `room_by_itself(budget,
+  needed, spare)` removes the oldest unlocked marked takes (never one spared or being made) until they and the make fit.
+  `MakeProgress.hold` makes a make wait before its next frame (10 ms naps); `paced` waits for the card after each frame.
+- **The final made by itself** (`water_mode/final_job.rs` `WaterFinal::by_itself_frame`, `final_ui.rs`): starts when
+  the switch is on, the scene is a Water scene in Build mode with no export running, nothing is being made, its final
+  isn't whole, it isn't one that's not to make itself (`auto_off`: stopped by hand, cleared by hand, or failed), a make
+  by itself didn't already run to its end for what it needs now (`ran`, by `Found::need`: a longer scene or new slow
+  motion makes the rest), the budget has room, and the scene has rested `QUIET` (1.5 s, no edit and no pointer held) with nothing
+  going on (not playing, no pointer held, no run due, the draft not catching up). It is held while you work and paced
+  always. It stops at once when the scene's final's print changes (worked out per revision while it runs), the switch
+  goes off, Video mode opens, an export starts, or another scene opens. A take an edit stopped is removed once the next
+  make by itself has begun, unless the scene is back at it. The toolbar shows Make final beside Stop making while it
+  makes itself; Make final takes over (`then_make`). Owner's makes behave as before: not held, not paced, not stopped
+  by an edit. A held make keeps its take's lock fresh while it waits, and its time held isn't counted as making.
+- **The Finals menu** has **Make the final by itself** and **Room for finals made by themselves** (GB, 2 to 1000, 20 by
+  default), kept in `water-finals-next.txt` in the settings folder with the card's cost (`settings::WaterPrefs`).
+  Words: `· Making the final by itself: 40 %` (` (waiting while you work)` while held), `· The final couldn't make
+  itself: <why>`, `· Final: about <room>, more than the <budget> for finals made by themselves: press Make final to make
+  it`; the Final lane `being made by itself, at 0:01.00`.
+- **The stage** (`stage.rs` `water()`, `final_view::shows_final`): the Draft view shows the final's moment wherever it is
+  made and right for the scene as it is (no pill), the draft elsewhere; the Final view is as before. The draft follows
+  the playhead always. During any make the finals folder is looked in again each second of water made, so made frames
+  appear as they are made.
+- **Carving at a fine cell** (`stage.rs` `update_preview`): the course as it will be (while a stroke is painted or a
+  solid moved) is worked out at the draft's cell, which Auto can make the Final cell. Measured in the container (one
+  screen, release): 0.5 ms at 8 px, 2 ms at 4 px, 6 ms at 3 px, 11 ms at 2 px, 22 ms at 1.5 px, and it grows with the
+  course. A grid of up to `PREVIEW_HERE` (150,000) nodes is worked out at once as before; a finer one on a thread of
+  its own (one at a time; the stage shows the last one made until the next comes), so a drag never waits for it.
+
+### Measured on the card
+
+The card job's "Timings on the card" step (`water_final_beside_the_draft`, CI run 46759536056, AMD Radeon RX 9070 XT,
+Vulkan 26.11.2): one screen two thirds full and a tap, Normal final detail (2 px).
+
+| Draft cell | Slowest second, ms a frame | p95 | Drops | Steps a frame |
+| --- | --- | --- | --- | --- |
+| 12 px | 4.18 | 4.37 | 37,007 | 8 |
+| 8 px | 10.14 | 10.59 | 83,264 | 16 |
+| 6 px | 13.52 | 13.96 | 148,018 | 16 |
+| 4 px | 24.72 | 30.82 | 330,042 | 16 |
+| 3 px | 76.44 | 77.26 | 592,063 | 32 |
+| 2 px (the final) | 173.13 | 174.78 | 1,332,168 | 32 |
+
+- **What Auto does with it**: a frame is 16.7 ms, so this scene settles at 8 px (12 px is under half a frame, 8 px
+  between half and a whole). The draft is the final only for scenes with far less water (a drop-step costs about 4 ns
+  at the fine cells, 7.6 ns at 8 px, so a scene of about 60,000 drops at 2 px plays in time). The prediction reckons
+  `min(32, 128 / cell)` steps a frame where this scene took 16 at 4 to 6 px, so it errs coarse, as meant.
+- **The stage beside a make** (the 6 px draft played live, frame to frame): alone p50 15.10 ms, p95 15.54 ms; beside a
+  make as Make final makes p95 33.35 ms, paced p95 33.16 ms, **held p95 15.56 ms**. A held make costs the stage
+  nothing, and the make by itself is held whenever you work, so decision 14's fallback (napping the make while the
+  window is focused) isn't needed and isn't built.
+- **A make's wall time**: 5 s made unpaced in 54.2 s (10.8 a scene second), paced in 56.0 s (11.2): pacing costs
+  about 3 %.
+
+### Tests
+
+- `bpe-kit`: `modules::water` `detail_reads_as_the_design_says`; `draft::tests::the_draft_at_a_cell_and_at_the_final_cell`;
+  `finals::tests::by_itself_takes_are_marked_kept_and_made_room_for`; `tests/water_final.rs`
+  `a_make_by_itself_is_marked_and_make_final_keeps_it`, `a_held_make_waits_and_a_paced_make_makes_the_same_take`, and
+  the ignored timing test `water_final_beside_the_draft`.
+- `bpe-studio`: `water_mode::pace`, `water_mode::auto` (moves, the first pick and the ladder, no whole second no move,
+  too big steps coarser, a rung found too slow), `water_mode::draft::tests` (`the_draft_times_its_frames`,
+  `a_draft_holds_the_most_it_is_given_with_each_setup`), `final_view::tests::draft_view_shows_the_final_where_it_is_made`,
+  `settings` `water_prefs_round_trip_and_default_to_making_finals_by_themselves`, `app::water_tests`
+  `auto_detail_picks_before_plays_and_says_so`, `app::final_tests` (`the_final_makes_itself_when_the_scene_rests`,
+  `an_edit_stops_it_and_a_look_edit_does_not`, `it_holds_while_you_work`,
+  `it_waits_for_video_mode_exports_and_the_switch`, `a_final_too_big_for_the_budget_waits_for_make_final`,
+  `the_finals_menu_has_the_switch_and_the_room`, `an_export_keeps_the_final`,
+  `make_final_takes_over_from_a_make_by_itself`, `make_final_shows_beside_stop_making_while_it_makes_itself`,
+  `one_that_ran_to_its_end_waits_for_a_longer_scene`, `a_final_cleared_by_hand_doesnt_make_itself_again`).
+  `water_mode::auto` also has `finer_never_goes_past_what_the_card_holds` and
+  `drops_grown_while_paused_pick_again_coarser`; `auto_detail_picks_before_plays_and_says_so` covers a paused physics
+  edit; `water_mode::tests::a_fine_course_as_it_will_be_is_worked_out_off_the_editors_thread`.
+
+### Known, left for later
+
+- **The draft's frames aren't kept as the take** (plan decision 4): the final made by itself makes it separately, so at
+  the Final cell the card works the same water out twice while both run.
+- **The first pick before the card is known** is 8 px; the cost is learned from the first play that times a whole
+  second, and kept for that card only.
+- **Grid costs**: the prediction counts drop-steps only, so a scene with few drops in a big course can be predicted
+  quicker at a fine rung than it plays; the first play stopped moves it back.
+
+## R4: truer water (as built)
+
+Plan: `docs/superpowers/plans/water-fixes/r4-truer-water.md` (its "As built and measured" has every number). Spec:
+`docs/superpowers/specs/2026-12-01-water-review-fixes-design.md` ("R4: truer water"). Only `bpe-water` changed.
+
+### Surface pull across the whole slider (`drops/numbers.rs`, `drops/mod.rs`)
+
+- **Why frames stopped at 32 steps**: the pressure is a position-based solve whose correction is `C / (sum |grad C|^2
+  + eps)`; like any such solve it holds the drops apart as a spring as stiff as `1 / (eps dt^2)`, and stiffer again
+  with every extra sweep a second. A frame of more, shorter steps held them ever stiffer, and from about 40 steps a
+  frame the skin's bend and that stiffness threw a pour's newest drops back out of its spout (1,000 to 2,400 px/s,
+  43 px up). It was not the bend alone: with the bend off, a 16 times softer pressure or one sweep a step, 64 steps
+  were calm.
+- **`Numbers::soft_at(dt)`**: the softening is `eps` for a step of a 32nd of a frame or longer and `eps * (soft_step /
+  dt)^2` for a shorter one (`soft_step` = `FRAME / 32`; 0 never). **`Numbers::iters_at(dt)`**: below `soft_step` a
+  step takes `ceil(iters * dt / soft_step)` sweeps (at least 1): about the same sweeps a second, never fewer a frame
+  than at 32 steps (rounded up, a frame of 115 or 127 steps takes up to twice the sweeps of one of 32). Together the
+  pressure is about as stiff a second at any step count and never softer than at 32: pours are calm from 40 to 256
+  steps a frame, and a still box keeps its height at 64 and 128. Every frame of up to 32 steps is as it was, to the bit.
+- **Two ceilings**: `most_steps` (32) is still the most steps fast water asks for (the moving parts' too-fast note
+  reads it); `skin_most` (128) is the most the skin asks for, which covers Surface pull 0 to 1 at every Final detail
+  (1.0 wants 41 steps at 3 px, 75 at 2 px, 115 at 1.5 px). `steps_for` = `max(floor, speed steps)` up to
+  `most_steps`, then at least the skin's steps up to `skin_most`. The skin is capped (`feel_gpu`'s `capped`) only in
+  a frame at `skin_most`: a value typed past 1.
+- **What it changes**: the default liquid (0.5) now takes 37 steps a frame at 2 px with its full skin (it was 32
+  with the skin at 75 %) and 58 at 1.5 px (it was 32 at 30 %); 3 px and every draft are unchanged. Finals at 0.2, 0.5
+  and 1.0 are three different pours at 2 and 1.5 px: a long stream, a shorter one that beads lower down, and a tap
+  that drips (as the draft does at 1.0). Before, everything above 0.43 at 2 px and 0.28 at 1.5 px was the same pour.
+- **What it costs** (the owner's card, the review's tap pour): a final second of water takes 1.16 s at 2 px and
+  1.33 s at 1.5 px at 0.2 (32 steps, as every final did before), 1.49 s and 2.68 s at 0.5, 2.60 s and 5.29 s at 1.0.
+
+### Air closed in by water, up to 400 px (`drops/air.rs`, `shaders/air.wgsl`)
+
+- **Why big pockets held**: `air_trapped` looks `air_reach` (48 px) up, down and to each side of a cell, so a pocket
+  wider or taller than about twice that got no air drops (only round its rim). An empty hole in still water closes by
+  itself (a 200 px hole in the still box is gone in a quarter to half a second), but a big pour's churning pool keeps
+  opening new ones, so it stayed a froth of ragged empty holes (the review's wide pour at 6 s: 70,000 px² of them
+  at 3 px; as built under 600 px², the room taken by bubbles that rise and burst). At 2 px on the owner's card the
+  splash lasts a little longer (the pool forms by about 5 s); once it has formed no empty hole is older than half a
+  second.
+- **The pieces of open room**: on the same frames (the last step of a frame that measures the deep cells), the cells
+  that are neither full nor solid are joined into pieces (`cs_air_open_init`, `cs_air_open_join`: a union of each
+  cell with the one to its right and the one under it, each piece's root its lowest slot, the same pieces whatever
+  order the card's threads run in; `cs_air_open_jump` 8 times, then `cs_air_open_flat`), and a piece that reaches the
+  open air is marked (`cs_air_open_seed`): one with a cell beside a cell in no live tile or past the course's open
+  edge that is neither, or under a solid (air under rock is the course's, as `air_trapped` holds), or one wider or
+  taller than `Numbers::air_enclosed_most` (400 px, the same pixels at every detail; `cs_air_open_flat` gathers each
+  piece's box of columns and rows on its root with atomics, binding 38 `boxes`, read once at the root by the seed
+  pass). A cell of a piece that is not marked is trapped air (`air_closed_in`), as well as what `air_trapped` finds.
+  Binding 37 (`links`, per cell) holds the pieces; the frame's `air2` turns it on (`Numbers::air_enclosed`, 1; 0 is
+  part 2c's look alone) and holds the cap in cells (`Numbers::enclosed_cells`).
+- **Why a cap**: room under water bigger than that is what the world would call open: the room under a slab of
+  water that spans a chamber, or a jar's whole inside under a neck that water fills. Filled with air, a falling slab
+  would rest on a cushion of it; in the world the air goes round the water. The review's pool's pockets are far
+  smaller.
+- **The tiles' one exception**: a cell in no live tile counts as open air. A piece reaches one only when it holds a
+  whole tile with no drop in it or in the tiles' ring round it (at least about 128 px of room at 2 px in still water,
+  more at other details and in moving water). Such a piece, if under the cap, is open with sparse tiles and trapped air
+  with every tile live (`tiles.rs`'s module note). Once air drops are in a pocket its tiles are live, so it only
+  matters for a still pool's wide empty pocket.
+- **Not in the loop**: a write while walking to a root (path halving) takes down the software card's compiler, so the
+  ways are shortened by the jump passes instead.
+
+### Tests
+
+- `bpe-water --lib numbers`: `the_skin_gets_its_steps` (115 steps at 1.5 px and Surface pull 1, the cap only past
+  128, fast water still stops at 32), `the_pressure_is_as_stiff_a_second_at_any_step`,
+  `closed_in_room_is_air_up_to_the_same_pixels_at_every_detail`.
+- `bpe-water --test engine`: `a_pour_stays_calm_at_any_steps_a_frame` (2 px, Surface pull 1, at the 75 steps the skin
+  asks for and forced to 128).
+- `bpe-water --test air`: `a_wide_hole_in_a_pool_fills_with_air` (a 240 px hole at 12 px: its middle fills, which
+  the look round a cell alone never reaches, and with a cap of 228 px it is open room as before);
+  `air_repeats` also plays that hole twice and from a copy.
+- `bpe-water --test truer` (all ignored, measures by hand): `streams`, `drains`, `timing`, `pockets`, `calm`,
+  `rest`, `keeps`, `hole`, `wobble`; `scenes::review_pour`, `review_stream`, `review_gap` (shots `tap`, `tapwide`, `gap`) rebuild the review's
+  scenes.

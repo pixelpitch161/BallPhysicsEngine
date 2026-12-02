@@ -54,8 +54,13 @@ impl Studio {
         {
             if playing { job.play(self.time) } else { job.pause(self.time) }
         }
+        let stopped = self.playing && !playing;
         self.playing = playing;
         self.last_tick = None;
+        // Auto draft detail moves when a play stops, from how long its frames took (Water fixes R1).
+        if stopped && self.water_frames_played() {
+            self.retune_water_draft();
+        }
     }
 
     /// Sets the speaker button and listening volume, and remembers them.
@@ -192,6 +197,8 @@ impl Studio {
             // (A Water scene has no sound yet: its water time goes at its Speed, and with Un-mix
             // back over its stretch.)
             _ if self.water() => self.water_next(self.time, dt),
+            // (An Army scene has no sound either: its playhead waits for a battle being worked out.)
+            _ if self.army() => self.army_next(self.time, dt),
             Some(job) => job.clock(),
             None => self.time + dt,
         };

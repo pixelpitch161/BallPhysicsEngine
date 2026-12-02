@@ -176,6 +176,8 @@ impl ThingKind for SceneKind {
             SlotId::Water,
             SlotId::WaterLight,
             SlotId::Back,
+            // An Army scene's card (Army mode part B).
+            SlotId::Battle,
         ]
     }
     fn default_slots(&self) -> &'static [SlotId] {
@@ -192,7 +194,7 @@ impl ThingKind for SceneKind {
     }
     /// A Water scene has no balls: the World card (the balls' gravity and physics rate; the
     /// water's gravity is on the Water card) and the Background card (the Back card's job)
-    /// are hidden there.
+    /// are hidden there. An Army scene has no sound yet either.
     fn offered(&self, def: &SettingDef, sim: SimKind) -> bool {
         // By key: the inspector blanks a def's group when its card's title already says it.
         let card = SceneSettings::defs().iter().find(|d| d.key == def.key).map(|d| d.group);
@@ -205,6 +207,8 @@ pub fn root_cards(sim: SimKind) -> &'static [&'static str] {
     match sim {
         SimKind::Balls => &ROOT_CARDS,
         SimKind::Water => &["Video", "Picture", "Sound"],
+        // (The Battle card shows with the scene's cards: `SlotId::shown_in`.)
+        SimKind::Army => &["Video", "Picture"],
     }
 }
 
@@ -270,7 +274,8 @@ mod tests {
         let k = SceneKind;
         assert_eq!(k.name(), "Scene settings");
         assert_eq!(k.slots()[..5], [SlotId::Shader, SlotId::Lighting, SlotId::Air, SlotId::Mixer, SlotId::Grade]);
-        assert_eq!(k.slots()[5..], [SlotId::Water, SlotId::WaterLight, SlotId::Back], "a Water scene's cards");
+        assert_eq!(k.slots()[5..8], [SlotId::Water, SlotId::WaterLight, SlotId::Back], "a Water scene's cards");
+        assert_eq!(k.slots()[8..], [SlotId::Battle], "an Army scene's card");
         assert!(k.default_slots().is_empty());
         assert_eq!(k.slot_label(SlotId::Shader), "Effects");
     }

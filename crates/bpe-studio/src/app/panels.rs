@@ -70,12 +70,16 @@ impl Studio {
                 let export = style::primary_button("Export video…").fill(style::TEXT);
                 let what =
                     if self.in_video_mode() { "Render the video to an mp4" } else { "Render the scene to an mp4" };
-                let export = ui.add(export).on_hover_text(what);
+                // (An Army scene can't be made into a video or graded yet; a video can always export.)
+                let army = self.army() && !self.in_video_mode();
+                let export =
+                    ui.add_enabled(!army, export).on_hover_text(what).on_disabled_hover_text(bpe_cli::NO_ARMY_EXPORT);
                 if export.clicked() {
                     self.clicked = Some(ToolbarClick::Export);
                 }
                 ui.add_space(6.0);
-                crate::grade_mode::mode_switch(ui, &mut self.mode);
+                let grade_off = army.then_some(crate::army_mode::NO_ARMY_GRADE);
+                crate::grade_mode::mode_switch(ui, &mut self.mode, grade_off);
             });
             // The gap before Export counts as part of the right side.
             let width = right.response.rect.width() + ui.spacing().item_spacing.x;
@@ -93,7 +97,7 @@ impl Studio {
             return;
         }
         if style::toolbar_button(ui, "New")
-            .on_hover_text("Start a new scene: a Balls scene or a Water scene (Ctrl+N)")
+            .on_hover_text("Start a new scene: a Balls, Water or Army scene (Ctrl+N)")
             .clicked()
         {
             self.clicked = Some(ToolbarClick::New);
@@ -127,7 +131,10 @@ impl Studio {
             self.clicked = Some(ToolbarClick::Redo);
         }
         style::bar_separator(ui);
-        self.grid_controls(ui);
+        // (The Army stage has no grid.)
+        if !self.army() {
+            self.grid_controls(ui);
+        }
         if self.particle_job.is_some() {
             let air = ui.add(style::toggle_button("Air", self.show_air)).on_hover_text(
                 "Show air: faint arrows of which way the air goes at the playhead, for particles that \
@@ -151,6 +158,26 @@ impl Studio {
                  New starts a Balls scene or another Water scene.",
                 );
             crate::water_mode::final_ui::toolbar(ui, self);
+            style::bar_separator(ui);
+        }
+        if self.army() {
+            let chip = egui::Frame::new()
+                .stroke(Stroke::new(1.0, style::LINE))
+                .corner_radius(style::RADIUS)
+                .inner_margin(egui::Margin::symmetric(8, 2));
+            chip.show(ui, |ui| ui.label(RichText::new("Army scene").color(style::TEXT).small()))
+                .response
+                .on_hover_text(
+                    "This is an Army scene: squads that fight on their own on a grass field. New starts \
+                     another kind of scene.",
+                );
+            let doing = ui.add(style::toggle_button("Show what squads are doing", self.army_stage.show_doing));
+            let doing = doing.on_hover_text(
+                "Show each squad's one-word state above it while the battle plays. It never shows in a video.",
+            );
+            if doing.clicked() {
+                self.army_stage.show_doing = !self.army_stage.show_doing;
+            }
             style::bar_separator(ui);
         }
         ui.add(egui::TextEdit::singleline(&mut self.scene.name).desired_width(170.0).hint_text("Scene name"))
@@ -247,8 +274,9 @@ impl Studio {
     /// Mixer opens at the tree's width each time it is switched to, and can be dragged wider
     /// while open. Returns the width it was drawn at.
     pub(crate) fn left_panel(&mut self, ui: &mut egui::Ui, before: &Scene) -> f32 {
-        // A Water scene shows its things, whichever tab the last Balls scene was on (kept for it).
-        let shown = if self.water() { LeftPanel::Things } else { self.left };
+        // A Water or Army scene shows its things, whichever tab the last Balls scene was on (kept
+        // for it).
+        let shown = if self.balls() { self.left } else { LeftPanel::Things };
         let mut left = shown;
         let width = match shown {
             LeftPanel::Things => {
@@ -260,8 +288,8 @@ impl Studio {
                     .frame(side_frame().inner_margin(egui::Margin::symmetric(8, 10)))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        // A Water scene has no ball lights and no sound: only its things.
-                        if !self.water() {
+                        // A Water or Army scene has no ball lights and no sound: only its things.
+                        if self.balls() {
                             left_switch(ui, &mut left);
                         }
                         self.panels.tree.paste_words = self.clipboard.things_words();
@@ -583,7 +611,9 @@ impl Studio {
                 let (text, colour) = match (job.failed(), &self.water_draft.setup) {
                     (true, _) => ("· Water draft stopped".to_owned(), style::PROBLEM),
                     (false, Some(_)) if job.too_big() => (WATER_TOO_BIG.to_owned(), style::PROBLEM),
-                    (false, Some(setup)) => (water_readout(job.count(), setup.cell, job.full()), style::MUTED),
+                    (false, Some(setup)) => {
+                        (water_readout(job.count(), setup.cell, job.full(), auto_words(setup)), style::MUTED)
+                    }
                     (false, None) => (String::new(), style::MUTED),
                 };
                 ui.label(RichText::new(text).small().color(colour));

@@ -119,6 +119,7 @@ mod surface;
 mod tests;
 /// A Water Liquid's Use a liquid menu.
 mod use_liquid;
+mod water_lamp;
 
 use edits::*;
 pub(crate) use edits::{Edit, clear_keys, set_or_key};
@@ -291,6 +292,9 @@ pub fn show(
         if thing.kind == bpe_kit::things::water::LIQUID {
             use_liquid::menu(ui, &mut edits);
         }
+        if thing.kind == bpe_kit::things::water::LAMP {
+            water_lamp::notes(ui, (scene, reg, resolved), id, time, &mut edits);
+        }
         ui.add_space(6.0);
 
         let own = |key: &str| Address { thing: id, slot: None, key: key.into() };
@@ -358,10 +362,10 @@ fn take_requests(ui: &Ui, edits: &mut Vec<Edit>) {
     }
 }
 
-/// Whether things of `kind` show a card of their own settings: not a Water scene's things, which
-/// have none (everything is on their cards).
+/// Whether things of `kind` show a card of their own settings: not a Water or Army scene's things,
+/// which have none (everything is on their cards).
 pub(crate) fn has_own_card(kind: &dyn bpe_core::ThingKind) -> bool {
-    !bpe_kit::things::water::KINDS.contains(&kind.id())
+    !bpe_kit::things::water::KINDS.contains(&kind.id()) && !bpe_kit::things::army::KINDS.contains(&kind.id())
 }
 
 /// Whether things of `kind` show the Placement card: every thing but the root, the camera, lights
@@ -378,12 +382,19 @@ pub(crate) fn has_placement(kind: &dyn bpe_core::ThingKind) -> bool {
         && (!water || bpe_kit::things::water::is_placed(id))
 }
 
-/// Whether a Water scene's card in `slot` of a thing of `kind` stays: the cards a thing starts
-/// with, and the scene's Water, Light and Back cards, are what the thing is, so they have no
-/// Remove. (Cards added with + Add card, a Liquid's Heat, come off again.)
-pub(crate) fn water_keeps(kind: &dyn bpe_core::ThingKind, slot: SlotId) -> bool {
-    let scene = kind.id() == "scene" && matches!(slot, SlotId::Water | SlotId::WaterLight | SlotId::Back);
-    scene || (bpe_kit::things::water::KINDS.contains(&kind.id()) && kind.default_slots().contains(&slot))
+/// Whether the card in `slot` of a thing of `kind` stays in a scene of kind `sim` (it has no
+/// Remove). In a Water scene: the cards a thing starts with, and the scene's Water, Light and Back
+/// cards, are what the thing is (cards added with + Add card, a Liquid's Heat, come off again). In
+/// an Army scene: the Battle and Squad cards.
+pub(crate) fn keeps(sim: bpe_core::SimKind, kind: &dyn bpe_core::ThingKind, slot: SlotId) -> bool {
+    match sim {
+        bpe_core::SimKind::Water => {
+            let scene = kind.id() == "scene" && matches!(slot, SlotId::Water | SlotId::WaterLight | SlotId::Back);
+            scene || (bpe_kit::things::water::KINDS.contains(&kind.id()) && kind.default_slots().contains(&slot))
+        }
+        bpe_core::SimKind::Army => matches!(slot, SlotId::Battle | SlotId::Squad),
+        bpe_core::SimKind::Balls => false,
+    }
 }
 
 /// The kind of a group of balls.

@@ -443,6 +443,7 @@ pub fn still_frame(
     stop: &std::sync::atomic::AtomicBool,
     store: &mut WaterStore,
 ) -> anyhow::Result<(Vec<u8>, (u32, u32))> {
+    crate::check_video_exportable(video)?;
     let _card = bpe_gfx::swarm::use_for_now(Some(bpe_gfx::swarm::SwarmGpu::for_device(device, queue)));
     // Liquids use their Export detail, as the export and the Preview final frame do.
     let _export = bpe_kit::things::liquid::exporting_for_now();
@@ -554,6 +555,7 @@ pub fn export_arranged_making(
     if options.stems || options.midi || options.bake.is_some() {
         bail!(NOT_FOR_VIDEOS);
     }
+    crate::check_video_exportable(video)?;
     let video = tidied(video, kit);
     if !video.has_clips() {
         bail!(NO_CLIPS);

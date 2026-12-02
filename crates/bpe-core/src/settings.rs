@@ -160,6 +160,13 @@ pub const SECTION_ORDER: &[&str] = &[
     "Drain",
     "Force",
     "Lamp",
+    // A Water Lamp's own sections after its Lamp rows (Water review fixes R3).
+    "Its shadows",
+    "Its motion",
+    "Its flicker",
+    // An Army scene's cards (Army mode part B).
+    "Battle",
+    "Squad",
 ];
 
 /// The sections that stay folded until opened.
