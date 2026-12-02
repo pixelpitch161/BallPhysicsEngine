@@ -27,6 +27,9 @@ height; width from the picture's aspect).
   pass with new samples; "clean when still" is passes added until clean); `sums()` (XYZ per pixel, light per m²,
   passes averaged); `raw_sums()`; `set_exposure`; `picture_texture()` (`Rgba16Float`, for the shared finish);
   `picture_srgb8()`; `probe(&scene, &rays)`; `set_batch_roots(Option<u32>)` (tests and measurements only).
+  `DrawStats` gives the roots, the time, the batches and the longest one, the records written, the tasks handed on
+  and the most work one thread did in one pass (speed part). `set_options` (hidden) turns saved strips or handing on
+  off, for the tests that compare the picture with and without them.
 - `FrameDesc::new(&scene, width, height, samples)` then set `draw` (`Strips` or `Lines`), `scatter_samples`,
   `frame` (the frame number picks every random choice, never the clock), `exposure`, `moment_mode` (`Lerp`, or
   `Nearest` for the measurement only). `slices: 0` (the default) lets the picture's size pick each light's slices.
@@ -52,17 +55,18 @@ height; width from the picture's aspect).
    across the slice, every choice random. Lone paths of both kinds go through one job queue so the tracing function
    has one call site (inlining six copies made the software card take over 20 minutes to build the program).
 3. **Records** (`trace/deposit.wgsl`). The tracing pass never touches the picture: every piece of light it shows (a
-   strip's fill, up to 16 sub-lines a record; a line of haze; a glow at a point) is written as a record carrying its
-   own seed.
-4. **Filling** (`trace/fill.wgsl`). One workgroup to each record, its 64 threads sharing each sub-line's columns,
-   adds the light to 64-bit whole-number sums (two 32-bit atomic adds with a carry, each value rounded by a dither
-   hashed from the record's seed, the sub-line and the column). Because the sums are whole numbers and each record
-   carries its seed, the picture never depends on the order or the batching: **the same frame twice is the same to
-   the last bit**.
+   strip segment's fill; a line of haze; a glow at a point) is written as a record of 20 words carrying its own seed
+   (speed part: one record for a whole strip segment when its sub-lines walk the same axis, else 16 sub-lines a
+   record).
+4. **Filling** (`trace/fill.wgsl`). One workgroup to each record adds the light to 64-bit whole-number sums (two
+   32-bit atomic adds with a carry, each value rounded by a dither hashed from the record's seed and the pixel). A
+   whole-segment record is filled a column at a time, all its sub-lines added up before the pixel is written once.
+   Because the sums are whole numbers and each record carries its seed, the picture never depends on the order or
+   the batching: **the same frame twice is the same to the last bit**.
 5. **Batches** (`engine.rs`). Roots go to the card in batches: the first of `batch_roots(w, h)` (4,096 up to
-   540 x 960, fewer for bigger pictures), the next sized from the records per root just seen to fill about half the
-   room (262,144 records). A batch whose records overflow is sent again as two halves; a single root with more than
-   the room is sent in rounds, each keeping the next room's worth.
+   540 x 960, fewer for bigger pictures), then doubled while tracing takes under 150 ms (speed part). Each batch is
+   the roots' pass and relay passes for the work they hand on (speed part). A batch whose records or handed-on tasks
+   overflow the room is sent again as two halves.
 6. **Picture** (`trace/resolve.wgsl`): XYZ to linear Rec.709, exposure, a hue-keeping gamut map (towards the grey of
    the same luminance), highlights rolling towards white, extended Reinhard with white point 16; written as
    `Rgba16Float` and as dithered sRGB8.
@@ -89,7 +93,7 @@ height; width from the picture's aspect).
 - **Drawing starts at half-steps** (`Task.draw_from`): a step's segment, then its surface. Halves cut where the
   edges meet different kinds of surface draw that surface (its glow, its scattered light) but not the segment their
   parent drew; before, a seam's last half-pixel of light was lost.
-- The record count stops at 2^30 (never wraps); a root is sent in at most 64 rounds; `paths_per_root` and
+- The record count stops at 2^30 (never wraps); `paths_per_root` and
   `scatter_samples` are held to 1..=256; a pass of another picture size starts again.
 - Smoke: when the job queue is full, a strip's remaining smoke work goes back on the task stack instead of being
   dropped.

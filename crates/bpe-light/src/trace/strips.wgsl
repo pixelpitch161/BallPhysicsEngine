@@ -37,16 +37,12 @@ struct Emit { pos: vec2<f32>, dir: vec2<f32>, weight: f32 }
 
 fn sample_of(li: u32, s: u32) -> Sample {
     let fs = f32(s);
-    // The wavelength offset, the moment and the lamp's disc point spread evenly together (a Kronecker sequence on the
-    // generalised golden ratio of four dimensions), each shifted by its own random number for the frame; the disc's
-    // turn is random. Spread separately, the disc points lay along circles and left the sparsest corners of the
-    // picture grainier (99.9th percentile of the grain 26.9 against 18.4 at stage size, 16 samples).
+    let key = li * 7919u + s;
     return Sample(
-        fract(fs * 0.8566748838545 + rand3(P.pass_seed, li, 11u)),
-        fract(fs * 0.7338918566 + rand3(P.pass_seed, li, 12u)),
-        vec2<f32>(fract(fs * 0.6287067210378 + rand3(P.pass_seed, li, 13u)),
-                  fract(fs * 0.5385972572236 + rand3(P.pass_seed, li, 14u))),
-        rand3(P.pass_seed, li * 7919u + s, 15u),
+        fract(fs * 0.7548776662 + rand3(P.pass_seed, li, 11u)),
+        fract(fs * 0.5698402910 + rand3(P.pass_seed, li, 12u)),
+        vec2<f32>(fract(fs * 0.6180339887 + rand3(P.pass_seed, li, 13u)), rand3(P.pass_seed, key, 14u)),
+        rand3(P.pass_seed, key, 15u),
     );
 }
 

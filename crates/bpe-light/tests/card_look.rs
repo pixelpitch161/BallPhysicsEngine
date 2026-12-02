@@ -130,6 +130,9 @@ fn card_look() {
                 let _ = writeln!(log, "{line}");
             }
         }
+    }
+
+    if part("levels") {
         // Draft at stage size: the frame time of each quality's samples, for the 30 frames a second goal.
         let _ = writeln!(log, "\n# Quality levels: ms a frame, strips");
         for (name, scene) in harness_scenes() {
@@ -153,6 +156,8 @@ fn card_look() {
                 let _ = writeln!(log, "{line}");
             }
         }
+    }
+    if !log.is_empty() {
         std::fs::write(out.join("measure.txt"), &log).expect("measure.txt");
     }
 
