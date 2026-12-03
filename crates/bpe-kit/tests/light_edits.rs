@@ -42,6 +42,7 @@ fn changed(def: &SettingDef, now: &Value) -> Value {
             Value::Choice(names[(at + 1) % names.len()].to_string())
         }
         (ValueType::Bool, Value::Bool(b)) => Value::Bool(!b),
+        (ValueType::Vec2, Value::Vec2([x, y])) => Value::Vec2([x + 40.0, y - 30.0]),
         (ValueType::Color, Value::Color(c)) => Value::Color(Color { r: 255 - c.r, ..*c }),
         (ValueType::Text, Value::Text(t)) if def.unit == "font" => {
             let other = bpe_kit::text::BUILT_IN.iter().find(|f| f.name != t && f.name.starts_with('A')).unwrap();
@@ -210,4 +211,85 @@ fn the_new_scene_sits_well_at_exposure_one() {
     }
     let exposure = bpe_light::measure::exposure_for(&engine.sums());
     assert!((0.5..=2.0).contains(&exposure), "the new scene wants an exposure of {exposure}");
+}
+
+/// Part 4: every keyed number of every Light card (with its `when` on) changes what shows between the start and a
+/// later time, and every move kind moves the picture.
+#[test]
+fn keyed_numbers_and_moves_change_the_picture_over_time() {
+    let reg = bpe_kit::registry();
+    let mut base = new_light_scene(&reg, "");
+    let volume = bpe_kit::add_thing(&mut base, &reg, VOLUME, ThingId::ROOT).unwrap();
+    base.things.get_mut(&volume).unwrap().transform.position = Vec2::new(0.0, 600.0);
+    let (light, piece) = (first(&base, SOURCE), first(&base, PIECE));
+    let at = |scene: &Scene, t: f32| {
+        let resolved = bpe_core::resolve(scene, &reg);
+        let s = LightSetup::of_at(scene, &resolved, t).expect("a Light scene");
+        (s.print, format!("{:?}", s.overlays))
+    };
+    let cards = [
+        (ThingId::ROOT, SlotId::LightAir),
+        (light, SlotId::Source),
+        (light, SlotId::Spectrum),
+        (light, SlotId::Moves),
+        (piece, SlotId::Form),
+        (piece, SlotId::Material),
+        (piece, SlotId::PieceLook),
+        (piece, SlotId::Moves),
+        (volume, SlotId::Form),
+        (volume, SlotId::Medium),
+    ];
+    let mut keyed = 0;
+    for (id, slot) in cards {
+        let kind = base.things[&id].slots[&slot].kind.clone();
+        let defs = reg.module(&kind).unwrap().settings();
+        for def in defs.iter().filter(|d| d.flags.keyframe) {
+            let mut scene = base.clone();
+            let Some(sets) = condition(def, defs, &base.things[&id].kind) else { continue };
+            for (key, v) in sets {
+                scene.set_at(&reg, &Address::on(id, slot, key), v).unwrap();
+            }
+            let form = scene.things[&id].slots[&slot].params.get("form").cloned();
+            if let Some(Value::Choice(f)) = &form
+                && !PieceForm::from_name(f).unwrap().closed(true)
+            {
+                continue;
+            }
+            let a = Address::on(id, slot, def.key);
+            let start = at(&scene, 0.0);
+            let now = scene.value_at_time(&reg, &a, 0.0).unwrap_or(def.default.clone());
+            scene.set_key(&reg, &a, 0.0, now.clone()).unwrap();
+            scene.set_key(&reg, &a, 4.0, changed(def, &now)).unwrap();
+            assert_ne!(at(&scene, 0.0), at(&scene, 4.0), "{kind} {}: a key changes nothing", def.key);
+            assert_eq!(at(&scene, 0.0), start, "{kind} {}: the start is as before", def.key);
+            keyed += 1;
+        }
+    }
+    assert!(keyed > 30, "{keyed}");
+    // Every move kind, as it comes, on the prism (the Rig's Spin carries a rider).
+    for kind in bpe_kit::modules::light_table::moves::MOVE_KINDS {
+        let mut scene = base.clone();
+        let mover = if matches!(kind, "light.move.ride" | "light.move.gear") {
+            let hub = bpe_kit::add_thing(&mut scene, &reg, bpe_kit::things::light_table::RIG, ThingId::ROOT).unwrap();
+            let spin = bpe_kit::things::light_table::rig_tools::add_move(&mut scene, &reg, hub, "light.move.spin");
+            spin.unwrap();
+            let layer = bpe_kit::things::light_table::rig_tools::add_move(&mut scene, &reg, piece, kind).unwrap();
+            let key = bpe_core::layered_key(layer, "to");
+            scene
+                .set_at(&reg, &Address::on(piece, SlotId::Moves, &key), Value::Target(bpe_core::Target::Thing(hub)))
+                .unwrap();
+            piece
+        } else if kind == "light.move.aim" {
+            let layer = bpe_kit::things::light_table::rig_tools::add_move(&mut scene, &reg, light, kind).unwrap();
+            // Aimed at a point that moves (keyed), the beam turns.
+            let a = Address::on(light, SlotId::Moves, &bpe_core::layered_key(layer, "point"));
+            scene.set_key(&reg, &a, 0.0, Value::Vec2([0.0, 0.0])).unwrap();
+            scene.set_key(&reg, &a, 4.0, Value::Vec2([0.0, 400.0])).unwrap();
+            light
+        } else {
+            bpe_kit::things::light_table::rig_tools::add_move(&mut scene, &reg, piece, kind).unwrap();
+            piece
+        };
+        assert_ne!(at(&scene, 0.3), at(&scene, 1.7), "{kind} on {mover:?} moves nothing");
+    }
 }

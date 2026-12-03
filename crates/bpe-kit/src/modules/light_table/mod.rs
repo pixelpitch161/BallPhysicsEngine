@@ -4,23 +4,29 @@
 //! and a Volume's **Shape** and **Look**, a Piece's **Material** and a Volume's **Medium** in `pieces`.
 //! `things::light_table::setup` reads them into the `bpe-light` engine's table.
 //!
-//! Lengths are pixels of the 1080 x 1920 screen, as a thing's place is. No setting here takes keyframes or pulses yet
-//! (poses and keyframes come with motion, part 4), and none varies across balls.
+//! A thing's **Moves** card (its pose and its list of moves) is in `moves`, and the Camera's **Exposure** (the shutter)
+//! in `room` (part 4).
+//!
+//! Lengths are pixels of the 1080 x 1920 screen, as a thing's place is. Every number on the Source, Spectrum, Shape,
+//! Material, Medium, Look, Air and Moves cards (and on each move) takes keyframes (part 4); none takes pulses, and none
+//! varies across balls.
 
 use bpe_core::{ModuleKind, Registry, SettingDef, Settings, SlotId};
 
 use crate::things::light_table as things;
 
 mod lights;
+pub mod moves;
 mod pieces;
 mod room;
 
 pub use lights::{BRIGHTNESS, Fades, LightColour, SourceCard, SourceKind, SpectrumCard, SwitchMode, SwitchingCard};
+pub use moves::{MOVES, MovesCard};
 pub use pieces::{
     EDGE_CATCH, GLOW_INSIDE, GlassColour, LightMaterial, LookCard, MaterialCard, MediumCard, OutlineWidth, PieceForm,
     ShapeCard,
 };
-pub use room::{EngineCard, LightAirCard, TableCard, WallKind};
+pub use room::{EngineCard, ExposureCard, LightAirCard, TableCard, WallKind};
 
 /// The scene's Table card.
 pub const TABLE: &str = "light.table";
@@ -42,9 +48,12 @@ pub const MATERIAL: &str = "light.material";
 pub const MEDIUM: &str = "light.medium";
 /// A Piece's or a Volume's Look card.
 pub const LOOK: &str = "light.look";
+/// A Light Camera's Exposure card.
+pub const EXPOSURE: &str = "light.exposure";
 
 /// Every Light card kind's id.
-pub const CARDS: [&str; 10] = [TABLE, AIR, ENGINE, SOURCE, SPECTRUM, SWITCHING, SHAPE, MATERIAL, MEDIUM, LOOK];
+pub const CARDS: [&str; 12] =
+    [TABLE, AIR, ENGINE, SOURCE, SPECTRUM, SWITCHING, SHAPE, MATERIAL, MEDIUM, LOOK, MOVES, EXPOSURE];
 
 /// One Light card kind: an id, a name, the slot it fills, its settings and the kinds of thing it goes on.
 pub struct LightCard {
@@ -78,7 +87,7 @@ impl ModuleKind for LightCard {
 }
 
 /// Every Light card kind, in [`CARDS`]' order.
-fn cards() -> [LightCard; 10] {
+fn cards() -> [LightCard; 12] {
     let card = |id, name, help, slot, defs, fits| LightCard { id, name, help, slot, defs, fits };
     [
         card(
@@ -161,6 +170,22 @@ fn cards() -> [LightCard; 10] {
             LookCard::defs,
             &[things::PIECE, things::VOLUME],
         ),
+        card(
+            MOVES,
+            "Moves",
+            "How it moves: its pose, keyed to move it, and a list of moves worked out from the time alone.",
+            SlotId::Moves,
+            MovesCard::defs,
+            &[things::SOURCE, things::PIECE, things::VOLUME, things::RIG],
+        ),
+        card(
+            EXPOSURE,
+            "Exposure",
+            "How the camera takes each frame: how long its shutter stays open.",
+            SlotId::Exposure,
+            ExposureCard::defs,
+            &["camera"],
+        ),
     ]
 }
 
@@ -168,6 +193,9 @@ fn cards() -> [LightCard; 10] {
 pub fn register(reg: &mut Registry) {
     for c in cards() {
         reg.add_module(c);
+    }
+    for k in moves::kinds() {
+        reg.add_layer(k);
     }
 }
 
@@ -192,6 +220,12 @@ mod tests {
         for id in [TABLE, AIR, ENGINE] {
             assert!(reg.module(id).unwrap().fits("scene"), "{id}");
         }
+        assert!(reg.module(EXPOSURE).unwrap().fits("camera"));
+        for kind in [things::SOURCE, things::PIECE, things::VOLUME, things::RIG] {
+            assert!(reg.module(MOVES).unwrap().fits(kind), "{kind}");
+        }
+        let moves: Vec<&str> = reg.layers().filter(|k| k.card() == MOVES).map(|k| k.id()).collect();
+        assert_eq!(moves, moves::MOVE_KINDS);
         let fits = |id: &str, kind: &str| reg.module(id).unwrap().fits(kind);
         assert!(fits(SOURCE, things::SOURCE) && fits(SPECTRUM, things::SOURCE));
         assert!(fits(SHAPE, things::PIECE) && fits(SHAPE, things::VOLUME));
@@ -201,13 +235,27 @@ mod tests {
     }
 
     #[test]
-    fn light_settings_take_no_keys_or_pulses() {
+    fn light_numbers_take_keys_but_no_pulses() {
         let reg = crate::registry();
+        // The walls, the engine's depth and the switching times are not numbers to animate (plan decision 6).
+        let unkeyed = [TABLE, ENGINE, SWITCHING, EXPOSURE];
         for id in CARDS {
             let kind = reg.module(id).unwrap();
             for d in kind.settings() {
-                assert!(!d.flags.pulse && !d.flags.keyframe, "{id} {}", d.key);
+                assert!(!d.flags.pulse, "{id} {}", d.key);
                 assert!(kind.vary(d.key).is_none(), "{id} {}", d.key);
+                let number = d.ty == bpe_core::ValueType::Number || d.ty == bpe_core::ValueType::Vec2;
+                assert_eq!(d.flags.keyframe, number && !unkeyed.contains(&id), "{id} {}", d.key);
+            }
+        }
+        for kind in reg.layers().filter(|k| k.card() == MOVES) {
+            for d in kind.settings() {
+                assert!(!d.flags.pulse, "{} {}", kind.id(), d.key);
+                // A spin's speeding up and slowing down are lengths of time at the video's ends, not numbers to
+                // animate.
+                let number = d.ty == bpe_core::ValueType::Number || d.ty == bpe_core::ValueType::Vec2;
+                let ramp = ["speed_up", "slow_down"].contains(&d.key);
+                assert_eq!(d.flags.keyframe, number && !ramp, "{} {}", kind.id(), d.key);
             }
         }
         assert!(!LightMaterial::Silver.see_through() && LightMaterial::Air.see_through());

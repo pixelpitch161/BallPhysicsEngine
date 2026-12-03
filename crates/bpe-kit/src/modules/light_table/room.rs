@@ -33,10 +33,10 @@ pub struct TableCard {
 #[derive(Clone, Debug, PartialEq, Settings)]
 pub struct LightAirCard {
     /// How strongly the haze shows beams.
-    #[setting(label = "Haze", range(0, 20), span(0, 4), unit = "/m", simple, group = "Haze")]
+    #[setting(label = "Haze", range(0, 20), span(0, 4), unit = "/m", simple, group = "Haze", keyframe)]
     pub haze: f32,
     /// How much of a beam's light the haze takes away over a long way.
-    #[setting(label = "Thins beams", range(0, 5), span(0, 1), unit = "/m", group = "Haze")]
+    #[setting(label = "Thins beams", range(0, 5), span(0, 1), unit = "/m", group = "Haze", keyframe)]
     pub thinning: f32,
 }
 
@@ -63,5 +63,19 @@ pub struct EngineCard {
 impl Default for EngineCard {
     fn default() -> Self {
         Self { bounces: 64, scatter: 2, split: 1.0 }
+    }
+}
+
+/// A Light scene Camera's Exposure card (part 4: the shutter; part 5 adds exposure, long exposure, film glow and tone).
+#[derive(Clone, Debug, PartialEq, Settings)]
+pub struct ExposureCard {
+    /// How much of each frame the shutter is open: 0 freezes each frame, 0.5 blurs moving pieces as film does.
+    #[setting(label = "Shutter", range(0, 1), unit = "of a frame", simple, group = "Shutter")]
+    pub shutter: f32,
+}
+
+impl Default for ExposureCard {
+    fn default() -> Self {
+        Self { shutter: 0.5 }
     }
 }

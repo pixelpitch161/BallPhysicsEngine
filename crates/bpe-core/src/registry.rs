@@ -114,8 +114,8 @@ pub enum LayerSection {
     Chain,
     Modulator,
     Effect,
-    /// A Particles thing's forces (its Motion card), applied in list order; they move among
-    /// themselves, in no lane.
+    /// A Particles thing's forces (its Motion card), a Liquid's, and a Light thing's moves (its Moves card): applied
+    /// in list order; they move among themselves, in no lane.
     Force,
     /// A colour grade's mask (the Grade card): the base mask (Whole picture) first, then the
     /// masks in the order they work. Its parts and panels are its sub-layers.

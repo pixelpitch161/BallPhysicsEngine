@@ -191,6 +191,9 @@ pub const SECTION_ORDER: &[&str] = &[
     // A Light Piece's Look card (Light mode part 3).
     "Light catch",
     "Drawn on top",
+    // A Light Camera's Exposure card and a Light thing's Moves card (Light mode part 4).
+    "Shutter",
+    "Pose",
 ];
 
 /// The sections that stay folded until opened.

@@ -1,7 +1,8 @@
 //! A Light scene as the light engine wants it (part 2 decision 6, part 3 decision 23): the room from the Scene settings'
 //! Table, Air and Engine cards, then every enabled Piece and Volume in the list's order (earlier ones hold the place
 //! where see-through pieces overlap) and every enabled Light that shines at the time asked for, all in metres with y
-//! up. Nothing moves yet (motion is part 4); Switching is the one thing that changes with time.
+//! up. Things move by their Moves cards and keys (part 4, `motion`): each moving thing gets its poses across the frame's
+//! shutter, and everything else is read at the middle of the shutter.
 //!
 //! What is drawn on top of the light (a piece's Outline and Tint) is listed in [`LightSetup::overlays`]; the engine
 //! never sees it.
@@ -19,10 +20,12 @@ use bpe_light::{
 };
 use glam::Vec2;
 
-use super::{PIECE, PX_PER_M, SOURCE, VOLUME, shapes, to_metres, to_px};
+use super::motion::{PosePx, Posed, Poser};
+use super::{PIECE, PX_PER_M, SOURCE, VOLUME, deform, shapes, to_metres, to_px};
 use crate::modules::light_table::{
-    self as cards, EngineCard, Fades, GlassColour, LightAirCard, LightColour, LightMaterial, LookCard, MaterialCard,
-    MediumCard, OutlineWidth, ShapeCard, SourceCard, SourceKind, SpectrumCard, SwitchingCard, TableCard, WallKind,
+    self as cards, EngineCard, ExposureCard, Fades, GlassColour, LightAirCard, LightColour, LightMaterial, LookCard,
+    MaterialCard, MediumCard, OutlineWidth, ShapeCard, SourceCard, SourceKind, SpectrumCard, SwitchingCard, TableCard,
+    WallKind,
 };
 
 /// Said of a Line that would let light through: a line has no inside for light to travel in.
@@ -80,6 +83,8 @@ pub struct LightSetup {
     pub notes: Vec<(ThingId, &'static str)>,
     /// Outlines and tints drawn on top of the light.
     pub overlays: Vec<Overlay>,
+    /// Where every Light thing (rigs too) stands at the frame's time, in the scene's order (part 4).
+    pub poses: Vec<(ThingId, PosePx)>,
     /// The time the setup was read at, seconds.
     pub time: f32,
     /// A hash of everything the engine is given (every number to the bit): it changes exactly when the picture can.
@@ -92,11 +97,31 @@ impl LightSetup {
         Self::of_at(scene, resolved, 0.0)
     }
 
-    /// The setup of `scene` at `time` seconds (which lights shine), or `None` unless it is a Light scene.
+    /// The setup of `scene` frozen at `time` seconds (no shutter: every thing has one pose), or `None` unless it is a
+    /// Light scene. `resolved` is the scene resolved without its keys: they are applied here.
     pub fn of_at(scene: &Scene, resolved: &Resolved, time: f32) -> Option<LightSetup> {
+        Self::build(scene, resolved, time, 0.0)
+    }
+
+    /// The setup of the frame at `time` seconds of a video whose frames last `frame_seconds`: the Camera's shutter
+    /// opens at `time` and stays open its Shutter share of the frame, and each moving thing gets its poses across it
+    /// (plan decision 15).
+    pub fn of_frame(scene: &Scene, resolved: &Resolved, time: f32, frame_seconds: f32) -> Option<LightSetup> {
+        let camera = scene.order.iter().copied().find(|id| resolved.things.get(id).is_some_and(|t| t.kind == "camera"));
+        let shutter =
+            camera.map_or(0.5, |c| card_of::<ExposureCard>(resolved, c, SlotId::Exposure, cards::EXPOSURE).shutter);
+        Self::build(scene, resolved, time, shutter.clamp(0.0, 1.0) * frame_seconds.max(0.0))
+    }
+
+    /// The setup with the shutter open from `time` for `open` seconds.
+    fn build(scene: &Scene, base: &Resolved, time: f32, open: f32) -> Option<LightSetup> {
         if scene.sim != SimKind::Light {
             return None;
         }
+        let poser = Poser::new(scene, base);
+        let middle = poser.at(time + open / 2.0);
+        let keys = shutter_keys(&poser, time, open, &middle);
+        let resolved = &middle.resolved;
         let root = ThingId::ROOT;
         let table: TableCard = card_of(resolved, root, SlotId::Table, cards::TABLE);
         let air: LightAirCard = card_of(resolved, root, SlotId::LightAir, cards::AIR);
@@ -119,12 +144,17 @@ impl LightSetup {
             dark: Vec::new(),
             notes: Vec::new(),
             overlays: Vec::new(),
+            poses: Vec::new(),
             time,
             print: 0,
         };
+        out.notes.extend(middle.notes.iter().copied());
         for &id in &scene.order {
-            let (Some(thing), Some(saved)) = (resolved.things.get(&id), scene.things.get(&id)) else { continue };
-            let pose = pose_of(saved.transform.position, saved.transform.rotation);
+            let Some(thing) = resolved.things.get(&id) else { continue };
+            let Some(posed) = keys.get(&id) else { continue };
+            out.poses.push((id, posed[0]));
+            let pose = engine_pose(posed[0]);
+            let motion = Motion { keys: posed.iter().map(|p| engine_pose(*p)).collect() };
             match thing.kind.as_str() {
                 PIECE | VOLUME => {
                     let shape: ShapeCard = card_of(resolved, id, SlotId::Form, cards::SHAPE);
@@ -132,6 +162,10 @@ impl LightSetup {
                     let Some(outline) = shapes::outline_of(&shape, &scene.fonts) else {
                         out.notes.push((id, NOTHING_TO_DRAW));
                         continue;
+                    };
+                    let outline = match middle.deforms.get(&id) {
+                        Some(changes) => deform::deform(&outline, changes),
+                        None => outline,
                     };
                     let piece = if thing.kind == PIECE {
                         let card: MaterialCard = card_of(resolved, id, SlotId::Material, cards::MATERIAL);
@@ -154,6 +188,8 @@ impl LightSetup {
                         let smoke = Material::Smoke { density: card.density.max(0.0), visibility: card.shows.max(0.0) };
                         Piece::new(outline, smoke, pose)
                     };
+                    let mut piece = piece;
+                    piece.motion = motion;
                     if look.outline != OutlineWidth::Off || look.tint > 0.0 {
                         out.overlays.push(Overlay {
                             thing: id,
@@ -170,18 +206,14 @@ impl LightSetup {
                 }
                 SOURCE => {
                     let switching: SwitchingCard = card_of(resolved, id, SlotId::Switching, cards::SWITCHING);
-                    if !switching.shines_at(time) {
+                    if !switching.shines_at(time + open / 2.0) {
                         out.dark.push(id);
                         continue;
                     }
                     let source: SourceCard = card_of(resolved, id, SlotId::Source, cards::SOURCE);
                     let spectrum: SpectrumCard = card_of(resolved, id, SlotId::Spectrum, cards::SPECTRUM);
-                    out.scene.lights.push(source_of(
-                        &source,
-                        &spectrum,
-                        saved.transform.position,
-                        saved.transform.rotation,
-                    ));
+                    let size = middle.poses.get(&id).map_or(1.0, |p| p.size);
+                    out.scene.lights.push(light_of(&source, &spectrum, posed, size));
                     out.lights.push(id);
                 }
                 _ => {}
@@ -259,7 +291,7 @@ pub fn outline_of(shape: &ShapeCard) -> Option<Outline> {
 }
 
 /// A card of thing `id` in `slot` if it is a `kind` card, else the card's defaults.
-fn card_of<T: Settings>(resolved: &Resolved, id: ThingId, slot: SlotId, kind: &str) -> T {
+pub(super) fn card_of<T: Settings>(resolved: &Resolved, id: ThingId, slot: SlotId, kind: &str) -> T {
     resolved
         .things
         .get(&id)
@@ -387,13 +419,24 @@ pub fn spectrum_of(card: &SpectrumCard) -> Spectrum {
 /// A Light's cards as the engine's light, standing at `place` (screen pixels) turned `rotation` (radians, clockwise
 /// on the screen): a beam, laser, spotlight or sun shines along its turn, a strip or panel lies across it.
 pub fn source_of(card: &SourceCard, spectrum: &SpectrumCard, place: Vec2, rotation: f32) -> Light {
-    let width = (card.width / PX_PER_M).max(LEAST_SIZE);
-    let radius = (card.size / PX_PER_M).max(0.0) / 2.0;
-    let length = (card.length / PX_PER_M).max(LEAST_SIZE);
+    light_of(card, spectrum, &[PosePx { pos: place, turn: rotation, size: 1.0 }], 1.0)
+}
+
+/// A Light's cards as the engine's light at the poses `keys` across the shutter (the first at its opening), its width
+/// and length times `size` (its Moves card's Size and Breathe; never its brightness).
+pub fn light_of(card: &SourceCard, spectrum: &SpectrumCard, keys: &[PosePx], size: f32) -> Light {
+    let size = size.max(0.01);
+    let width = (card.width * size / PX_PER_M).max(LEAST_SIZE);
+    let radius = (card.size * size / PX_PER_M).max(0.0) / 2.0;
+    let length = (card.length * size / PX_PER_M).max(LEAST_SIZE);
     let rays = card.rays.clamp(1, 40);
     // Each ray's edges fade over the soft share of the ray's width.
     let soft = |w: f32| w / (2 * rays - 1) as f32 * card.soft.clamp(0.0, 1.0);
-    let mut pose = pose_of(place, rotation);
+    let first = keys.first().copied().unwrap_or(PosePx::REST);
+    // (A light's size is in its width and length: its poses keep a scale of 1.)
+    let unscaled = |p: PosePx| engine_pose(PosePx { size: 1.0, ..p });
+    let mut keys: Vec<Pose> =
+        if keys.is_empty() { vec![unscaled(first)] } else { keys.iter().map(|p| unscaled(*p)).collect() };
     let mut power = card.brightness.max(0.0) * POWER_PER_BRIGHTNESS;
     let kind = match card.kind {
         SourceKind::WhiteBeam => LightKind::Beam { width, softness: soft(width), rays, enter: false },
@@ -409,10 +452,12 @@ pub fn source_of(card: &SourceCard, spectrum: &SpectrumCard, place: Vec2, rotati
         SourceKind::Sun => {
             // Across the whole table along its turn: as wide as the table's diagonal, started half a diagonal back
             // from the middle so every path starts outside the room and is moved to where it comes in.
-            let size = crate::modules::water::SCREEN / PX_PER_M;
-            let diagonal = size.length();
-            let (s, c) = pose.angle.det_sin_cos();
-            pose.pos = -Vec2::new(c, s) * diagonal / 2.0;
+            let table = crate::modules::water::SCREEN / PX_PER_M;
+            let diagonal = table.length();
+            for pose in &mut keys {
+                let (s, c) = pose.angle.det_sin_cos();
+                pose.pos = -Vec2::new(c, s) * diagonal / 2.0;
+            }
             power *= SUN_BEAMS;
             LightKind::Beam { width: diagonal, softness: soft(diagonal), rays, enter: true }
         }
@@ -422,7 +467,78 @@ pub fn source_of(card: &SourceCard, spectrum: &SpectrumCard, place: Vec2, rotati
         (SourceKind::Lamp | SourceKind::Spotlight, Fades::LikeARealLamp) => FADE_REAL_M,
         _ => 0.0,
     };
-    Light { kind, spectrum: spectrum_of(spectrum), power, fade, motion: Motion::still(pose) }
+    Light { kind, spectrum: spectrum_of(spectrum), power, fade, motion: Motion { keys } }
+}
+
+/// A pose in the screen's pixels as the engine's, in metres with y up.
+pub fn engine_pose(p: PosePx) -> Pose {
+    Pose { pos: to_metres(p.pos), angle: -p.turn, scale: p.size.max(0.01) }
+}
+
+/// The most a thing may stray from the engine's straight blend between two shutter keys: half a pixel and half a
+/// degree (plan decision 15).
+const KEY_SLACK_PX: f32 = 0.5;
+const KEY_SLACK_TURN: f32 = 0.5 * std::f32::consts::PI / 180.0;
+/// The shutter is cut into at most this many pieces (17 keys).
+const MOST_KEY_STEPS: usize = 16;
+
+/// Every Light thing's poses across a shutter open from `time` for `open` seconds: one for a thing that doesn't move
+/// in it, otherwise 2, 3, 5, 9 or 17 evenly spread, the fewest for which every moving thing's pose half way between two
+/// keys lies within half a pixel and half a degree of the engine's straight blend.
+fn shutter_keys(poser: &Poser, time: f32, open: f32, middle: &Posed) -> BTreeMap<ThingId, Vec<PosePx>> {
+    let mut at: BTreeMap<usize, BTreeMap<ThingId, PosePx>> = BTreeMap::new();
+    if open <= 0.0 {
+        return middle.poses.iter().map(|(id, p)| (*id, vec![*p])).collect();
+    }
+    let mut pose_at = |k: usize| -> BTreeMap<ThingId, PosePx> {
+        at.entry(k)
+            .or_insert_with(|| {
+                if k * 2 == MOST_KEY_STEPS {
+                    middle.poses.clone()
+                } else {
+                    poser.at(time + open * k as f32 / MOST_KEY_STEPS as f32).poses
+                }
+            })
+            .clone()
+    };
+    let first = pose_at(0);
+    let mut steps = 1;
+    while steps < MOST_KEY_STEPS {
+        let stride = MOST_KEY_STEPS / steps;
+        let mut fits = true;
+        for k in (0..MOST_KEY_STEPS).step_by(stride) {
+            let (a, mid, b) = (pose_at(k), pose_at(k + stride / 2), pose_at(k + stride));
+            fits &= mid.iter().all(|(id, m)| match (a.get(id), b.get(id)) {
+                (Some(a), Some(b)) => {
+                    m.pos.distance((a.pos + b.pos) / 2.0) <= KEY_SLACK_PX
+                        && (m.turn - (a.turn + b.turn) / 2.0).abs() <= KEY_SLACK_TURN
+                        && (m.size - (a.size + b.size) / 2.0).abs() <= 1e-3 * m.size.abs().max(1.0)
+                }
+                _ => true,
+            });
+            if !fits {
+                break;
+            }
+        }
+        if fits {
+            break;
+        }
+        steps *= 2;
+    }
+    let stride = MOST_KEY_STEPS / steps;
+    let frames: Vec<BTreeMap<ThingId, PosePx>> = (0..=MOST_KEY_STEPS).step_by(stride).map(&mut pose_at).collect();
+    first
+        .iter()
+        .map(|(id, first)| {
+            let moves = frames.iter().any(|f| f.get(id).is_some_and(|p| p != first));
+            let keys = if moves {
+                frames.iter().map(|f| f.get(id).copied().unwrap_or(*first)).collect()
+            } else {
+                vec![*first]
+            };
+            (*id, keys)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -448,6 +564,76 @@ mod tests {
 
     fn close(a: Vec2, b: Vec2) -> bool {
         a.distance(b) < 1e-5
+    }
+
+    /// The prism of a new Light scene spinning at `rate` turns a minute.
+    fn spinning(reg: &Registry, rate: f64) -> (Scene, ThingId) {
+        let mut scene = new_light_scene(reg, "");
+        let prism = scene.order.iter().copied().find(|id| scene.things[id].name == "Prism").unwrap();
+        let layer = crate::things::light_table::rig_tools::add_move(
+            &mut scene,
+            reg,
+            prism,
+            crate::modules::light_table::moves::SPIN,
+        )
+        .unwrap();
+        set(&mut scene, prism, SlotId::Moves, &bpe_core::layered_key(layer, "rate"), Value::Number(rate));
+        (scene, prism)
+    }
+
+    #[test]
+    fn a_moving_thing_gets_poses_across_the_shutter() {
+        let reg = crate::registry();
+        let (scene, prism) = spinning(&reg, 60.0);
+        let resolved = bpe_core::resolve(&scene, &reg);
+        let frame = LightSetup::of_frame(&scene, &resolved, 1.25, 1.0 / 60.0).unwrap();
+        let at = frame.pieces.iter().position(|&p| p == prism).unwrap();
+        let keys = &frame.scene.pieces[at].motion.keys;
+        assert!(keys.len() > 1, "{keys:?}");
+        // The first key is the frame's moment; the last half a frame on (Shutter 0.5) at a turn a second.
+        let turned = |t: f32| -(t * std::f32::consts::TAU);
+        let wrap = |a: f32| (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        assert!(wrap(keys[0].angle - turned(1.25)).abs() < 1e-4, "{keys:?}");
+        assert!(wrap(keys.last().unwrap().angle - turned(1.25 + 0.5 / 60.0)).abs() < 1e-4);
+        // The beam stands still: one key. The poses list has the frame's moment.
+        assert_eq!(frame.scene.lights[0].motion.keys.len(), 1);
+        assert!(frame.poses.iter().any(|(id, p)| *id == prism && (p.turn - 1.25 * std::f32::consts::TAU).abs() < 1e-3));
+        // Shutter 0: one key.
+        let mut closed = scene.clone();
+        let camera = closed.order.iter().copied().find(|id| closed.things[id].kind == "camera").unwrap();
+        set(&mut closed, camera, SlotId::Exposure, "shutter", Value::Number(0.0));
+        let r = bpe_core::resolve(&closed, &reg);
+        let frame = LightSetup::of_frame(&closed, &r, 1.25, 1.0 / 60.0).unwrap();
+        assert_eq!(frame.scene.pieces[at].motion.keys.len(), 1);
+        // A frozen moment (the probe's) has one key too, and a still scene's prints match at any time.
+        assert_eq!(LightSetup::of_at(&scene, &resolved, 1.25).unwrap().scene.pieces[at].motion.keys.len(), 1);
+        let still = new_light_scene(&reg, "");
+        let r = bpe_core::resolve(&still, &reg);
+        assert_eq!(
+            LightSetup::of_at(&still, &r, 0.0).unwrap().print,
+            LightSetup::of_at(&still, &r, 3.0).unwrap().print
+        );
+    }
+
+    #[test]
+    fn a_keyed_shape_number_reaches_the_engine_mid_shutter() {
+        let reg = crate::registry();
+        let mut scene = new_light_scene(&reg, "");
+        let prism = scene.order.iter().copied().find(|id| scene.things[id].name == "Prism").unwrap();
+        let a = bpe_core::Address::on(prism, SlotId::Form, "size");
+        scene.set_key(&reg, &a, 0.0, Value::Number(192.0)).unwrap();
+        scene.set_key(&reg, &a, 1.0, Value::Number(384.0)).unwrap();
+        // A straight key: the shutter's middle at 0.25 + 0.5 frame of a 1 s frame is 0.5 s: size 288.
+        let mut straight = scene.tracks[&a].clone();
+        for k in &mut straight.keys {
+            k.ease = bpe_core::Ease::Linear;
+        }
+        scene.tracks.insert(a, straight);
+        let resolved = bpe_core::resolve(&scene, &reg);
+        let frame = LightSetup::of_frame(&scene, &resolved, 0.25, 1.0).unwrap();
+        let at = frame.pieces.iter().position(|&p| p == prism).unwrap();
+        let want = outline_of(&ShapeCard { size: 288.0, ..Default::default() }).unwrap();
+        assert_eq!(frame.scene.pieces[at].outline, want);
     }
 
     #[test]

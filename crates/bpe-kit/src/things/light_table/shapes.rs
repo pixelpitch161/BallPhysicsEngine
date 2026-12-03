@@ -47,6 +47,29 @@ fn open(segs: Vec<Seg>) -> Outline {
 /// A Shape card's outline in metres in the piece's own frame; `None` when it draws nothing (a pen shape with too few
 /// points, a letter the font has no outline for).
 pub fn outline_of(shape: &ShapeCard, fonts: &BTreeMap<String, SceneFont>) -> Option<Outline> {
+    let outline = unflipped(shape, fonts)?;
+    Some(if shape.flip { flipped(&outline) } else { outline })
+}
+
+/// `outline` mirrored across its own across-line (y to -y), its segments run backwards so a closed one still runs
+/// anticlockwise (Mirror copy, part 4).
+pub fn flipped(outline: &Outline) -> Outline {
+    let segs = outline
+        .segs
+        .iter()
+        .rev()
+        .map(|seg| match *seg {
+            Seg::Line { a, b } => Seg::Line { a: v(b.x, -b.y), b: v(a.x, -a.y) },
+            Seg::Arc { centre, radius, start, sweep } => {
+                Seg::Arc { centre: v(centre.x, -centre.y), radius, start: -(start + sweep), sweep }
+            }
+        })
+        .collect();
+    Outline { segs, closed: outline.closed }
+}
+
+/// [`outline_of`] before the Flipped switch.
+fn unflipped(shape: &ShapeCard, fonts: &BTreeMap<String, SceneFont>) -> Option<Outline> {
     let size = m(shape.size);
     Some(match shape.form {
         PieceForm::Prism => prism(size, shape.angle.clamp(1.0, 178.0).to_radians()),

@@ -47,15 +47,18 @@ pub fn biarc(p0: Vec2, t0: Vec2, p1: Vec2, t1: Vec2) -> Vec<Seg> {
     if t0.dot(dir) > 1.0 - 1e-6 && t1.dot(dir) > 1.0 - 1e-6 {
         return vec![Seg::Line { a: p0, b: p1 }];
     }
-    let t = t0 + t1;
-    let denom = 2.0 * (1.0 - t0.dot(t1));
-    let vt = v.dot(t);
-    let d = if denom.abs() < 1e-9 {
-        // Parallel tangents: the joint is half way.
-        let vt1 = v.dot(t1);
-        if vt1.abs() < 1e-12 { len / 2.0 } else { v.length_squared() / (4.0 * vt1) }
+    // Worked in f64 and in the form without the near-cancelling difference, so tangents that are nearly parallel (a
+    // finely sampled smooth curve) still give a joint between the ends.
+    let (v64, t064, t164) = (v.as_dvec2(), t0.as_dvec2(), t1.as_dvec2());
+    let vt = v64.dot(t064 + t164);
+    let denom = 2.0 * (1.0 - t064.dot(t164));
+    let root = (vt * vt + denom * v64.length_squared()).max(0.0).sqrt();
+    let d = if vt + root > 1e-300 {
+        (v64.length_squared() / (vt + root)) as f32
+    } else if denom.abs() > 1e-12 {
+        ((-vt + root) / denom) as f32
     } else {
-        (-vt + (vt * vt + denom * v.length_squared()).max(0.0).sqrt()) / denom
+        len / 2.0
     };
     if !(d.is_finite() && d > 0.0) {
         return vec![arc(p0, t0, p1)];

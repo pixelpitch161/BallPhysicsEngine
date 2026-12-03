@@ -11,7 +11,11 @@ use glam::Vec2;
 use crate::modules::light_table as cards;
 
 pub mod biarc;
+pub mod deform;
+pub mod loops;
+pub mod motion;
 pub mod palette;
+pub mod rig_tools;
 pub mod setup;
 pub mod shapes;
 pub mod word;
@@ -27,14 +31,16 @@ pub const SOURCE: &str = "light_source";
 pub const PIECE: &str = "light_piece";
 /// A patch of smoke.
 pub const VOLUME: &str = "light_volume";
+/// An empty centre that things can ride on (part 4): the hub of a wheel, a pendulum's pivot.
+pub const RIG: &str = "light_rig";
 
-/// Whether a thing of `kind` stands on the table: a Light, a Piece or a Volume.
+/// Whether a thing of `kind` stands on the table: a Light, a Piece, a Volume or a Rig.
 pub fn on_table(kind: &str) -> bool {
-    matches!(kind, SOURCE | PIECE | VOLUME)
+    matches!(kind, SOURCE | PIECE | VOLUME | RIG)
 }
 
 /// Every Light thing kind's id, in the order the Add menu's families list them.
-pub const KINDS: [&str; 3] = [SOURCE, PIECE, VOLUME];
+pub const KINDS: [&str; 4] = [SOURCE, PIECE, VOLUME, RIG];
 
 /// The name a new Light scene has until it is given one.
 pub const NEW_NAME: &str = "Light";
@@ -95,28 +101,35 @@ impl ThingKind for LightThingKind {
 }
 
 /// Every Light thing kind, in [`KINDS`]' order.
-fn kinds() -> [LightThingKind; 3] {
+fn kinds() -> [LightThingKind; 4] {
     [
         LightThingKind {
             id: SOURCE,
             name: "Light",
             icon: "light",
             help: "A source of light: a white beam, a laser, a lamp, a spotlight, a strip, a panel or the sun.",
-            slots: &[SlotId::Source, SlotId::Spectrum, SlotId::Switching],
+            slots: &[SlotId::Source, SlotId::Spectrum, SlotId::Switching, SlotId::Moves],
         },
         LightThingKind {
             id: PIECE,
             name: "Piece",
             icon: "shape",
             help: "Anything light meets: glass that bends and splits it, a mirror, a stop or a screen.",
-            slots: &[SlotId::Form, SlotId::Material, SlotId::PieceLook],
+            slots: &[SlotId::Form, SlotId::Material, SlotId::PieceLook, SlotId::Moves],
         },
         LightThingKind {
             id: VOLUME,
             name: "Volume",
             icon: "specks",
             help: "A patch of smoke that light passes through and lights up.",
-            slots: &[SlotId::Form, SlotId::Medium, SlotId::PieceLook],
+            slots: &[SlotId::Form, SlotId::Medium, SlotId::PieceLook, SlotId::Moves],
+        },
+        LightThingKind {
+            id: RIG,
+            name: "Rig",
+            icon: "hub",
+            help: "An empty centre other things can ride on: spin it and everything on it turns with it.",
+            slots: &[SlotId::Moves],
         },
     ]
 }
@@ -138,6 +151,9 @@ pub fn empty_light_scene(reg: &Registry, name: &str) -> Scene {
     for (slot, card) in [(SlotId::Table, cards::TABLE), (SlotId::LightAir, cards::AIR), (SlotId::Engine, cards::ENGINE)]
     {
         scene.add_slot(reg, ThingId::ROOT, slot, card).expect("the kit has the Light scene's cards");
+    }
+    if let Some(camera) = scene.order.iter().copied().find(|id| scene.things[id].kind == "camera") {
+        scene.add_slot(reg, camera, SlotId::Exposure, cards::EXPOSURE).expect("the kit has the Exposure card");
     }
     scene
 }
@@ -183,13 +199,16 @@ mod tests {
         }
         let mut light = new_light_scene(&reg, "");
         let want = [
-            (SOURCE, vec![SlotId::Source, SlotId::Spectrum, SlotId::Switching]),
-            (PIECE, vec![SlotId::Form, SlotId::Material, SlotId::PieceLook]),
-            (VOLUME, vec![SlotId::Form, SlotId::Medium, SlotId::PieceLook]),
+            (SOURCE, vec![SlotId::Source, SlotId::Spectrum, SlotId::Switching, SlotId::Moves]),
+            (PIECE, vec![SlotId::Form, SlotId::Material, SlotId::PieceLook, SlotId::Moves]),
+            (VOLUME, vec![SlotId::Form, SlotId::Medium, SlotId::PieceLook, SlotId::Moves]),
+            (RIG, vec![SlotId::Moves]),
         ];
         for (kind, slots) in want {
             let id = crate::add_thing(&mut light, &reg, kind, ThingId::ROOT).unwrap();
             let got: Vec<SlotId> = light.things[&id].slots.keys().copied().collect();
+            let mut slots = slots;
+            slots.sort();
             assert_eq!(got, slots, "{kind}");
         }
         for kind in ["balls", crate::things::water::PIECE, crate::things::sand::SAND, crate::things::sand::SPOUT] {

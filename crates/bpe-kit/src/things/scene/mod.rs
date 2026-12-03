@@ -67,6 +67,10 @@ pub struct SceneSettings {
     /// How long the video runs.
     #[setting(label = "Length", range(1, 600), unit = "s", simple, group = "Video")]
     pub duration: f32,
+    /// A Light scene's video runs round and round: what changes from frame to frame counts round the Length, so the
+    /// last frame leads back into the first (Light mode part 4). Shown only in a Light scene.
+    #[setting(label = "Loop", group = "Video")]
+    pub loops: bool,
     /// How hard everything is pulled, and which way. Down is positive y.
     #[setting(label = "Gravity", unit = "px/s²", simple, keyframe, group = "World")]
     pub gravity: Vec2,
@@ -128,6 +132,7 @@ impl Default for SceneSettings {
     fn default() -> Self {
         Self {
             duration: 20.0,
+            loops: false,
             gravity: Vec2::new(0.0, 500.0),
             background: Paint::solid(Color::rgb(0x80, 0x80, 0x80)),
             bloom: 0.0,

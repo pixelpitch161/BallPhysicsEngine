@@ -110,11 +110,14 @@ pub enum SlotId {
     PieceLook,
     /// When a Light shines (the Switching card: steady, blink, off then on; Light mode part 3).
     Switching,
+    /// A Light scene Camera's exposure (the Exposure card: the shutter; Light mode part 4). After the others, so no
+    /// other slot's place in [`SlotId::ALL`] moves.
+    Exposure,
 }
 
 impl SlotId {
     /// Every slot, in the order the inspector shows them. `slot as usize` indexes this list.
-    pub const ALL: [SlotId; 36] = [
+    pub const ALL: [SlotId; 37] = [
         SlotId::Look,
         SlotId::Trail,
         SlotId::Motion,
@@ -151,13 +154,15 @@ impl SlotId {
         SlotId::Medium,
         SlotId::PieceLook,
         SlotId::Switching,
+        SlotId::Exposure,
     ];
 
     /// A Light scene's slots in the order its cards show, for every kind of thing.
-    const LIGHT_ORDER: [SlotId; 10] = [
+    const LIGHT_ORDER: [SlotId; 12] = [
         SlotId::Table,
         SlotId::LightAir,
         SlotId::Engine,
+        SlotId::Exposure,
         SlotId::Source,
         SlotId::Spectrum,
         SlotId::Switching,
@@ -165,6 +170,7 @@ impl SlotId {
         SlotId::Material,
         SlotId::Medium,
         SlotId::PieceLook,
+        SlotId::Moves,
     ];
 
     /// A Sand scene's slots in the order its cards show, for every kind of thing.
@@ -230,6 +236,7 @@ impl SlotId {
             SlotId::Medium => "Medium",
             SlotId::PieceLook => "Look",
             SlotId::Switching => "Switching",
+            SlotId::Exposure => "Exposure",
         }
     }
 
@@ -242,7 +249,7 @@ impl SlotId {
             SlotId::Look | SlotId::Shader | SlotId::Grade => matches!(sim, SimKind::Balls | SimKind::Water),
             SlotId::Form => matches!(sim, SimKind::Water | SimKind::Sand | SimKind::Light),
             SlotId::Main => matches!(sim, SimKind::Water | SimKind::Sand),
-            SlotId::Material => matches!(sim, SimKind::Water | SimKind::Light),
+            SlotId::Material | SlotId::Moves => matches!(sim, SimKind::Water | SimKind::Light),
             SlotId::Trail
             | SlotId::Motion
             | SlotId::Bounce
@@ -252,13 +259,9 @@ impl SlotId {
             | SlotId::Mixer
             | SlotId::Health
             | SlotId::Air => sim == SimKind::Balls,
-            SlotId::Water
-            | SlotId::WaterLight
-            | SlotId::Back
-            | SlotId::Moves
-            | SlotId::Feel
-            | SlotId::Mixing
-            | SlotId::Heat => sim == SimKind::Water,
+            SlotId::Water | SlotId::WaterLight | SlotId::Back | SlotId::Feel | SlotId::Mixing | SlotId::Heat => {
+                sim == SimKind::Water
+            }
             SlotId::Battle | SlotId::Squad => sim == SimKind::Army,
             SlotId::SandWorld | SlotId::Grains | SlotId::SandFeel | SlotId::SandColour => sim == SimKind::Sand,
             SlotId::Table
@@ -268,7 +271,8 @@ impl SlotId {
             | SlotId::Spectrum
             | SlotId::Medium
             | SlotId::PieceLook
-            | SlotId::Switching => sim == SimKind::Light,
+            | SlotId::Switching
+            | SlotId::Exposure => sim == SimKind::Light,
         }
     }
 
@@ -301,7 +305,8 @@ mod tests {
 
     #[test]
     fn sound_and_mixer_slots_are_last_and_hidden() {
-        assert_eq!(SlotId::ALL.len(), 36);
+        assert_eq!(SlotId::ALL.len(), 37);
+        assert_eq!(SlotId::ALL[36], SlotId::Exposure, "the Camera's Exposure card comes last");
         assert_eq!(
             SlotId::ALL[28..36],
             [
@@ -389,6 +394,7 @@ mod tests {
             SlotId::Switching,
             SlotId::Medium,
             SlotId::PieceLook,
+            SlotId::Exposure,
         ];
         for s in light {
             assert!(s.in_sim(SimKind::Light), "{s:?}");
@@ -400,7 +406,8 @@ mod tests {
         assert!([SimKind::Water, SimKind::Sand, SimKind::Light].iter().all(|k| SlotId::Form.in_sim(*k)));
         assert!(SlotId::Material.in_sim(SimKind::Water) && SlotId::Material.in_sim(SimKind::Light));
         assert!(!SlotId::Material.in_sim(SimKind::Sand));
-        for s in [SlotId::Look, SlotId::Shader, SlotId::Grade, SlotId::Moves, SlotId::Main] {
+        assert!(SlotId::Moves.in_sim(SimKind::Water) && SlotId::Moves.in_sim(SimKind::Light), "Moves is shared");
+        for s in [SlotId::Look, SlotId::Shader, SlotId::Grade, SlotId::Main] {
             assert!(!s.in_sim(SimKind::Light), "{s:?}");
         }
         assert_eq!(
@@ -409,18 +416,20 @@ mod tests {
                 SlotId::Table,
                 SlotId::LightAir,
                 SlotId::Engine,
+                SlotId::Exposure,
                 SlotId::Source,
                 SlotId::Spectrum,
                 SlotId::Switching,
                 SlotId::Form,
                 SlotId::Material,
                 SlotId::Medium,
-                SlotId::PieceLook
+                SlotId::PieceLook,
+                SlotId::Moves
             ]
         );
         assert_eq!(
             light.map(SlotId::name),
-            ["Table", "Air", "Engine", "Source", "Spectrum", "Switching", "Medium", "Look"]
+            ["Table", "Air", "Engine", "Source", "Spectrum", "Switching", "Medium", "Look", "Exposure"]
         );
     }
 

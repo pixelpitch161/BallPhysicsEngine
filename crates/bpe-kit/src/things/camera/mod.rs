@@ -210,8 +210,9 @@ impl ThingKind for CameraKind {
     fn settings(&self) -> &'static [SettingDef] {
         CameraSettings::defs()
     }
+    /// A Light scene's Camera has an Exposure card (Light mode part 4); no other scene kind has that slot.
     fn slots(&self) -> &'static [SlotId] {
-        &[]
+        &[SlotId::Exposure]
     }
     fn default_slots(&self) -> &'static [SlotId] {
         &[]

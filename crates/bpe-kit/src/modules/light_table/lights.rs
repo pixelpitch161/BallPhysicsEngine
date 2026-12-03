@@ -49,11 +49,12 @@ pub struct SourceCard {
         unit = "px",
         simple,
         group = "Source",
-        when = "kind=white_beam|laser"
+        when = "kind=white_beam|laser",
+        keyframe
     )]
     pub width: f32,
     /// How softly the beam's edges (each ray's edges) fade, as a share of its width.
-    #[setting(label = "Soft edges", range(0, 1), group = "Source", when = "kind=white_beam|sun")]
+    #[setting(label = "Soft edges", range(0, 1), group = "Source", when = "kind=white_beam|sun", keyframe)]
     pub soft: f32,
     /// How big the lamp is across (0: a point).
     #[setting(
@@ -63,14 +64,15 @@ pub struct SourceCard {
         unit = "px",
         simple,
         group = "Source",
-        when = "kind=lamp|spotlight"
+        when = "kind=lamp|spotlight",
+        keyframe
     )]
     pub size: f32,
     /// How wide the spotlight's cone is, edge to edge.
-    #[setting(label = "Cone", range(1, 179), unit = "°", simple, group = "Source", when = "kind=spotlight")]
+    #[setting(label = "Cone", range(1, 179), unit = "°", simple, group = "Source", when = "kind=spotlight", keyframe)]
     pub cone: f32,
     /// How softly the cone's edges fade.
-    #[setting(label = "Soft cone", range(0, 60), unit = "°", group = "Source", when = "kind=spotlight")]
+    #[setting(label = "Soft cone", range(0, 60), unit = "°", group = "Source", when = "kind=spotlight", keyframe)]
     pub cone_soft: f32,
     /// How long the strip or panel is.
     #[setting(
@@ -80,7 +82,8 @@ pub struct SourceCard {
         unit = "px",
         simple,
         group = "Source",
-        when = "kind=strip|panel"
+        when = "kind=strip|panel",
+        keyframe
     )]
     pub length: f32,
     /// How many thin rays the light is cut into, with dark gaps as wide as the rays between them (1: one whole beam).
@@ -90,7 +93,7 @@ pub struct SourceCard {
     #[setting(label = "Fades", simple, group = "Source", when = "kind=lamp|spotlight")]
     pub fades: Fades,
     /// How much light it sends: the haze and the exposure do the rest.
-    #[setting(label = "Brightness", range(0, 1000), span(0, 10), simple, group = "Source")]
+    #[setting(label = "Brightness", range(0, 1000), span(0, 10), simple, group = "Source", keyframe)]
     pub brightness: f32,
 }
 
@@ -163,7 +166,8 @@ pub struct SpectrumCard {
         unit = "nm",
         simple,
         group = "Light colour",
-        when = "colour=one_colour"
+        when = "colour=one_colour",
+        keyframe
     )]
     pub nm: f32,
     /// How hot: 1900 is a candle, 3200 a halogen bulb, 6500 daylight.
@@ -174,7 +178,8 @@ pub struct SpectrumCard {
         unit = "K",
         simple,
         group = "Light colour",
-        when = "colour=glow"
+        when = "colour=glow",
+        keyframe
     )]
     pub kelvin: f32,
 }

@@ -81,7 +81,8 @@ pub struct ShapeCard {
         unit = "px",
         simple,
         group = "Outline",
-        when = "form!=block|rod|oval|pen"
+        when = "form!=block|rod|oval|pen",
+        keyframe
     )]
     pub size: f32,
     #[setting(
@@ -91,7 +92,8 @@ pub struct ShapeCard {
         unit = "px",
         simple,
         group = "Outline",
-        when = "form=block|rod|oval"
+        when = "form=block|rod|oval",
+        keyframe
     )]
     pub width: f32,
     #[setting(
@@ -101,7 +103,8 @@ pub struct ShapeCard {
         unit = "px",
         simple,
         group = "Outline",
-        when = "form=block|rod|oval"
+        when = "form=block|rod|oval",
+        keyframe
     )]
     pub height: f32,
     /// How thick a lens is at its middle, a ring's band, a bent rod.
@@ -112,11 +115,12 @@ pub struct ShapeCard {
         unit = "px",
         simple,
         group = "Outline",
-        when = "form=lens|concave_lens|flat_lens|meniscus|fresnel_lens|ring|bent_rod"
+        when = "form=lens|concave_lens|flat_lens|meniscus|fresnel_lens|ring|bent_rod",
+        keyframe
     )]
     pub thickness: f32,
     /// The prism's top corner.
-    #[setting(label = "Corner", range(5, 170), unit = "°", simple, group = "Outline", when = "form=prism")]
+    #[setting(label = "Corner", range(5, 170), unit = "°", simple, group = "Outline", when = "form=prism", keyframe)]
     pub angle: f32,
     #[setting(label = "Sides", range(3, 24), simple, group = "Outline", when = "form=drum")]
     pub sides: u32,
@@ -127,7 +131,8 @@ pub struct ShapeCard {
         unit = "°",
         simple,
         group = "Outline",
-        when = "form=bent_rod|curved_line|blades"
+        when = "form=bent_rod|curved_line|blades",
+        keyframe
     )]
     pub bend: f32,
     /// How deep the dish is.
@@ -138,11 +143,21 @@ pub struct ShapeCard {
         unit = "px",
         simple,
         group = "Outline",
-        when = "form=parabola"
+        when = "form=parabola",
+        keyframe
     )]
     pub depth: f32,
     /// The slit's opening.
-    #[setting(label = "Gap", range(0, 2000), span(0, 200), unit = "px", simple, group = "Outline", when = "form=slit")]
+    #[setting(
+        label = "Gap",
+        range(0, 2000),
+        span(0, 200),
+        unit = "px",
+        simple,
+        group = "Outline",
+        when = "form=slit",
+        keyframe
+    )]
     pub gap: f32,
     /// The pen's points, in px from the piece's place, before its turn.
     #[setting(label = "Points", group = "Outline", when = "form=pen")]
@@ -157,6 +172,10 @@ pub struct ShapeCard {
     pub letter: String,
     #[setting(label = "Font", unit = "font", simple, group = "Outline", when = "form=letter")]
     pub font: String,
+    /// The outline mirrored, left for right as it stands unturned (Mirror copy sets it; it shows only on shapes that
+    /// aren't the same both ways).
+    #[setting(label = "Flipped", group = "Outline")]
+    pub flip: bool,
 }
 
 impl Default for ShapeCard {
@@ -177,6 +196,7 @@ impl Default for ShapeCard {
             curved: false,
             letter: "A".into(),
             font: crate::text::DEFAULT_FONT.into(),
+            flip: false,
         }
     }
 }
@@ -259,13 +279,21 @@ pub struct MaterialCard {
     #[setting(label = "Material", simple, group = "Made of")]
     pub kind: LightMaterial,
     /// How strongly it bends light (its index, at yellow light): water is 1.33, glass about 1.5, diamond 2.42.
-    #[setting(label = "Bends", range(1, 4), span(1, 3), simple, group = "Made of", when = "kind=custom_glass")]
+    #[setting(
+        label = "Bends",
+        range(1, 4),
+        span(1, 3),
+        simple,
+        group = "Made of",
+        when = "kind=custom_glass",
+        keyframe
+    )]
     pub index: f32,
     /// How little it splits colours (its Abbe number): lower splits more; heavy flint is about 25, crown 64.
-    #[setting(label = "Abbe number", range(5, 100), group = "Made of", when = "kind=custom_glass")]
+    #[setting(label = "Abbe number", range(5, 100), group = "Made of", when = "kind=custom_glass", keyframe)]
     pub abbe: f32,
     /// How much of the light a half mirror turns back.
-    #[setting(label = "Turns back", range(0, 1), simple, group = "Made of", when = "kind=half_mirror")]
+    #[setting(label = "Turns back", range(0, 1), simple, group = "Made of", when = "kind=half_mirror", keyframe)]
     pub reflect: f32,
     /// The glass's colour: it soaks up the other colours as light crosses it.
     #[setting(
@@ -282,7 +310,8 @@ pub struct MaterialCard {
         span(0, 3),
         simple,
         group = "Colour glass",
-        when = "kind=crown_glass|flint_glass|fused_quartz|acrylic|water|diamond|custom_glass and colour!=clear"
+        when = "kind=crown_glass|flint_glass|fused_quartz|acrylic|water|diamond|custom_glass and colour!=clear",
+        keyframe
     )]
     pub depth: f32,
     /// How rough its surface is: light going in or out spreads (0: smooth and clear).
@@ -291,7 +320,8 @@ pub struct MaterialCard {
         range(0, 1),
         simple,
         group = "Frost",
-        when = "kind=crown_glass|flint_glass|fused_quartz|acrylic|water|diamond|custom_glass"
+        when = "kind=crown_glass|flint_glass|fused_quartz|acrylic|water|diamond|custom_glass",
+        keyframe
     )]
     pub frost: f32,
 }
@@ -314,10 +344,10 @@ impl Default for MaterialCard {
 #[derive(Clone, Debug, PartialEq, Settings)]
 pub struct MediumCard {
     /// How often light is scattered inside it.
-    #[setting(label = "Thickness", range(0, 200), span(0, 40), unit = "/m", simple, group = "Smoke patch")]
+    #[setting(label = "Thickness", range(0, 200), span(0, 40), unit = "/m", simple, group = "Smoke patch", keyframe)]
     pub density: f32,
     /// How strongly it shows light passing through.
-    #[setting(label = "Shows light", range(0, 50), span(0, 10), unit = "/m", simple, group = "Smoke patch")]
+    #[setting(label = "Shows light", range(0, 50), span(0, 10), unit = "/m", simple, group = "Smoke patch", keyframe)]
     pub shows: f32,
 }
 
@@ -358,7 +388,7 @@ pub const GLOW_INSIDE: f32 = 0.0;
 #[derive(Clone, Debug, PartialEq, Settings)]
 pub struct LookCard {
     /// How much of the light meeting its surfaces it shows as a bright edge.
-    #[setting(label = "Edge catch", range(0, 1), simple, group = "Light catch", when = "thing=light_piece")]
+    #[setting(label = "Edge catch", range(0, 1), simple, group = "Light catch", when = "thing=light_piece", keyframe)]
     pub edge: f32,
     /// How strongly light crossing glass shows inside it, as haze shows it in the air.
     #[setting(
@@ -368,7 +398,8 @@ pub struct LookCard {
         unit = "/m",
         simple,
         group = "Light catch",
-        when = "thing=light_piece"
+        when = "thing=light_piece",
+        keyframe
     )]
     pub glow: f32,
     /// A line drawn round it, on top of the light.
@@ -377,7 +408,7 @@ pub struct LookCard {
     #[setting(label = "Outline colour", simple, group = "Drawn on top", when = "outline!=off")]
     pub outline_colour: Color,
     /// A colour laid over its inside, on top of the light (0: none).
-    #[setting(label = "Tint", range(0, 1), simple, group = "Drawn on top")]
+    #[setting(label = "Tint", range(0, 1), simple, group = "Drawn on top", keyframe)]
     pub tint: f32,
     #[setting(label = "Tint colour", simple, group = "Drawn on top", when = "tint")]
     pub tint_colour: Color,
