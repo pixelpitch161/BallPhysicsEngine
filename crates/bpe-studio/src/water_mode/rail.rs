@@ -34,6 +34,8 @@ pub enum Tool {
     Mirror,
     Screen,
     Volume,
+    /// A Light scene's coloured filters.
+    Filter,
 }
 
 impl Tool {
@@ -52,8 +54,9 @@ impl Tool {
     /// A Sand scene's tools: the course's, then its own.
     pub const SAND: [Tool; 6] = [Tool::Select, Tool::Carve, Tool::Piece, Tool::Pen, Tool::Spout, Tool::Fill];
 
-    /// A Light scene's tools (Filter and Pen come with part 3, Rig with part 4, Camera with part 5).
-    pub const LIGHT: [Tool; 6] = [Tool::Select, Tool::Light, Tool::Glass, Tool::Mirror, Tool::Screen, Tool::Volume];
+    /// A Light scene's tools (Rig comes with part 4, Camera with part 5).
+    pub const LIGHT: [Tool; 8] =
+        [Tool::Select, Tool::Light, Tool::Glass, Tool::Mirror, Tool::Filter, Tool::Screen, Tool::Volume, Tool::Pen];
 
     /// The tools a scene of `sim` has on its stage.
     pub fn of(sim: SimKind) -> &'static [Tool] {
@@ -82,6 +85,7 @@ impl Tool {
             Tool::Mirror => "Mirror",
             Tool::Screen => "Screen",
             Tool::Volume => "Volume",
+            Tool::Filter => "Filter",
         }
     }
 
@@ -105,11 +109,23 @@ impl Tool {
             }
             Tool::Spout => "Click where sand should pour in.",
             Tool::Fill => "Click for a box of sand at the start, or drag round an area to fill it.",
-            Tool::Light => "Pick a light, then click to place it. It shines to the right; turn it with Rotation.",
+            Tool::Light => "Pick a light, then click to place it. It shines to the right; turn it with its dot.",
             Tool::Glass => "Pick a piece of glass, then click to place it.",
-            Tool::Mirror => "Click to place a flat mirror.",
+            Tool::Mirror => "Pick a mirror, then click to place it.",
             Tool::Screen => "Pick a screen or a stop, then click to place it.",
-            Tool::Volume => "Click to place a patch of smoke.",
+            Tool::Volume => "Pick smoke, then click to place it.",
+            Tool::Filter => "Pick a coloured filter, then click to place it.",
+        }
+    }
+
+    /// The line for the strip in a scene with `tools` on its rail: a Light scene's Pen draws glass and mirrors.
+    pub fn hint_among(self, tools: &[Tool]) -> &'static str {
+        match self {
+            Tool::Pen if tools.contains(&Tool::Light) => {
+                "Click to add points; click the first one to close the shape. Double-click or Enter ends it open, \
+                 Escape drops it."
+            }
+            _ => self.hint(),
         }
     }
 
@@ -123,7 +139,7 @@ impl Tool {
             Tool::Spout => Some(sand::SPOUT),
             Tool::Fill => Some(sand::FILL),
             Tool::Light => Some(light_table::SOURCE),
-            Tool::Glass | Tool::Mirror | Tool::Screen => Some(light_table::PIECE),
+            Tool::Glass | Tool::Mirror | Tool::Screen | Tool::Filter => Some(light_table::PIECE),
             Tool::Volume => Some(light_table::VOLUME),
             _ => None,
         }
@@ -148,7 +164,7 @@ pub fn show(ui: &mut Ui, rect: Rect, tool: &mut Tool, tools: &[Tool]) {
             child.painter().rect_filled(at, 3.0, style::HOVER);
         }
         paint(child.painter(), at, t, ink);
-        let response = response.on_hover_text(format!("{}: {}", t.name(), t.hint()));
+        let response = response.on_hover_text(format!("{}: {}", t.name(), t.hint_among(tools)));
         if response.clicked() {
             *tool = t;
         }
@@ -207,6 +223,13 @@ fn paint(painter: &Painter, rect: Rect, tool: Tool, ink: Color32) {
         Tool::Screen => {
             painter.line_segment([c + vec2(r * 0.6, -r * 1.1), c + vec2(r * 0.6, r * 1.1)], Stroke::new(2.5, ink));
             painter.line_segment([c + vec2(-r * 1.1, 0.0), c + vec2(r * 0.3, 0.0)], stroke);
+        }
+        // A slab of coloured glass, light passing through it.
+        Tool::Filter => {
+            let slab = Rect::from_center_size(c, vec2(r * 0.9, r * 2.2));
+            painter.rect_stroke(slab, 1.0, stroke, egui::StrokeKind::Inside);
+            painter.rect_filled(slab.shrink(2.5), 0.0, ink.gamma_multiply(0.45));
+            painter.line_segment([c + vec2(-r * 1.3, 0.0), c + vec2(r * 1.3, 0.0)], Stroke::new(1.0, ink));
         }
         Tool::Light | Tool::Volume => {
             crate::tree::paint_icon(painter, rect, tool.places().expect("a placing tool"), ink)

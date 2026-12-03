@@ -239,4 +239,22 @@ a5f0e85). Aedan approved the design and asked for each part to be built without 
 
 ## As built
 
-(Filled in when the part lands.)
+Everything above landed; the area notes (`docs/notes/light.md`, "Part 3") have the detail. Where it moved:
+
+- **Rays** (decision 7): the beam's spread is over the rays only (each lit cell an equal share, each with its own soft
+  edges), and the strips cut a whole number of slices per ray (`pack::whole_rays`). With the plan's fixed grid of
+  slices, slices straddling a dark gap lost 13.5 % of the light against the exact tracer.
+- **Sampled spectra** spread their values evenly from 380 to 780 nm (the plan's 20 nm steps fixed the count).
+- **Fades** (decision 8) is `1 / (1 + d / fade)` along the path (the spreading itself comes from the paths), the loss
+  counted as absorbed; Gently is 0.25 m, Like a real lamp 0.05 m.
+- **Cards**: the Look card's slot is `SlotId::PieceLook` ("Look"; `SlotId::Look` is the balls'); the Light modules split
+  into `room.rs`, `lights.rs`, `pieces.rs`. Material kind `Mirror` became `Silver`; Spectrum `Line` became
+  `One colour`.
+- **Editor**: the material list's pick is `Edit::UseMaterial` (one undo step of its own, as Sand's presets). Select's
+  Ctrl-click adds to the pick on the stage (Align needs two). Arrows and brackets act only when something is picked
+  (otherwise they still step frames). A Folder's letters move with a paste or duplicate (their places are their
+  own). The tree's lock shows only on Light, Piece and Volume rows.
+- **Pictures** (step 6): the ball renderer's `full_size_look.rs` doesn't draw Light scenes, so the full-size look is
+  `bpe-light`'s `look_dump` with `LIGHT_SIZE=1080x1920` on the four new engine scenes, looked at with 1:1 crops.
+  Outline and Tint are drawn by the editor over the light (they go into exported frames with part 5).
+- Left for later parts as planned: keyframes and rigs (4), export, exposure and floor (5), coatings and gratings (8).

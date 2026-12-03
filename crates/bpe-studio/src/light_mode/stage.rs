@@ -1,7 +1,8 @@
-//! The Light stage (plan decisions 9 to 16), in place of the ball preview, laid out as Water's: a strip with the tool
-//! in hand, its chips and how far the light has gathered at its right end; the rail with Select, Light, Glass, Mirror,
-//! Screen and Volume; and the table fitted to the room, zoomed and panned as Water's course, the light engine's picture
-//! on it with the helpers over it.
+//! The Light stage (part 2's plan decisions 9 to 16, part 3's 24 to 31), in place of the ball preview, laid out as
+//! Water's: a strip with the tool in hand, what it offers (its chips of ready pieces, the Pen's options, Select's
+//! switches and arranging) and how far the light has gathered at its right end; the rail with Select, Light, Glass,
+//! Mirror, Filter, Screen, Volume and Pen; and the table fitted to the room, zoomed and panned as Water's course, the
+//! light engine's picture on it with each piece's Outline and Tint and the helpers over it.
 
 use bpe_core::SimKind;
 use bpe_kit::modules::water::SCREEN;
@@ -10,7 +11,7 @@ use glam::Vec2;
 
 use super::job::{Gathered, LightRequest};
 use super::picture::picture_size;
-use super::{LIGHT_STOPPED, tools};
+use super::{LIGHT_STOPPED, arrange, pen, probe, thumbs, tools};
 use crate::app::Studio;
 use crate::style;
 use crate::water_mode::course_view::CourseView;
@@ -31,10 +32,19 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
     let view = CourseView::fit_zoomed(room, SCREEN, zoom, centre);
     studio.water_stage.view = Some(view);
     let tool = studio.water_stage.tool;
+    if tool != Tool::Pen {
+        studio.light_stage.pen.drop_shape();
+    }
+    // The light at the playhead (a light's Switching follows it).
+    if studio.light_run.setup.as_ref().is_some_and(|s| s.time != studio.time as f32) {
+        studio.follow_light_setup();
+    }
     let helpers = tools::helpers(studio);
     if !panning {
         if tool == Tool::Select {
             tools::select(ui, &response, studio, &view, &helpers);
+        } else if tool == Tool::Pen {
+            pen::on_stage(ui, &response, studio, &view);
         } else if response.clicked()
             && let Some(at) = response.interact_pointer_pos()
             && view.holds(at)
@@ -47,11 +57,18 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
     let painter = ui.painter_at(room);
     painter.rect_filled(view.seen_rect(), 0.0, style::chooser::LIGHT_TABLE);
     light(ui, studio, &view, dragging);
-    if !studio.light_stage.preview {
-        // (The helpers of the scene as it is after this frame's edits.)
-        let helpers = tools::helpers(studio);
-        tools::paint(ui, &painter, studio, &view, &helpers);
+    if let Some(setup) = &studio.light_run.setup {
+        tools::paint_overlays(&painter, setup, &view);
     }
+    // (The helpers of the scene as it is after this frame's edits.)
+    let helpers = tools::helpers(studio);
+    if !studio.light_stage.preview {
+        tools::paint(ui, &painter, studio, &view, &helpers);
+        if tool == Tool::Pen {
+            pen::paint(ui, &painter, studio, &view);
+        }
+    }
+    probe_card(ui, &painter, studio, &view, &response, &helpers, dragging || panning);
     painter.rect_stroke(view.seen_rect(), 0.0, Stroke::new(1.0, style::LINE), egui::StrokeKind::Outside);
     strip(ui, studio, strip_rect, dragging);
     rail::show(ui, rail_rect, &mut studio.water_stage.tool, Tool::of(SimKind::Light));
@@ -73,6 +90,35 @@ fn light(ui: &Ui, studio: &mut Studio, view: &CourseView, dragging: bool) {
     studio.light_run.picture.show(&painter, &render, shown.as_ref(), view);
     if moving || job.busy() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+    }
+    thumbs::serve(studio, &render);
+    if thumbs::waiting(studio) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+
+/// The light probe: follows the pointer resting on the table with Select in hand (not while dragging, on a handle, or
+/// with Probe off) and shows its card once it has looked.
+fn probe_card(
+    ui: &Ui,
+    painter: &egui::Painter,
+    studio: &mut Studio,
+    view: &CourseView,
+    response: &egui::Response,
+    helpers: &[tools::Helper],
+    busy: bool,
+) {
+    let on = studio.water_stage.tool == Tool::Select && !studio.light_stage.probe_off && !busy;
+    let hover = response
+        .hover_pos()
+        .filter(|p| on && view.holds(*p) && !ui.input(|i| i.pointer.any_down()))
+        .filter(|p| !tools::on_handle(studio, helpers, view, *p));
+    let setup = studio.light_run.setup.clone();
+    if studio.light_stage.probe.follow(hover, setup.as_ref(), view) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+    }
+    if let Some((at, found)) = studio.light_stage.probe.shown() {
+        probe::paint(ui, painter, view, at, &found);
     }
 }
 
@@ -99,14 +145,22 @@ fn strip(ui: &mut Ui, studio: &mut Studio, strip: Rect, dragging: bool) {
     let right =
         Rect::from_min_max(pos2(inside.right() - WORDS_W, inside.top()), pos2(inside.right(), inside.top() + STRIP_H));
     let first = Rect::from_min_size(inside.min, vec2(inside.width() - WORDS_W - 8.0, STRIP_H));
-    let layout = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
+    let layout = egui::Layout::top_down(egui::Align::Min);
     let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(first).layout(layout));
-    bar.label(RichText::new(tool.name()).font(style::semibold(13.0)));
+    bar.horizontal_wrapped(|bar| {
+        bar.set_min_height(STRIP_H);
+        bar.label(RichText::new(tool.name()).font(style::semibold(13.0)));
+        match tool {
+            Tool::Select => arrange::strip(bar, studio),
+            Tool::Pen => pen::strip(bar, studio),
+            _ => {}
+        }
+        bar.label(RichText::new(tool.hint_among(&Tool::LIGHT)).color(style::MUTED));
+        if let Some(note) = note(studio) {
+            bar.label(RichText::new(note).color(style::TEXT));
+        }
+    });
     tools::chips(&mut bar, studio, tool);
-    bar.label(RichText::new(tool.hint()).color(style::MUTED));
-    if let Some(note) = note(studio) {
-        bar.label(RichText::new(note).color(style::TEXT));
-    }
     let moving = studio.light_run.moving(dragging);
     if let Some((text, problem)) = words(studio, moving) {
         let layout = egui::Layout::right_to_left(egui::Align::Center);

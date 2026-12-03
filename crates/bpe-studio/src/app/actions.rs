@@ -27,6 +27,7 @@ impl Studio {
         let (parent, after) = crate::things::paste_place(&self.scene, at.or(self.selection.primary));
         match self.scene.paste_things(&self.kit.registry, &clip, parent, after) {
             Ok(pasted) if !pasted.tops.is_empty() => {
+                crate::light_mode::arrange::shift_new(&mut self.scene, &pasted.tops);
                 tree::select_all(&mut self.selection, &pasted.tops);
                 self.status = crate::things::pasted_words(&clip, &pasted);
                 self.separate_edit = true;
@@ -56,6 +57,7 @@ impl Studio {
         if copies.is_empty() {
             return false;
         }
+        crate::light_mode::arrange::shift_new(&mut self.scene, &copies);
         tree::select_all(&mut self.selection, &copies);
         self.separate_edit = true;
         true

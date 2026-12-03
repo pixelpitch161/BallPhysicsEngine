@@ -114,6 +114,7 @@ pub(crate) mod emitter_card;
 /// The Find a setting box.
 mod find;
 mod header;
+mod light_material;
 mod own;
 mod physics;
 mod placement;
@@ -308,6 +309,9 @@ pub fn show(
         }
         if thing.kind == bpe_kit::things::sand::SAND {
             sand_presets::start_from(ui, (scene, reg), id, time, &mut edits);
+        }
+        if thing.kind == bpe_kit::things::light_table::PIECE {
+            light_material::row(ui, resolved, id, &mut edits);
         }
         ui.add_space(6.0);
 

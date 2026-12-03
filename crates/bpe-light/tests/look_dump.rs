@@ -1,5 +1,6 @@
 //! A quick look at every test scene on this machine's device: `LIGHT_OUT=<folder> cargo test -p bpe-light --test
-//! look_dump -- --ignored`.
+//! look_dump -- --ignored`. `LIGHT_ONLY=a,b` picks scenes by name; `LIGHT_SIZE=1080x1920` draws them that big (the
+//! full-size look check; 270 x 480 when not given).
 
 mod common;
 
@@ -11,7 +12,10 @@ fn dump() {
     let out = std::path::PathBuf::from(std::env::var("LIGHT_OUT").expect("LIGHT_OUT"));
     let only = std::env::var("LIGHT_ONLY").ok();
     let mut engine = common::engine();
-    let (w, h) = (270, 480);
+    let (w, h) = std::env::var("LIGHT_SIZE")
+        .ok()
+        .and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))))
+        .unwrap_or((270, 480));
     for (name, scene) in scenes::all() {
         if only.as_ref().is_some_and(|o| !o.split(',').any(|n| n == name)) {
             continue;

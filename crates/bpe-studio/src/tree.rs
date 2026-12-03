@@ -62,6 +62,8 @@ enum Action {
     StartRename(ThingId),
     Rename(ThingId, String),
     Toggle(ThingId),
+    /// A Light scene's thing locked on the stage, or unlocked.
+    Lock(ThingId),
     Collapse(ThingId, bool),
     Duplicate(ThingId),
     Copy(ThingId),
@@ -382,6 +384,12 @@ pub fn show(
                 out.edited = true;
             }
         }
+        Some(Action::Lock(id)) => {
+            if let Some(thing) = scene.things.get_mut(&id) {
+                thing.locked = !thing.locked;
+                out.edited = true;
+            }
+        }
         Some(Action::Collapse(id, collapsed)) => {
             if collapsed {
                 tree.collapsed.insert(id);
@@ -391,6 +399,7 @@ pub fn show(
         }
         Some(Action::Duplicate(id)) => {
             let copies = crate::things::duplicate(scene, reg, &with_selection(id));
+            crate::light_mode::arrange::shift_new(scene, &copies);
             select_all(selection, &copies);
             out.edited |= !copies.is_empty();
             out.separate |= !copies.is_empty();
@@ -797,6 +806,22 @@ fn row(ui: &mut Ui, tree: &mut Tree, scene: &Scene, thing: &Thing, cx: &RowCx, a
                 if response.on_hover_text(help).clicked() {
                     *action = Some(Action::Toggle(id));
                 }
+                // A Light scene's things on the table can be locked there, so a click on the stage passes them by.
+                if scene.sim == bpe_core::SimKind::Light && bpe_kit::things::light_table::on_table(&thing.kind) {
+                    let help = if thing.locked {
+                        "Locked: the stage can't pick or move it. Click to unlock it."
+                    } else {
+                        "Click to lock it, so the stage can't pick or move it."
+                    };
+                    let (rect, response) = ui.allocate_exact_size(Vec2::new(14.0, 16.0), Sense::click());
+                    let name = format!("{} {}", if thing.locked { "Unlock" } else { "Lock" }, thing.name);
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
+                    let ink = if thing.locked || response.hovered() { style::TEXT } else { style::FAINT };
+                    paint_lock(ui.painter(), rect, thing.locked, ink);
+                    if response.on_hover_text(help).clicked() {
+                        *action = Some(Action::Lock(id));
+                    }
+                }
             });
         }
     });
@@ -1000,6 +1025,30 @@ fn paint_hook(painter: &egui::Painter, rect: Rect, ink: Color32) {
         ink,
         Stroke::NONE,
     ));
+}
+
+/// A padlock: shut for a locked thing, its shackle open for one that isn't.
+pub(crate) fn paint_lock(painter: &egui::Painter, rect: Rect, shut: bool, ink: Color32) {
+    let c = rect.center();
+    let body = Rect::from_center_size(c + egui::vec2(0.0, 2.5), egui::vec2(9.0, 7.0));
+    let stroke = Stroke::new(1.3, ink);
+    if shut {
+        painter.rect_filled(body, 1.5, ink);
+    } else {
+        painter.rect_stroke(body, 1.5, stroke, egui::StrokeKind::Inside);
+    }
+    // The shackle: an arch over the body, lifted off one side when open.
+    let lift = if shut { 0.0 } else { 2.5 };
+    let mut arch = Vec::new();
+    for i in 0..=10 {
+        let a = std::f32::consts::PI * i as f32 / 10.0;
+        arch.push(egui::pos2(c.x - 3.0 * a.cos(), body.top() - lift - 4.0 * a.sin()));
+    }
+    arch.insert(0, egui::pos2(c.x - 3.0, body.top() - if shut { 0.0 } else { lift }));
+    if shut {
+        arch.push(egui::pos2(c.x + 3.0, body.top()));
+    }
+    painter.add(egui::Shape::line(arch, stroke));
 }
 
 /// An open eye for a shown thing, a struck-through one for a hidden thing.

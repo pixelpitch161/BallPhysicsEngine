@@ -28,6 +28,11 @@ pub const PIECE: &str = "light_piece";
 /// A patch of smoke.
 pub const VOLUME: &str = "light_volume";
 
+/// Whether a thing of `kind` stands on the table: a Light, a Piece or a Volume.
+pub fn on_table(kind: &str) -> bool {
+    matches!(kind, SOURCE | PIECE | VOLUME)
+}
+
 /// Every Light thing kind's id, in the order the Add menu's families list them.
 pub const KINDS: [&str; 3] = [SOURCE, PIECE, VOLUME];
 

@@ -1,13 +1,18 @@
-//! The Light stage's tools and helpers (plan decisions 13 to 16): the options strip's chips for each placing tool, a
-//! click that adds the chip's thing, Select's pick and drag, and the helpers drawn over the light (every piece's outline,
-//! a volume's dashed, every light's marker with its direction). The Preview switch hides the helpers.
+//! The Light stage's tools and helpers (part 2's plan decisions 13 to 16, part 3's 24 to 26 and 30): the options
+//! strip's chips of ready pieces, each with the light engine's picture of it; a click that adds the picked one;
+//! Select's pick (Ctrl adds to the pick) and drag, and the turn and size dots on one picked thing; and what is drawn
+//! over the light: each piece's Outline and Tint (always, as the video will show them), and the helpers (every piece's
+//! outline, a volume's dashed, every light's marker with its direction, the aim guide). The Preview switch hides the
+//! helpers.
 
 use bpe_core::{Settings, SlotId, ThingId, Value};
 use bpe_kit::modules::light_table::{ShapeCard, SourceCard, SourceKind};
-use bpe_kit::things::light_table::{self as light, PIECE, SOURCE, VOLUME, outline_of, pose_of, posed_px};
-use eframe::egui::{self, Align2, Painter, Pos2, Rect, Stroke, Ui, vec2};
+use bpe_kit::things::light_table::palette::{self, Ready, Shelf};
+use bpe_kit::things::light_table::{self as light, LightSetup, PIECE, SOURCE, VOLUME, pose_of, posed_px, to_px};
+use eframe::egui::{self, Align2, Painter, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use glam::Vec2;
 
+use super::thumbs;
 use crate::app::Studio;
 use crate::style;
 use crate::water_mode::course_view::CourseView;
@@ -18,178 +23,97 @@ use crate::water_mode::stage::MARKER_R;
 const NEAR_LINE: f32 = 6.0;
 /// A light's direction arrow beyond its marker (screen points).
 const ARROW: f32 = 26.0;
+/// A chip's picture's side (points).
+pub const CHIP: f32 = 64.0;
+/// How far above its box a turn dot sits, and a handle's radius (points).
+const TURN_ABOVE: f32 = 22.0;
+const HANDLE_R: f32 = 5.0;
+/// The turn dot's steps without Alt.
+const TURN_STEP: f32 = std::f32::consts::PI / 12.0;
+/// The least any length on a scaled Shape card becomes (px).
+const LEAST_LENGTH: f64 = 4.0;
+/// The Shape card's lengths the size dot scales together.
+const LENGTHS: [&str; 6] = ["size", "width", "height", "thickness", "depth", "gap"];
+/// The colour the aim guide follows (nm): the middle of what the eye sees.
+const AIM_NM: f64 = 560.0;
 
-/// What a click with the Light tool adds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LightChip {
-    #[default]
-    WhiteBeam,
-    RedLaser,
-    GreenLaser,
-    BlueLaser,
-    Lamp,
+/// The ready pieces' shelf a placing tool offers.
+pub fn shelf_of(tool: Tool) -> Option<Shelf> {
+    Some(match tool {
+        Tool::Light => Shelf::Light,
+        Tool::Glass => Shelf::Glass,
+        Tool::Mirror => Shelf::Mirror,
+        Tool::Filter => Shelf::Filter,
+        Tool::Screen => Shelf::Screen,
+        Tool::Volume => Shelf::Volume,
+        _ => return None,
+    })
 }
 
-/// What a click with the Glass tool adds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum GlassChip {
-    #[default]
-    Prism,
-    Block,
-    Ball,
-    Lens,
+/// What a click with `tool` adds: the ready piece picked on its strip (`None` for Select and Pen).
+pub fn adds(studio: &Studio, tool: Tool) -> Option<Ready> {
+    shelf_of(tool).map(|shelf| studio.light_stage.picked(shelf))
 }
 
-/// What a click with the Screen tool adds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ScreenChip {
-    #[default]
-    WhiteCard,
-    BlackStop,
-}
-
-impl LightChip {
-    pub const ALL: [LightChip; 5] =
-        [LightChip::WhiteBeam, LightChip::RedLaser, LightChip::GreenLaser, LightChip::BlueLaser, LightChip::Lamp];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            LightChip::WhiteBeam => "White beam",
-            LightChip::RedLaser => "Red laser",
-            LightChip::GreenLaser => "Green laser",
-            LightChip::BlueLaser => "Blue laser",
-            LightChip::Lamp => "Lamp",
-        }
-    }
-
-    /// The cards' settings it starts with.
-    fn sets(self) -> Sets {
-        let laser = |nm: f64| {
-            vec![
-                (SlotId::Source, "kind", Value::Choice("laser".into())),
-                (SlotId::Source, "width", Value::Number(2.0)),
-                (SlotId::Spectrum, "colour", Value::Choice("line".into())),
-                (SlotId::Spectrum, "nm", Value::Number(nm)),
-            ]
-        };
-        match self {
-            LightChip::WhiteBeam => Vec::new(),
-            LightChip::RedLaser => laser(638.0),
-            LightChip::GreenLaser => laser(532.0),
-            LightChip::BlueLaser => laser(450.0),
-            LightChip::Lamp => vec![(SlotId::Source, "kind", Value::Choice("lamp".into()))],
-        }
-    }
-}
-
-impl GlassChip {
-    pub const ALL: [GlassChip; 4] = [GlassChip::Prism, GlassChip::Block, GlassChip::Ball, GlassChip::Lens];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            GlassChip::Prism => "Prism",
-            GlassChip::Block => "Block",
-            GlassChip::Ball => "Ball",
-            GlassChip::Lens => "Lens",
-        }
-    }
-
-    fn sets(self) -> Sets {
-        let form = |f: &str| (SlotId::Form, "form", Value::Choice(f.into()));
-        match self {
-            GlassChip::Prism => vec![form("prism"), (SlotId::Material, "kind", Value::Choice("flint_glass".into()))],
-            GlassChip::Block => vec![form("block")],
-            GlassChip::Ball => vec![form("ball")],
-            GlassChip::Lens => vec![form("lens")],
-        }
-    }
-}
-
-impl ScreenChip {
-    pub const ALL: [ScreenChip; 2] = [ScreenChip::WhiteCard, ScreenChip::BlackStop];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            ScreenChip::WhiteCard => "White card",
-            ScreenChip::BlackStop => "Black stop",
-        }
-    }
-
-    fn sets(self) -> Sets {
-        let (size, kind) = match self {
-            ScreenChip::WhiteCard => (300.0, "white"),
-            ScreenChip::BlackStop => (150.0, "black"),
-        };
-        vec![
-            (SlotId::Form, "form", Value::Choice("line".into())),
-            (SlotId::Form, "size", Value::Number(size)),
-            (SlotId::Material, "kind", Value::Choice(kind.into())),
-        ]
-    }
-}
-
-/// Settings on a new thing's cards: the card's slot, the setting's key and its value.
-type Sets = Vec<(SlotId, &'static str, Value)>;
-
-/// What a click with `tool` adds: the thing's kind, its name and its cards' settings (`None` for Select).
-pub fn adds(studio: &Studio, tool: Tool) -> Option<(&'static str, &'static str, Sets)> {
-    let stage = &studio.light_stage;
-    match tool {
-        Tool::Light => Some((SOURCE, stage.light.name(), stage.light.sets())),
-        Tool::Glass => Some((PIECE, stage.glass.name(), stage.glass.sets())),
-        Tool::Mirror => Some((
-            PIECE,
-            "Flat mirror",
-            vec![
-                (SlotId::Form, "form", Value::Choice("line".into())),
-                (SlotId::Form, "size", Value::Number(200.0)),
-                (SlotId::Material, "kind", Value::Choice("mirror".into())),
-            ],
-        )),
-        Tool::Screen => Some((PIECE, stage.screen.name(), stage.screen.sets())),
-        Tool::Volume => Some((
-            VOLUME,
-            "Smoke patch",
-            vec![(SlotId::Form, "form", Value::Choice("ball".into())), (SlotId::Form, "size", Value::Number(300.0))],
-        )),
-        _ => None,
-    }
-}
-
-/// The options strip's chips for `tool`, the picked one remembered on the stage.
+/// The options strip's chips for `tool`: each ready piece on its shelf as its picture with its name under it, the
+/// picked one ringed; one that comes later greyed. Scrolls sideways when they don't fit.
 pub fn chips(ui: &mut Ui, studio: &mut Studio, tool: Tool) {
-    let stage = &mut studio.light_stage;
-    fn row<T: Copy + PartialEq>(ui: &mut Ui, all: &[T], picked: &mut T, name: fn(T) -> &'static str) {
-        for chip in all {
-            if ui.selectable_label(*picked == *chip, name(*chip)).clicked() {
-                *picked = *chip;
-            }
-        }
-    }
-    match tool {
-        Tool::Light => row(ui, &LightChip::ALL, &mut stage.light, LightChip::name),
-        Tool::Glass => row(ui, &GlassChip::ALL, &mut stage.glass, GlassChip::name),
-        Tool::Screen => row(ui, &ScreenChip::ALL, &mut stage.screen, ScreenChip::name),
-        _ => {}
-    }
-}
-
-/// Adds what `tool` adds at the world point `at`, names it after its chip, picks it and goes back to Select, in one
-/// undo step.
-pub fn place(studio: &mut Studio, tool: Tool, at: Vec2) {
-    let Some((kind, name, sets)) = adds(studio, tool) else { return };
-    let reg = &studio.kit.registry;
-    match bpe_kit::add_thing(&mut studio.scene, reg, kind, ThingId::ROOT) {
-        Ok(id) => {
-            if let Some(thing) = studio.scene.things.get_mut(&id) {
-                thing.name = name.into();
-                thing.transform.position = at;
-                for (slot, key, value) in sets {
-                    if let Some(card) = thing.slots.get_mut(&slot) {
-                        card.params.set(key, value);
-                    }
+    let Some(shelf) = shelf_of(tool) else { return };
+    let picked = studio.light_stage.picked(shelf).id;
+    let mut pick = None;
+    egui::ScrollArea::horizontal().id_salt(("light chips", shelf as u8)).auto_shrink([false, true]).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            for ready in palette::shelf(shelf) {
+                if chip(ui, &ready, ready.id == picked) {
+                    pick = Some(ready.id);
                 }
             }
+        });
+    });
+    if let Some(id) = pick {
+        studio.light_stage.pick(id);
+    }
+}
+
+/// One chip. Whether it was clicked (and can be picked).
+fn chip(ui: &mut Ui, ready: &Ready, picked: bool) -> bool {
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let (rect, response) = ui.allocate_exact_size(vec2(CHIP + 8.0, CHIP + 20.0), Sense::click());
+    let open = ready.later.is_none();
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, open, picked, ready.name));
+    let painter = ui.painter_at(rect);
+    let tile = Rect::from_min_size(rect.min + vec2(4.0, 2.0), vec2(CHIP, CHIP));
+    let shown = open.then(|| thumbs::picture(&thumbs::chip_key(ready.id))).flatten();
+    match shown {
+        Some(texture) => {
+            let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            painter.image(texture, tile, uv, style::UNTINTED);
+        }
+        None => _ = painter.rect_filled(tile, 3.0, style::chooser::LIGHT_TABLE),
+    }
+    if !open {
+        painter.rect_filled(tile, 3.0, style::PANEL.gamma_multiply(0.6));
+    }
+    let ring = if picked {
+        Stroke::new(2.0, style::TEXT_STRONG)
+    } else if response.hovered() && open {
+        Stroke::new(1.0, style::TEXT)
+    } else {
+        Stroke::new(1.0, style::LINE)
+    };
+    painter.rect_stroke(tile, 3.0, ring, egui::StrokeKind::Outside);
+    let ink = if open { style::TEXT } else { style::FAINT };
+    let name = painter.layout(ready.name.to_owned(), small, ink, CHIP + 8.0);
+    painter.galley(egui::pos2(rect.center().x - name.size().x / 2.0, tile.bottom() + 3.0), name, ink);
+    let hint = ready.later.map_or_else(|| format!("{}: click it, then click the table", ready.name), str::to_owned);
+    response.on_hover_text(hint).clicked() && open
+}
+
+/// Adds what `tool` adds at the world point `at`, picks it and goes back to Select, in one undo step.
+pub fn place(studio: &mut Studio, tool: Tool, at: Vec2) {
+    let Some(ready) = adds(studio, tool) else { return };
+    match palette::add_ready(&mut studio.scene, &studio.kit.registry, &ready, at, 0.0, ThingId::ROOT) {
+        Ok(id) => {
             studio.selection.set(id);
             studio.separate_edit = true;
         }
@@ -207,6 +131,28 @@ pub struct Helper {
     pub rotation: f32,
     /// A piece's or a volume's outline (world pixels) and whether it is closed.
     pub outline: Option<(Vec<Vec2>, bool)>,
+    /// Locked: the stage can't pick or drag it.
+    pub locked: bool,
+}
+
+impl Helper {
+    /// Its box on the screen: round its outline, or its marker for a light.
+    pub fn screen_box(&self, view: &CourseView) -> Rect {
+        match &self.outline {
+            Some((points, _)) if !points.is_empty() => {
+                Rect::from_points(&points.iter().map(|p| view.to_screen(*p)).collect::<Vec<_>>())
+            }
+            _ => Rect::from_center_size(view.to_screen(self.place), Vec2::splat(MARKER_R * 2.0).to_array().into()),
+        }
+    }
+
+    /// Where its turn dot is, and its size dot (pieces and volumes only).
+    pub fn handles(&self, view: &CourseView) -> (Pos2, Option<Pos2>) {
+        let b = self.screen_box(view);
+        let turn = egui::pos2(b.center().x, b.top() - TURN_ABOVE);
+        let size = (self.kind != SOURCE).then(|| b.right_bottom() + vec2(6.0, 6.0));
+        (turn, size)
+    }
 }
 
 /// Every enabled Light thing in the scene's order.
@@ -225,23 +171,28 @@ pub fn helpers(studio: &Studio) -> Vec<Helper> {
         let outline = (kind != SOURCE).then(|| {
             let shape =
                 resolved.slots.get(&SlotId::Form).map(|c| ShapeCard::from_params(&c.params)).unwrap_or_default();
-            posed_px(&outline_of(&shape), pose_of(place, rotation))
+            let closed = shape.form.closed(shape.closed);
+            match light::shapes::outline_of(&shape, &scene.fonts) {
+                Some(outline) => posed_px(&outline, pose_of(place, rotation)),
+                None => (Vec::new(), closed),
+            }
         });
-        out.push(Helper { id, kind, place, rotation, outline });
+        out.push(Helper { id, kind, place, rotation, outline, locked: thing.locked });
     }
     out
 }
 
-/// The thing under the screen point `at`: a light's marker first (the last drawn first), then the pieces and volumes in
-/// the list's order (inside a closed outline, or near an open one).
+/// The thing under the screen point `at` that the stage can pick: a light's marker first (the last drawn first), then
+/// the pieces and volumes in the list's order (inside a closed outline, or near an open one). Locked things are left
+/// out.
 pub fn thing_at(helpers: &[Helper], view: &CourseView, at: Pos2) -> Option<ThingId> {
     let near = |p: Vec2| view.to_screen(p).distance(at) <= MARKER_R + 1.0;
-    if let Some(h) = helpers.iter().rev().find(|h| h.kind == SOURCE && near(h.place)) {
+    if let Some(h) = helpers.iter().rev().find(|h| h.kind == SOURCE && !h.locked && near(h.place)) {
         return Some(h.id);
     }
     let world = view.to_world(at);
     let reach = NEAR_LINE / view.scale();
-    helpers.iter().find_map(|h| {
+    helpers.iter().filter(|h| !h.locked).find_map(|h| {
         let (points, closed) = h.outline.as_ref()?;
         let hit = if *closed { inside(points, world) } else { distance_to_line(points, world) <= reach };
         hit.then_some(h.id)
@@ -272,46 +223,231 @@ fn distance_to_line(points: &[Vec2], p: Vec2) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
-/// Select on the stage: a click picks the thing under the pointer (an empty click clears the pick); a drag moves it,
-/// snapped to the grid unless Alt is held.
+/// A handle being dragged.
+#[derive(Clone, Debug)]
+pub(crate) enum HandleDrag {
+    /// The turn dot: the thing, its middle (world px), its turn and the pointer's angle round its middle at the start.
+    Turn { id: ThingId, middle: Vec2, rotation: f32, angle: f32 },
+    /// The size dot: the thing, its middle (world px), the pointer's distance from it and its Shape card at the start.
+    Size { id: ThingId, middle: Vec2, reach: f32, start: bpe_core::Params },
+}
+
+/// The one picked thing that shows handles: picked alone, not locked, with Select in hand.
+pub fn handled<'a>(studio: &Studio, helpers: &'a [Helper]) -> Option<&'a Helper> {
+    if studio.water_stage.tool != Tool::Select || !studio.selection.extra.is_empty() {
+        return None;
+    }
+    let id = studio.selection.primary?;
+    helpers.iter().find(|h| h.id == id && !h.locked)
+}
+
+/// The handle under the screen point `at`, if any, as the drag it starts.
+fn handle_at(studio: &Studio, helpers: &[Helper], view: &CourseView, at: Pos2) -> Option<HandleDrag> {
+    let h = handled(studio, helpers)?;
+    let (turn, size) = h.handles(view);
+    let middle = view.to_world(h.screen_box(view).center());
+    let middle = if h.kind == SOURCE { h.place } else { middle };
+    let reach = HANDLE_R + 3.0;
+    if turn.distance(at) <= reach {
+        let d = at - view.to_screen(middle);
+        return Some(HandleDrag::Turn { id: h.id, middle, rotation: h.rotation, angle: d.y.atan2(d.x) });
+    }
+    if let Some(size) = size
+        && size.distance(at) <= reach
+    {
+        let start = studio.scene.things.get(&h.id)?.slots.get(&SlotId::Form)?.params.clone();
+        let reach = view.to_world(at).distance(middle).max(1.0);
+        return Some(HandleDrag::Size { id: h.id, middle, reach, start });
+    }
+    None
+}
+
+/// Whether the screen point `at` is on a handle.
+pub fn on_handle(studio: &Studio, helpers: &[Helper], view: &CourseView, at: Pos2) -> bool {
+    handle_at(studio, helpers, view, at).is_some()
+}
+
+/// Applies a handle's drag with the pointer at `at`: the turn in 15° steps (Alt: free), or every length on the Shape
+/// card scaled together (at least 4 px each) and a pen's or letter's points with them.
+fn drag_handle(studio: &mut Studio, drag: &HandleDrag, view: &CourseView, at: Pos2, alt: bool) {
+    match drag {
+        HandleDrag::Turn { id, middle, rotation, angle } => {
+            let d = at - view.to_screen(*middle);
+            let mut turn = rotation + (d.y.atan2(d.x) - angle);
+            if !alt {
+                turn = (turn / TURN_STEP).round() * TURN_STEP;
+            }
+            if let Some(thing) = studio.scene.things.get_mut(id)
+                && thing.transform.rotation != turn
+            {
+                thing.transform.rotation = turn;
+            }
+        }
+        HandleDrag::Size { id, middle, reach, start } => {
+            let f = f64::from(view.to_world(at).distance(*middle).max(0.0) / reach);
+            let Some(card) = studio.scene.things.get_mut(id).and_then(|t| t.slots.get_mut(&SlotId::Form)) else {
+                return;
+            };
+            let scaled = scale_shape(start, f);
+            if card.params != scaled {
+                card.params = scaled;
+            }
+        }
+    }
+}
+
+/// A Shape card's settings `params` with every length times `f` (each at least 4 px) and its points with them. Lengths
+/// the card doesn't hold yet are scaled from their defaults.
+pub fn scale_shape(params: &bpe_core::Params, f: f64) -> bpe_core::Params {
+    let shape = ShapeCard::from_params(params);
+    let now = [shape.size, shape.width, shape.height, shape.thickness, shape.depth, shape.gap];
+    let mut out = params.clone();
+    for (key, n) in LENGTHS.into_iter().zip(now) {
+        out.set(key, Value::Number((f64::from(n) * f).max(LEAST_LENGTH)));
+    }
+    if let Some(Value::Points(points)) = params.get("points") {
+        let f = f as f32;
+        out.set("points", Value::Points(points.iter().map(|[x, y]| [x * f, y * f]).collect()));
+    }
+    out
+}
+
+/// Select on the stage: a press on a handle drags it; otherwise a click picks the thing under the pointer (Ctrl adds
+/// it to the pick or takes it out; an empty click clears the pick) and a drag moves it, snapped to the grid unless Alt
+/// is held. Locked things can't be picked or dragged here.
 pub fn select(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &CourseView, helpers: &[Helper]) {
+    let alt = ui.input(|i| i.modifiers.alt);
     if response.drag_started()
         && let Some(press) = ui.input(|i| i.pointer.press_origin())
         && view.holds(press)
-        && let Some(id) = thing_at(helpers, view, press)
-        && let Some(thing) = studio.scene.things.get(&id)
     {
-        studio.selection.set(id);
-        studio.water_stage.drag = Some((id, thing.transform.position - view.to_world(press)));
+        if let Some(handle) = handle_at(studio, helpers, view, press) {
+            studio.light_stage.handle = Some(handle);
+        } else if let Some(id) = thing_at(helpers, view, press)
+            && let Some(thing) = studio.scene.things.get(&id)
+        {
+            if !studio.selection.contains(id) {
+                studio.selection.set(id);
+            }
+            studio.water_stage.drag = Some((id, thing.transform.position - view.to_world(press)));
+        }
     }
     if response.dragged()
         && let Some(at) = response.interact_pointer_pos()
-        && let Some((id, held)) = studio.water_stage.drag
     {
-        let alt = ui.input(|i| i.modifiers.alt);
-        let to = crate::grid::snap_point(view.to_world(at) + held, studio.grid.step(alt));
-        if let Some(thing) = studio.scene.things.get_mut(&id)
-            && thing.transform.position != to
-        {
-            thing.transform.position = to;
+        if let Some(handle) = studio.light_stage.handle.clone() {
+            drag_handle(studio, &handle, view, at, alt);
+        } else if let Some((id, held)) = studio.water_stage.drag {
+            let to = crate::grid::snap_point(view.to_world(at) + held, studio.grid.step(alt));
+            if let Some(thing) = studio.scene.things.get_mut(&id)
+                && thing.transform.position != to
+            {
+                thing.transform.position = to;
+            }
         }
     }
     if !response.dragged() {
         studio.water_stage.drag = None;
+        studio.light_stage.handle = None;
     }
     if response.clicked()
         && let Some(at) = response.interact_pointer_pos()
         && view.holds(at)
     {
+        let ctrl = ui.input(|i| i.modifiers.command);
         match thing_at(helpers, view, at) {
+            Some(id) if ctrl => studio.selection.toggle(id),
             Some(id) => studio.selection.set(id),
+            None if ctrl => {}
             None => studio.selection.clear(),
         }
     }
 }
 
-/// Draws the helpers: every piece's outline thin (a volume's dashed), the picked ones stronger, and every light's
-/// marker with an arrow along its direction (a beam with a line across its width) and its name.
+/// Draws each piece's Outline and Tint (its Look card) over the light: the tint filling a closed shape's inside
+/// (holes left open), the outline along every loop.
+pub fn paint_overlays(painter: &Painter, setup: &LightSetup, view: &CourseView) {
+    for o in &setup.overlays {
+        let screen: Vec<Vec<Pos2>> = o.loops.iter().map(|l| l.iter().map(|p| view.to_screen(*p)).collect()).collect();
+        if o.closed && o.tint > 0.0 {
+            let colour = crate::widgets::picker_color(o.tint_colour).gamma_multiply(o.tint.clamp(0.0, 1.0));
+            fill_even_odd(painter, &screen, colour);
+        }
+        if o.width > 0.0 {
+            let stroke = Stroke::new(o.width * view.scale(), crate::widgets::picker_color(o.colour));
+            for l in &screen {
+                let mut l = l.clone();
+                if o.closed
+                    && let Some(first) = l.first().copied()
+                {
+                    l.push(first);
+                }
+                painter.add(egui::Shape::line(l, stroke));
+            }
+        }
+    }
+}
+
+/// Fills the inside of `loops` (even-odd: a loop inside another is a hole) with `colour`, as one span of rectangles a
+/// screen row.
+fn fill_even_odd(painter: &Painter, loops: &[Vec<Pos2>], colour: egui::Color32) {
+    let all = loops.iter().flatten().copied().collect::<Vec<_>>();
+    if all.len() < 3 {
+        return;
+    }
+    let clip = painter.clip_rect();
+    let b = Rect::from_points(&all).intersect(clip);
+    if !b.is_positive() {
+        return;
+    }
+    const ROW: f32 = 1.0;
+    let mut y = b.top();
+    let mut xs = Vec::new();
+    let mut mesh = egui::Mesh::default();
+    while y < b.bottom() {
+        let mid = y + ROW / 2.0;
+        xs.clear();
+        for l in loops {
+            for i in 0..l.len() {
+                let (a, c) = (l[i], l[(i + 1) % l.len()]);
+                if (a.y > mid) != (c.y > mid) {
+                    xs.push(a.x + (mid - a.y) / (c.y - a.y) * (c.x - a.x));
+                }
+            }
+        }
+        xs.sort_by(f32::total_cmp);
+        for pair in xs.chunks_exact(2) {
+            let (l, r) = (pair[0].max(b.left()), pair[1].min(b.right()));
+            if r > l {
+                mesh.add_colored_rect(Rect::from_min_max(egui::pos2(l, y), egui::pos2(r, y + ROW)), colour);
+            }
+        }
+        y += ROW;
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The aim guide's lines (world px): for the picked light, or every light whose aim meets a picked piece, its path
+/// through each stop.
+pub fn aim_lines(studio: &Studio) -> Vec<Vec<Vec2>> {
+    let Some(setup) = &studio.light_run.setup else { return Vec::new() };
+    let picked = |id: ThingId| studio.selection.contains(id);
+    let mut out = Vec::new();
+    for (i, &id) in setup.lights.iter().enumerate() {
+        let stops = bpe_light::reference::aim(&setup.scene, i, AIM_NM);
+        let meets = stops
+            .iter()
+            .any(|s| usize::try_from(s.piece).ok().and_then(|p| setup.pieces.get(p)).is_some_and(|&p| picked(p)));
+        if stops.len() >= 2 && (picked(id) || meets) {
+            out.push(stops.iter().map(|s| to_px(Vec2::new(s.at[0] as f32, s.at[1] as f32))).collect());
+        }
+    }
+    out
+}
+
+/// Draws the helpers: every piece's outline thin (a volume's dashed), the picked ones stronger, every light's marker
+/// with an arrow along its direction (a beam with a line across its width) and its name, the aim guide, and the one
+/// picked thing's turn and size dots.
 pub fn paint(ui: &Ui, painter: &Painter, studio: &Studio, view: &CourseView, helpers: &[Helper]) {
     let small = egui::TextStyle::Small.resolve(ui.style());
     for h in helpers.iter().filter(|h| h.kind != SOURCE) {
@@ -328,6 +464,15 @@ pub fn paint(ui: &Ui, painter: &Painter, studio: &Studio, view: &CourseView, hel
             painter.add(egui::Shape::line(screen, stroke));
         }
     }
+    if !studio.light_stage.aim_off {
+        for line in aim_lines(studio) {
+            let screen: Vec<Pos2> = line.iter().map(|p| view.to_screen(*p)).collect();
+            painter.extend(egui::Shape::dotted_line(&screen, style::TEXT_STRONG, 6.0, 1.0));
+            for p in &screen[1..] {
+                painter.circle_filled(*p, 2.5, style::TEXT_STRONG);
+            }
+        }
+    }
     for h in helpers.iter().filter(|h| h.kind == SOURCE) {
         let Some(thing) = studio.scene.things.get(&h.id) else { continue };
         let at = view.to_screen(h.place);
@@ -340,7 +485,7 @@ pub fn paint(ui: &Ui, painter: &Painter, studio: &Studio, view: &CourseView, hel
             .and_then(|t| t.slots.get(&SlotId::Source))
             .map(|c| SourceCard::from_params(&c.params))
             .unwrap_or_default();
-        if source.kind != SourceKind::Lamp {
+        if !matches!(source.kind, SourceKind::Lamp | SourceKind::Strip) {
             let (sin, cos) = h.rotation.sin_cos();
             let way = vec2(cos, sin);
             let tip = at + way * (MARKER_R + ARROW);
@@ -348,10 +493,17 @@ pub fn paint(ui: &Ui, painter: &Painter, studio: &Studio, view: &CourseView, hel
             painter.line_segment([at + way * MARKER_R, tip], line);
             painter.line_segment([tip, tip - way * 7.0 + way.rot90() * 4.0], line);
             painter.line_segment([tip, tip - way * 7.0 - way.rot90() * 4.0], line);
-            if source.kind == SourceKind::WhiteBeam {
-                let half = (source.width.max(0.0) * view.scale() / 2.0).max(MARKER_R + 2.0);
-                painter.line_segment([at - way.rot90() * half, at + way.rot90() * half], line);
-            }
+        }
+        let across = match source.kind {
+            SourceKind::WhiteBeam => Some(source.width),
+            SourceKind::Strip | SourceKind::Panel => Some(source.length),
+            _ => None,
+        };
+        if let Some(across) = across {
+            let (sin, cos) = h.rotation.sin_cos();
+            let side = vec2(-sin, cos);
+            let half = (across.max(0.0) * view.scale() / 2.0).max(MARKER_R + 2.0);
+            painter.line_segment([at - side * half, at + side * half], Stroke::new(1.0, ink));
         }
         painter.circle_filled(at, MARKER_R, style::PANEL);
         painter.circle_stroke(at, MARKER_R, Stroke::new(1.0, ink));
@@ -361,6 +513,15 @@ pub fn paint(ui: &Ui, painter: &Painter, studio: &Studio, view: &CourseView, hel
         }
         let name = at + vec2(MARKER_R + 6.0, 0.0);
         painter.text(name, Align2::LEFT_CENTER, &thing.name, small.clone(), style::TEXT);
+    }
+    if let Some(h) = handled(studio, helpers) {
+        let (turn, size) = h.handles(view);
+        let b = h.screen_box(view);
+        painter.line_segment([egui::pos2(b.center().x, b.top()), turn], Stroke::new(1.0, style::TEXT_STRONG));
+        for p in std::iter::once(turn).chain(size) {
+            painter.circle_filled(p, HANDLE_R, style::PANEL);
+            painter.circle_stroke(p, HANDLE_R, Stroke::new(1.5, style::TEXT_STRONG));
+        }
     }
 }
 
@@ -376,5 +537,19 @@ mod tests {
         let line = [Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0)];
         assert_eq!(distance_to_line(&line, Vec2::new(5.0, 3.0)), 3.0);
         assert_eq!(distance_to_line(&line, Vec2::new(13.0, 4.0)), 5.0);
+    }
+
+    #[test]
+    fn the_size_dot_scales_every_length_together() {
+        let mut params = bpe_core::Params::default();
+        params.set("form", Value::Choice("pen".into()));
+        params.set("size", Value::Number(100.0));
+        params.set("points", Value::Points(vec![[0.0, 0.0], [10.0, 20.0]]));
+        let twice = scale_shape(&params, 2.0);
+        assert_eq!(twice.get("size"), Some(&Value::Number(200.0)));
+        assert_eq!(twice.get("width"), Some(&Value::Number(600.0)), "a default scaled too");
+        assert_eq!(twice.get("points"), Some(&Value::Points(vec![[0.0, 0.0], [20.0, 40.0]])));
+        let tiny = scale_shape(&params, 0.001);
+        assert_eq!(tiny.get("gap"), Some(&Value::Number(LEAST_LENGTH)), "4 px at least");
     }
 }
