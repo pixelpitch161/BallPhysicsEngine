@@ -30,7 +30,13 @@ struct Path {
     moment: f32,
     seed: u32,
     start: f32,
+    // How far the path has travelled from its light, metres (Fades with distance).
+    dist: f32,
 }
+
+// A fading light's near distance (`Light::fade`; 0 when the root's light doesn't fade): a path's light is times
+// `fade / (fade + dist)`.
+var<private> g_fade: f32;
 
 // A test ray's state: its slot, its choice bits and how many it has used, how many events it has written.
 var<private> g_ray: u32;
@@ -80,12 +86,32 @@ fn record(p: Path, kind: u32, id: i32) {
 // The segment a path just travelled, the light per metre it shows at its start and the share of that left at its end.
 struct Trip { a: vec2<f32>, b: vec2<f32>, ca: vec3<f32>, keep: f32 }
 
-// Moves the path `t` along, thinning it by the medium's haze and `extra` (per metre); returns what it showed.
+// Moves the path `t` along, thinning it by the medium's haze and `extra` (per metre), soaking each lane up by a
+// coloured glass's absorption and fading it with distance; returns what it showed.
 fn travel(p: ptr<function, Path>, t: f32, extra: f32) -> Trip {
     let vis = medium_vis((*p).medium);
-    let ca = xyz_of(*p) * vis;
-    let keep = exp(-(medium_thin((*p).medium) + extra) * t);
-    (*p).energy = (*p).energy * keep;
+    let before = xyz_of(*p);
+    let ca = before * vis;
+    var keep = exp(-(medium_thin((*p).medium) + extra) * t);
+    if (g_fade > 0.0) {
+        keep = keep * (g_fade + (*p).dist) / (g_fade + (*p).dist + t);
+    }
+    (*p).dist = (*p).dist + t;
+    var lane_keep = vec4<f32>(keep);
+    var tinted = false;
+    for (var l = 0u; l < 4u; l = l + 1u) {
+        let ab = absorb_at((*p).medium, (*p).lanes[l]);
+        if (ab > 0.0) {
+            tinted = true;
+            lane_keep[l] = keep * exp(-ab * t);
+        }
+    }
+    (*p).energy = (*p).energy * lane_keep;
+    if (tinted) {
+        // One colour along a segment: the light shown inside coloured glass keeps its start colour, scaled by how
+        // much of its brightness is left at the end.
+        keep = select(0.0, xyz_of(*p).y / before.y, before.y > 0.0);
+    }
     let a = (*p).pos;
     let b = a + (*p).dir * t;
     let nm = (*p).lanes[hero(*p)];
@@ -113,6 +139,9 @@ struct Surf {
     glow: f32,
     catch_share: f32,
     rough: f32,
+    // A mirror's reflectance table; 1 at a half mirror (its share is `r` at every wavelength).
+    table: u32,
+    half: u32,
 }
 
 const S_LEAVE: u32 = 0u;
@@ -124,7 +153,8 @@ const S_GLASS: u32 = 5u;
 const S_FROSTED: u32 = 6u;
 
 fn surf_prepare(p: Path, hit: Hit) -> Surf {
-    var s = Surf(S_ABSORB, hit.id, p.medium, hit.normal, 1.0, 1.0, 0.0, 0.0, 0.0, 0u, 0.0, 0.0, 0.0, 0.0);
+    var s = Surf(S_ABSORB, hit.id, p.medium, hit.normal, 1.0, 1.0, 0.0, 0.0, 0.0, 0u, 0.0, 0.0, 0.0, 0.0,
+                 TABLE_SILVER, 0u);
     if (dot(p.dir, hit.normal) >= 0.0) { s.facing = -hit.normal; }
     if (hit.id < 0) {
         let side = u32(-1 - hit.id);
@@ -139,7 +169,19 @@ fn surf_prepare(p: Path, hit: Hit) -> Surf {
     s.catch_share = pc.edge_catch;
     if (pc.acting == 1u) {
         let m = materials[pc.material];
-        if (m.kind == KIND_MIRROR) { s.what = S_MIRROR; }
+        if (m.kind == KIND_HALF) {
+            // A beam splitter: clear glass with the same index on both sides and a set share reflected.
+            s.what = S_GLASS;
+            s.half = 1u;
+            let n = index_of(p.medium, p.lanes[hero(p)], p.pos, p.moment);
+            s.n1 = n;
+            s.n2 = n;
+            s.rs = m.albedo;
+            s.rp = m.albedo;
+            s.r = m.albedo;
+            return s;
+        }
+        if (m.kind == KIND_MIRROR) { s.what = S_MIRROR; s.table = m.reflect; }
         else if (m.kind == KIND_WHITE) { s.what = S_WHITE; s.albedo = m.albedo; s.glow = m.glow; }
         else { s.what = S_ABSORB; }
         return s;
@@ -208,7 +250,7 @@ fn glass_apply(p: ptr<function, Path>, s: Surf, normal: vec2<f32>, rs: f32, r: f
 }
 
 fn mirror_apply(p: ptr<function, Path>, s: Surf) {
-    for (var l = 0u; l < 4u; l = l + 1u) { (*p).energy[l] = (*p).energy[l] * silver((*p).lanes[l]); }
+    for (var l = 0u; l < 4u; l = l + 1u) { (*p).energy[l] = (*p).energy[l] * metal(s.table, (*p).lanes[l]); }
     (*p).dir = reflect_dir((*p).dir, s.facing);
 }
 
@@ -299,7 +341,8 @@ fn lone_surface(p: ptr<function, Path>, hit: Hit) -> bool {
             if (dot((*p).dir, tilted) < 0.0) { normal = tilted; break; }
         }
     }
-    let f = fresnel(s.n1, s.n2, -dot((*p).dir, normal));
+    var f = fresnel(s.n1, s.n2, -dot((*p).dir, normal));
+    if (s.half == 1u) { f = vec2<f32>(s.r, s.r); }
     let r = (*p).fs * f.x + (1.0 - (*p).fs) * f.y;
     let reflect = lone_choice(p, r);
     glass_apply(p, s, normal, f.x, r, reflect);

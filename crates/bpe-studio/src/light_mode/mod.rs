@@ -3,21 +3,27 @@
 //! table and the light engine's picture shows live under them (`job`, `picture`); and the sentences for what a Light
 //! scene hasn't got yet.
 
+pub mod arrange;
 pub mod job;
+pub mod materials;
+pub mod pen;
 pub mod picture;
+pub mod probe;
 pub mod stage;
+pub mod thumbs;
 pub mod tools;
 
 #[cfg(test)]
 mod stage_tests;
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bpe_kit::things::light_table::LightSetup;
+use bpe_kit::things::light_table::palette::{self, Ready, Shelf};
 
 pub use stage::stage;
-pub use tools::{GlassChip, LightChip, ScreenChip};
 
 use crate::app::Studio;
 
@@ -44,10 +50,17 @@ pub const REST: Duration = Duration::from_millis(150);
 pub struct LightStage {
     /// Hides every helper (outlines, markers, names), so the stage shows the light as the video will.
     pub preview: bool,
-    /// The chip picked on each tool's strip.
-    pub light: LightChip,
-    pub glass: GlassChip,
-    pub screen: ScreenChip,
+    /// The ready piece picked on each placing tool's strip (its first until one is picked).
+    picked: HashMap<Shelf, &'static str>,
+    /// Select's switches: the light probe and the aim guide (both on until switched off).
+    pub probe_off: bool,
+    pub aim_off: bool,
+    /// The Pen tool's shape being drawn and its options.
+    pub pen: pen::Pen,
+    /// A handle being dragged on the stage.
+    pub(crate) handle: Option<tools::HandleDrag>,
+    /// The light probe's card.
+    pub(crate) probe: probe::ProbeState,
     /// Whether the pointer was over the table last frame: Space held there pans with a drag
     /// (`app/shortcuts.rs`, as over Water's course).
     pub(crate) over_table: bool,
@@ -58,6 +71,29 @@ impl LightStage {
     pub fn for_new_scene(&mut self) {
         self.preview = false;
         self.over_table = false;
+        self.handle = None;
+        self.pen.drop_shape();
+        self.probe = probe::ProbeState::default();
+    }
+
+    /// The ready piece picked on `shelf`'s strip.
+    pub fn picked(&self, shelf: Shelf) -> Ready {
+        let on_shelf = palette::shelf(shelf);
+        self.picked
+            .get(&shelf)
+            .and_then(|id| on_shelf.iter().find(|r| r.id == *id))
+            .or_else(|| on_shelf.iter().find(|r| r.later.is_none()))
+            .cloned()
+            .expect("every shelf has a piece")
+    }
+
+    /// Picks the ready piece `id` on its shelf's strip (one that comes later can't be picked).
+    pub fn pick(&mut self, id: &str) {
+        if let Some(ready) = palette::find(id)
+            && ready.later.is_none()
+        {
+            self.picked.insert(ready.shelf, ready.id);
+        }
     }
 }
 
@@ -71,15 +107,23 @@ pub struct LightRun {
     pub picture: picture::LightPicture,
     /// When the setup's print last changed.
     pub changed_at: Option<Instant>,
+    /// The small pictures asked of this thread (`thumbs`).
+    pub(crate) thumbs_asked: HashSet<String>,
 }
 
 impl LightRun {
-    /// Takes `setup` in: a new print is a new setup (and the stage draws small until it rests); the same print keeps
-    /// the one held. `None` stops the light and lets its picture go.
+    /// Takes `setup` in: a new print is a new setup (and the stage draws small until it rests); new notes, overlays
+    /// (Outline and Tint, drawn on top) or moment replace it without restarting the light; otherwise the one held
+    /// stays. `None` stops the light and lets its picture go.
     pub fn set(&mut self, setup: Option<LightSetup>, render: Option<&egui_wgpu::RenderState>) {
         match setup {
             Some(setup) => {
-                let new = self.setup.as_ref().is_none_or(|old| old.print != setup.print || old.notes != setup.notes);
+                let new = self.setup.as_ref().is_none_or(|old| {
+                    old.print != setup.print
+                        || old.notes != setup.notes
+                        || old.overlays != setup.overlays
+                        || old.time != setup.time
+                });
                 if new {
                     if self.setup.as_ref().is_none_or(|old| old.print != setup.print) {
                         self.changed_at = Some(Instant::now());
@@ -114,10 +158,11 @@ impl Studio {
         self.scene.sim == bpe_core::SimKind::Light
     }
 
-    /// Follows the scene: the light's setup made again from it (`None` unless a Light scene). Runs on every change, even
-    /// during a drag: the stage draws the light small while it moves.
+    /// Follows the scene: the light's setup made again from it at the playhead (`None` unless a Light scene), so a
+    /// light's Switching shows. Runs on every change, even during a drag (the stage draws the light small while it
+    /// moves), and on every frame the playhead moves.
     pub(crate) fn follow_light_setup(&mut self) {
-        let setup = LightSetup::of(&self.scene, &self.resolved);
+        let setup = LightSetup::of_at(&self.scene, &self.resolved, self.time as f32);
         self.light_run.set(setup, self.panels.inspector.render.as_ref());
     }
 }

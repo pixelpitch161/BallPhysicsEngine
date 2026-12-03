@@ -194,11 +194,105 @@ pub fn laser_focus() -> LightScene {
     let mut s = dark_table();
     s.pieces.push(Piece::glass(Outline::biconvex(0.15, 0.03), Glass::Crown, Pose::at(-0.1, 0.0)));
     s.lights.push(Light {
-        kind: LightKind::Beam { width: 0.1, softness: 0.005 },
+        kind: LightKind::Beam { width: 0.1, softness: 0.005, rays: 1, enter: false },
         spectrum: Spectrum::Lines(vec![532.0]),
         power: 1.0,
+        fade: 0.0,
         motion: Motion::still(Pose::at(-0.27, 0.0)),
     });
+    s
+}
+
+/// A white beam split by a half mirror at 45°: half goes on through a block of red glass onto a white wall, half up
+/// onto a gold mirror that sends it right through a diamond ball.
+pub fn half_mirror_and_colours() -> LightScene {
+    let mut s = dark_table();
+    let mirror = |m: Material, x: f32, y: f32| {
+        Piece::new(Outline::line(Vec2::new(-0.05, 0.0), Vec2::new(0.05, 0.0)), m, Pose::at(x, y).turned(PI / 4.0))
+    };
+    s.pieces.push(mirror(Material::HalfMirror { reflect: 0.5 }, -0.12, 0.0));
+    s.pieces.push(mirror(Material::Mirror(Metal::Gold), -0.12, 0.3));
+    let red = Tint { filter: Filter::Red, depth: 1.0 };
+    s.pieces.push(Piece::new(
+        Outline::rect(0.06, 0.15),
+        Material::Glass { kind: Glass::Acrylic, glow_inside: 0.0, tint: Some(red) },
+        Pose::at(0.1, 0.0),
+    ));
+    s.pieces.push(Piece::glass(Outline::circle(0.05), Glass::Diamond, Pose::at(0.12, 0.3)));
+    s.pieces.push(mirror(Material::Mirror(Metal::Aluminium), 0.12, -0.3));
+    s.lights.push(Light::beam(Vec2::new(-0.27, 0.0), 0.0, 0.02, 1.0));
+    s.table.walls[1] = Wall::White { albedo: 0.5, glow: 1.0 };
+    s
+}
+
+/// The new lights in thin haze: a spotlight with a soft cone, a strip light, a panel light and a beam of five rays,
+/// round a fused-quartz block.
+pub fn spot_strip_panel() -> LightScene {
+    let mut s = dark_table();
+    s.pieces.push(Piece::glass(Outline::rect(0.1, 0.1), Glass::FusedQuartz, Pose::at(0.05, 0.05)));
+    let at = |x: f32, y: f32, angle: f32| Motion::still(Pose { pos: Vec2::new(x, y), angle, scale: 1.0 });
+    s.lights.push(Light {
+        kind: LightKind::Spot { radius: 0.005, half_angle: 15f32.to_radians(), softness: 5f32.to_radians() },
+        spectrum: Spectrum::Blackbody(3200.0),
+        power: 1.0,
+        fade: 0.0,
+        motion: at(-0.25, 0.35, -0.6),
+    });
+    s.lights.push(Light {
+        kind: LightKind::Strip { length: 0.2 },
+        spectrum: Spectrum::Weighted(vec![(450.0, 1.0), (545.0, 2.0), (610.0, 1.5)]),
+        power: 0.6,
+        fade: 0.0,
+        motion: at(0.0, -0.4, PI / 2.0),
+    });
+    s.lights.push(Light {
+        kind: LightKind::Panel { length: 0.15 },
+        spectrum: Spectrum::Sampled(vec![0.2, 0.5, 1.0, 0.8, 0.4, 0.2, 0.1]),
+        power: 0.8,
+        fade: 0.0,
+        motion: at(0.25, 0.1, PI),
+    });
+    s.lights.push(Light {
+        kind: LightKind::Beam { width: 0.08, softness: 0.002, rays: 5, enter: false },
+        spectrum: Spectrum::Daylight,
+        power: 1.0,
+        fade: 0.0,
+        motion: at(-0.27, -0.15, 0.2),
+    });
+    s
+}
+
+/// Sunlight from outside the room, in four rays, falling through a crown-glass prism.
+pub fn sun_rays() -> LightScene {
+    let mut s = dark_table();
+    s.pieces.push(Piece::glass(prism_outline(0.08, PI / 2.0), Glass::Crown, Pose::at(0.0, 0.0)));
+    let angle = -50f32.to_radians();
+    let back = Vec2::new(angle.cos(), angle.sin()) * -0.6;
+    s.lights.push(Light {
+        kind: LightKind::Beam { width: 0.5, softness: 0.01, rays: 4, enter: true },
+        spectrum: Spectrum::Daylight,
+        power: 1.0,
+        fade: 0.0,
+        motion: Motion::still(Pose { pos: back, angle, scale: 1.0 }),
+    });
+    s.table.walls[3] = Wall::White { albedo: 0.0, glow: 1.0 };
+    s
+}
+
+/// A lamp and a spotlight whose light fades with distance, in haze.
+pub fn fading_lamps() -> LightScene {
+    let mut s = dark_table();
+    let mut lamp = Light::lamp(Vec2::new(0.0, 0.25), 0.003, 1.0);
+    lamp.fade = 0.1;
+    s.lights.push(lamp);
+    s.lights.push(Light {
+        kind: LightKind::Spot { radius: 0.003, half_angle: 25f32.to_radians(), softness: 0.0 },
+        spectrum: Spectrum::Daylight,
+        power: 1.0,
+        fade: 0.05,
+        motion: Motion::still(Pose { pos: Vec2::new(0.0, -0.3), angle: PI / 2.0, scale: 1.0 }),
+    });
+    s.pieces.push(Piece::glass(Outline::circle(0.06), Glass::Water, Pose::at(0.08, -0.05)));
     s
 }
 
@@ -222,5 +316,9 @@ pub fn all() -> Vec<(&'static str, LightScene)> {
         ("graded_arc", graded_arc()),
         ("dim_glow", dim_glow()),
         ("laser_focus", laser_focus()),
+        ("half_mirror_and_colours", half_mirror_and_colours()),
+        ("spot_strip_panel", spot_strip_panel()),
+        ("sun_rays", sun_rays()),
+        ("fading_lamps", fading_lamps()),
     ]
 }

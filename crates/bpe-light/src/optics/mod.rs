@@ -5,7 +5,7 @@
 pub mod cie;
 pub mod spectrum;
 
-use crate::scene::{Glass, Metal};
+use crate::scene::{Filter, Glass, Metal};
 
 /// The speed of light, metres per nanosecond.
 pub const C_M_PER_NS: f64 = 0.299_792_458;
@@ -70,6 +70,17 @@ pub fn glass_curve(kind: Glass) -> IndexCurve {
             b: [1.737_596_95, 0.313_747_346, 1.898_781_01, 0.0],
             c: [0.013_188_707, 0.062_306_814_2, 155.236_29, 0.0],
         },
+        // Malitson (1965).
+        Glass::FusedQuartz => IndexCurve::Sellmeier {
+            b: [0.696_166_3, 0.407_942_6, 0.897_479_4, 0.0],
+            c: [0.068_404_3 * 0.068_404_3, 0.116_241_4 * 0.116_241_4, 9.896_161 * 9.896_161, 0.0],
+        },
+        // PMMA, Sultanova et al. (2009).
+        Glass::Acrylic => IndexCurve::Sellmeier { b: [1.1819, 0.0, 0.0, 0.0], c: [0.011_313, 0.0, 0.0, 0.0] },
+        // Peter (1923).
+        Glass::Diamond => {
+            IndexCurve::Sellmeier { b: [0.3306, 4.3356, 0.0, 0.0], c: [0.1750 * 0.1750, 0.1060 * 0.1060, 0.0, 0.0] }
+        }
         // Daimon and Masumura (2007), 20 °C.
         Glass::Water => IndexCurve::Sellmeier {
             b: [5.684_027_565e-1, 1.726_177_391e-1, 2.086_189_578e-2, 1.130_748_688e-1],
@@ -129,10 +140,31 @@ pub fn reflect(d: [f64; 2], n: [f64; 2]) -> [f64; 2] {
     [d[0] - k * n[0], d[1] - k * n[1]]
 }
 
-/// A metal's reflectance at `nm` (unpolarised; both polarisations alike near normal incidence, which is all part 1
-/// needs).
+/// Aluminium's reflectance at normal incidence every 20 nm from 380 to 780 (Rakić 1995).
+const ALUMINIUM: [f64; 21] = [
+    0.9245, 0.9240, 0.9235, 0.9225, 0.9215, 0.9205, 0.9195, 0.9180, 0.9165, 0.9150, 0.9135, 0.9115, 0.9095, 0.9070,
+    0.9040, 0.9000, 0.8950, 0.8890, 0.8810, 0.8720, 0.8660,
+];
+/// Gold's reflectance at normal incidence every 20 nm from 380 to 780 (Johnson and Christy 1972).
+const GOLD: [f64; 21] = [
+    0.370, 0.375, 0.380, 0.378, 0.375, 0.385, 0.430, 0.520, 0.650, 0.770, 0.850, 0.900, 0.925, 0.940, 0.950, 0.957,
+    0.962, 0.966, 0.969, 0.972, 0.974,
+];
+
+/// A table every 20 nm from 380, read at `nm` (straight between entries).
+fn every_20nm(table: &[f64; 21], nm: f64) -> f64 {
+    let f = ((nm - 380.0) / 20.0).clamp(0.0, 20.0);
+    let i = (f as usize).min(19);
+    let t = f - i as f64;
+    table[i] * (1.0 - t) + table[i + 1] * t
+}
+
+/// A metal's reflectance at `nm` (unpolarised; both polarisations alike near normal incidence, which is all the
+/// engine uses).
 pub fn metal_reflectance(metal: Metal, nm: f64) -> f64 {
     match metal {
+        Metal::Aluminium => every_20nm(&ALUMINIUM, nm),
+        Metal::Gold => every_20nm(&GOLD, nm),
         // Silver: about 0.90 in the near ultraviolet edge of the visible, 0.97 by 500 nm, 0.985 in the red.
         Metal::Silver => {
             let t = ((nm - 380.0) / 120.0).clamp(0.0, 1.0);
@@ -141,4 +173,33 @@ pub fn metal_reflectance(metal: Metal, nm: f64) -> f64 {
             blue + red
         }
     }
+}
+
+/// The thickness the filter curves are for, metres (2 mm, a catalogue filter glass's).
+pub const FILTER_THICKNESS: f64 = 0.002;
+
+/// The share of light a 2 mm filter glass passes at `nm`: smooth curves shaped after common filter glasses (long-pass
+/// edges for red, amber and yellow; bands for green, cyan, blue and violet; a notch for magenta), each passing at
+/// most 0.9 (the glass's own surfaces are worked out by Fresnel, not here) and at least 0.0005.
+pub fn filter_transmission(filter: Filter, nm: f64) -> f64 {
+    // A smooth step from 0 to 1 across `at` over `width` nanometres.
+    let edge = |at: f64, width: f64| 1.0 / (1.0 + (-(nm - at) / (width * 0.25)).exp());
+    let band = |middle: f64, half: f64, soft: f64| edge(middle - half, soft) * (1.0 - edge(middle + half, soft));
+    let pass = match filter {
+        Filter::Red => edge(610.0, 25.0),
+        Filter::Amber => edge(570.0, 30.0),
+        Filter::Yellow => edge(500.0, 30.0),
+        Filter::Green => band(530.0, 45.0, 40.0),
+        Filter::Cyan => band(495.0, 75.0, 40.0),
+        Filter::Blue => band(445.0, 50.0, 45.0) + 0.6 * edge(720.0, 40.0),
+        Filter::Violet => band(410.0, 35.0, 30.0) + 0.5 * edge(700.0, 40.0),
+        Filter::Magenta => 1.0 - 0.995 * band(540.0, 45.0, 35.0),
+    };
+    (0.9 * pass.clamp(0.0, 1.0)).max(0.0005)
+}
+
+/// How strongly coloured glass soaks up light at `nm`, per metre, at `depth` (1: the 2 mm filter's colour).
+pub fn tint_absorption(filter: Filter, depth: f64, nm: f64) -> f64 {
+    let t = filter_transmission(filter, nm) / 0.9;
+    -t.max(1e-4).ln() / FILTER_THICKNESS * depth.max(0.0)
 }

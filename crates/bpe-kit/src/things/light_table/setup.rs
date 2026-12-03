@@ -1,42 +1,70 @@
-//! A Light scene as the light engine wants it (plan decision 6): the room from the Scene settings' Table, Air and
-//! Engine cards, then every enabled Piece and Volume in the list's order (earlier ones hold the place where see-through
-//! pieces overlap) and every enabled Light, all in metres with y up. Nothing moves yet (motion is part 4), so the scene
-//! is read once, at time 0.
+//! A Light scene as the light engine wants it (part 2 decision 6, part 3 decision 23): the room from the Scene settings'
+//! Table, Air and Engine cards, then every enabled Piece and Volume in the list's order (earlier ones hold the place
+//! where see-through pieces overlap) and every enabled Light that shines at the time asked for, all in metres with y
+//! up. Nothing moves yet (motion is part 4); Switching is the one thing that changes with time.
+//!
+//! What is drawn on top of the light (a piece's Outline and Tint) is listed in [`LightSetup::overlays`]; the engine
+//! never sees it.
 
+use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use bpe_core::maths::Maths;
-use bpe_core::{Resolved, Scene, Settings, SimKind, SlotId, ThingId};
+use bpe_core::scene_fonts::SceneFont;
+use bpe_core::{Color, Resolved, Scene, Settings, SimKind, SlotId, ThingId};
 use bpe_light::{
-    EngineSettings, Glass, Haze, Light, LightKind, LightScene, Material, Metal, Motion, Outline, Piece, Pose, Seg,
-    Spectrum, Table, Wall,
+    EngineSettings, Filter, Finish, Glass, Haze, Light, LightKind, LightScene, Material, Metal, Motion, Outline, Piece,
+    Pose, Seg, Spectrum, Table, Tint, Wall,
 };
 use glam::Vec2;
 
-use super::{PIECE, PX_PER_M, SOURCE, VOLUME, to_metres, to_px};
+use super::{PIECE, PX_PER_M, SOURCE, VOLUME, shapes, to_metres, to_px};
 use crate::modules::light_table::{
-    self as cards, EngineCard, LightAirCard, LightColour, LightMaterial, MaterialCard, MediumCard, PieceForm,
-    ShapeCard, SourceCard, SourceKind, SpectrumCard, TableCard, WallKind,
+    self as cards, EngineCard, Fades, GlassColour, LightAirCard, LightColour, LightMaterial, LookCard, MaterialCard,
+    MediumCard, OutlineWidth, ShapeCard, SourceCard, SourceKind, SpectrumCard, SwitchingCard, TableCard, WallKind,
 };
 
 /// Said of a Line that would let light through: a line has no inside for light to travel in.
 pub const LINE_SEE_THROUGH: &str =
-    "A line can't be glass or smoke: make it a Mirror, Black or White, or give it another shape.";
+    "An open shape can't be glass or smoke: make it a mirror, Black or White, or give it a closed shape.";
+/// Said of a pen shape with too few points or a letter that draws nothing.
+pub const NOTHING_TO_DRAW: &str = "This shape has nothing to draw: a pen shape needs more points, a letter a glyph.";
 
 /// How much of the light landing on a white wall or screen it scatters back.
 const WHITE_ALBEDO: f32 = 0.8;
 /// How strongly a white wall or screen glows with the light landing on it.
 const WHITE_GLOW: f32 = 1.0;
-/// The smallest size an outline or a light is given, in metres, so a size of 0 typed in a file can't make a piece
-/// with no extent.
-const LEAST_SIZE: f32 = 1e-5;
+/// The smallest size a light is given, in metres, so a size of 0 typed in a file can't make a light with no extent.
+const LEAST_SIZE: f32 = shapes::LEAST_SIZE;
 /// The engine's power for a Brightness of 1: the new Light scene's brightest light then comes out near white at the
 /// stage's exposure of 1 (plan decision 11, `the_new_scene_sits_well_at_exposure_one`; measured 0.021 a Brightness of 1
 /// at every picture size).
 pub const POWER_PER_BRIGHTNESS: f32 = 0.02;
+/// The Sun's power for a Brightness of 1, as so many beams' worth: spread across the whole table, it lights it gently
+/// (a tenth of a new beam's light a metre of width) and its rays stand out in haze.
+pub const SUN_BEAMS: f32 = 5.0;
+/// A lamp's fade near distance when it fades Gently, in metres: `D / (D + d)` of its light is left `d` from it.
+pub const FADE_GENTLY_M: f32 = 0.25;
+/// A lamp's fade near distance when it fades Like a real lamp.
+pub const FADE_REAL_M: f32 = 0.05;
 /// Points a turn when an arc is drawn as a line through points.
 const ARC_POINTS_A_TURN: f32 = 64.0;
+
+/// What is drawn on top of a piece's light: its outline and a tint over its inside (plan decision 20).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overlay {
+    pub thing: ThingId,
+    /// Its outline's loops where it stands (screen pixels, y down; arcs at 64 points a turn).
+    pub loops: Vec<Vec<Vec2>>,
+    pub closed: bool,
+    /// The outline's width in px of the 1080 x 1920 screen (0: none) and colour.
+    pub width: f32,
+    pub colour: Color,
+    /// How strongly the tint covers its inside (0: none) and its colour. Only a closed shape is tinted.
+    pub tint: f32,
+    pub tint_colour: Color,
+}
 
 /// The light engine's table for one Light scene, and which thing each piece and light came from.
 #[derive(Clone, Debug)]
@@ -46,15 +74,26 @@ pub struct LightSetup {
     pub pieces: Vec<ThingId>,
     /// `scene.lights[i]` is `lights[i]`'s.
     pub lights: Vec<ThingId>,
+    /// Lights switched off at this time (Switching): their markers stay, they send no light.
+    pub dark: Vec<ThingId>,
     /// Things left out, and why.
     pub notes: Vec<(ThingId, &'static str)>,
+    /// Outlines and tints drawn on top of the light.
+    pub overlays: Vec<Overlay>,
+    /// The time the setup was read at, seconds.
+    pub time: f32,
     /// A hash of everything the engine is given (every number to the bit): it changes exactly when the picture can.
     pub print: u64,
 }
 
 impl LightSetup {
-    /// The setup of `scene` (resolved as `resolved`), or `None` unless it is a Light scene.
+    /// The setup of `scene` (resolved as `resolved`) at time 0, or `None` unless it is a Light scene.
     pub fn of(scene: &Scene, resolved: &Resolved) -> Option<LightSetup> {
+        Self::of_at(scene, resolved, 0.0)
+    }
+
+    /// The setup of `scene` at `time` seconds (which lights shine), or `None` unless it is a Light scene.
+    pub fn of_at(scene: &Scene, resolved: &Resolved, time: f32) -> Option<LightSetup> {
         if scene.sim != SimKind::Light {
             return None;
         }
@@ -73,48 +112,85 @@ impl LightSetup {
             max_events: engine.bounces.clamp(1, bpe_light::scene::MOST_EVENTS),
             scatter_bounces: engine.scatter.min(bpe_light::scene::MOST_SCATTER_BOUNCES),
         };
-        let (mut pieces, mut lights, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+        let mut out = LightSetup {
+            scene: light,
+            pieces: Vec::new(),
+            lights: Vec::new(),
+            dark: Vec::new(),
+            notes: Vec::new(),
+            overlays: Vec::new(),
+            time,
+            print: 0,
+        };
         for &id in &scene.order {
             let (Some(thing), Some(saved)) = (resolved.things.get(&id), scene.things.get(&id)) else { continue };
             let pose = pose_of(saved.transform.position, saved.transform.rotation);
             match thing.kind.as_str() {
                 PIECE | VOLUME => {
                     let shape: ShapeCard = card_of(resolved, id, SlotId::Form, cards::SHAPE);
-                    let material = if thing.kind == PIECE {
+                    let look: LookCard = card_of(resolved, id, SlotId::PieceLook, cards::LOOK);
+                    let Some(outline) = shapes::outline_of(&shape, &scene.fonts) else {
+                        out.notes.push((id, NOTHING_TO_DRAW));
+                        continue;
+                    };
+                    let piece = if thing.kind == PIECE {
                         let card: MaterialCard = card_of(resolved, id, SlotId::Material, cards::MATERIAL);
-                        if shape.form == PieceForm::Line && card.kind.see_through() {
-                            notes.push((id, LINE_SEE_THROUGH));
+                        if !outline.closed && card.kind.see_through() {
+                            out.notes.push((id, LINE_SEE_THROUGH));
                             continue;
                         }
-                        material_of(&card)
+                        let mut piece = Piece::new(outline, material_of(&card, &look), pose);
+                        piece.edge_catch = look.edge.clamp(0.0, 1.0);
+                        if card.kind.glassy() && card.frost > 0.0 {
+                            piece.finish = Finish::Frosted { roughness: card.frost.min(1.0) };
+                        }
+                        piece
                     } else {
-                        if shape.form == PieceForm::Line {
-                            notes.push((id, LINE_SEE_THROUGH));
+                        if !outline.closed {
+                            out.notes.push((id, LINE_SEE_THROUGH));
                             continue;
                         }
                         let card: MediumCard = card_of(resolved, id, SlotId::Medium, cards::MEDIUM);
-                        Material::Smoke { density: card.density.max(0.0), visibility: card.shows.max(0.0) }
+                        let smoke = Material::Smoke { density: card.density.max(0.0), visibility: card.shows.max(0.0) };
+                        Piece::new(outline, smoke, pose)
                     };
-                    light.pieces.push(Piece::new(outline_of(&shape), material, pose));
-                    pieces.push(id);
+                    if look.outline != OutlineWidth::Off || look.tint > 0.0 {
+                        out.overlays.push(Overlay {
+                            thing: id,
+                            loops: posed_loops(&piece.outline, pose),
+                            closed: piece.outline.closed,
+                            width: look.outline.px(),
+                            colour: look.outline_colour,
+                            tint: if piece.outline.closed { look.tint.clamp(0.0, 1.0) } else { 0.0 },
+                            tint_colour: look.tint_colour,
+                        });
+                    }
+                    out.scene.pieces.push(piece);
+                    out.pieces.push(id);
                 }
                 SOURCE => {
+                    let switching: SwitchingCard = card_of(resolved, id, SlotId::Switching, cards::SWITCHING);
+                    if !switching.shines_at(time) {
+                        out.dark.push(id);
+                        continue;
+                    }
                     let source: SourceCard = card_of(resolved, id, SlotId::Source, cards::SOURCE);
                     let spectrum: SpectrumCard = card_of(resolved, id, SlotId::Spectrum, cards::SPECTRUM);
-                    light.lights.push(source_of(
+                    out.scene.lights.push(source_of(
                         &source,
                         &spectrum,
                         saved.transform.position,
                         saved.transform.rotation,
                     ));
-                    lights.push(id);
+                    out.lights.push(id);
                 }
                 _ => {}
             }
         }
         let mut h = DefaultHasher::new();
-        format!("{light:?}").hash(&mut h);
-        Some(LightSetup { scene: light, pieces, lights, notes, print: h.finish() })
+        format!("{:?}", out.scene).hash(&mut h);
+        out.print = h.finish();
+        Some(out)
     }
 
     /// Why thing `id` was left out, if it was.
@@ -122,47 +198,64 @@ impl LightSetup {
         self.notes.iter().find(|(t, _)| *t == id).map(|(_, n)| *n)
     }
 
-    /// Piece `i`'s outline where it stands, as points on the screen ([`posed_px`]).
-    pub fn outline_px(&self, i: usize) -> (Vec<Vec2>, bool) {
+    /// Piece `i`'s outline where it stands, as loops of points on the screen ([`posed_loops`]), and whether it is
+    /// closed.
+    pub fn outline_px(&self, i: usize) -> (Vec<Vec<Vec2>>, bool) {
         let piece = &self.scene.pieces[i];
-        posed_px(&piece.outline, piece.motion.keys[0])
+        (posed_loops(&piece.outline, piece.motion.keys[0]), piece.outline.closed)
     }
 }
 
-/// `outline` posed at `pose`, as points on the screen (pixels, y down; arcs at 64 points a turn), and whether it is
-/// closed (the last point then joins the first).
-pub fn posed_px(outline: &Outline, pose: Pose) -> (Vec<Vec2>, bool) {
+/// `outline` posed at `pose`, as loops of points on the screen (pixels, y down; arcs at 64 points a turn): a new loop
+/// starts wherever a segment doesn't begin where the last one ended. A closed loop doesn't repeat its first point.
+pub fn posed_loops(outline: &Outline, pose: Pose) -> Vec<Vec<Vec2>> {
     let (sin, cos) = pose.angle.det_sin_cos();
     let place = |p: Vec2| to_px(pose.pos + Vec2::new(p.x * cos - p.y * sin, p.x * sin + p.y * cos) * pose.scale);
-    let mut points = Vec::new();
+    let mut loops: Vec<Vec<Vec2>> = Vec::new();
+    let mut last: Option<Vec2> = None;
     for seg in &outline.segs {
-        match *seg {
-            Seg::Line { a, b } => {
-                if points.is_empty() {
-                    points.push(place(a));
-                }
-                points.push(place(b));
-            }
+        let (from, pts): (Vec2, Vec<Vec2>) = match *seg {
+            Seg::Line { a, b } => (a, vec![b]),
             Seg::Arc { centre, radius, start, sweep } => {
                 let steps = (sweep.abs() / std::f32::consts::TAU * ARC_POINTS_A_TURN).ceil().max(2.0) as usize;
-                let first = if points.is_empty() { 0 } else { 1 };
-                for k in first..=steps {
+                let at = |k: usize| {
                     let (s, c) = (start + sweep * k as f32 / steps as f32).det_sin_cos();
-                    points.push(place(centre + Vec2::new(c, s) * radius));
-                }
+                    centre + Vec2::new(c, s) * radius
+                };
+                (at(0), (1..=steps).map(at).collect())
+            }
+        };
+        if last.is_none_or(|l| l.distance(from) > 1e-6) {
+            loops.push(vec![place(from)]);
+        }
+        let cur = loops.last_mut().expect("a loop was started");
+        cur.extend(pts.iter().map(|p| place(*p)));
+        last = pts.last().copied();
+    }
+    if outline.closed {
+        for l in &mut loops {
+            if l.len() > 1 && l[0].distance(l[l.len() - 1]) < 1e-3 {
+                l.pop();
             }
         }
     }
-    let closed = outline.closed;
-    if closed && points.len() > 1 && points[0].distance(points[points.len() - 1]) < 1e-3 {
-        points.pop();
-    }
-    (points, closed)
+    loops
+}
+
+/// `outline` posed at `pose` as one list of points on the screen (its loops one after another) and whether it is
+/// closed: the stage's picking and drawing of simple shapes.
+pub fn posed_px(outline: &Outline, pose: Pose) -> (Vec<Vec2>, bool) {
+    (posed_loops(outline, pose).into_iter().flatten().collect(), outline.closed)
 }
 
 /// Where a thing at `place` (screen pixels) turned `rotation` (radians, clockwise on the screen) stands on the table.
 pub fn pose_of(place: Vec2, rotation: f32) -> Pose {
     Pose { pos: to_metres(place), angle: -rotation, scale: 1.0 }
+}
+
+/// A Shape card's outline in metres (no scene fonts: the built-in and fallback fonts only).
+pub fn outline_of(shape: &ShapeCard) -> Option<Outline> {
+    shapes::outline_of(shape, &BTreeMap::<String, SceneFont>::new())
 }
 
 /// A card of thing `id` in `slot` if it is a `kind` card, else the card's defaults.
@@ -185,63 +278,157 @@ fn wall(kind: WallKind) -> Wall {
     }
 }
 
-fn material_of(card: &MaterialCard) -> Material {
-    let glass = |kind| Material::Glass { kind, glow_inside: 0.0 };
+/// A coloured glass's filter.
+pub fn filter_of(colour: GlassColour) -> Option<Filter> {
+    Some(match colour {
+        GlassColour::Clear => return None,
+        GlassColour::Red => Filter::Red,
+        GlassColour::Amber => Filter::Amber,
+        GlassColour::Yellow => Filter::Yellow,
+        GlassColour::Green => Filter::Green,
+        GlassColour::Cyan => Filter::Cyan,
+        GlassColour::Blue => Filter::Blue,
+        GlassColour::Violet => Filter::Violet,
+        GlassColour::Magenta => Filter::Magenta,
+    })
+}
+
+/// The engine's glass for a glass kind (`None` for the rest).
+pub fn glass_of(card: &MaterialCard) -> Option<Glass> {
+    Some(match card.kind {
+        LightMaterial::CrownGlass => Glass::Crown,
+        LightMaterial::FlintGlass => Glass::Flint,
+        LightMaterial::FusedQuartz => Glass::FusedQuartz,
+        LightMaterial::Acrylic => Glass::Acrylic,
+        LightMaterial::Water => Glass::Water,
+        LightMaterial::Diamond => Glass::Diamond,
+        LightMaterial::Air => Glass::Air,
+        LightMaterial::CustomGlass => Glass::Custom { index: card.index.max(1.0), abbe: card.abbe.max(1.0) },
+        _ => return None,
+    })
+}
+
+/// A Material card (and the Look card's glow inside) as the engine's material.
+pub fn material_of(card: &MaterialCard, look: &LookCard) -> Material {
+    if let Some(kind) = glass_of(card) {
+        let tint = match filter_of(card.colour) {
+            Some(filter) if card.kind.glassy() && card.depth > 0.0 => {
+                Some(Tint { filter, depth: card.depth.min(10.0) })
+            }
+            _ => None,
+        };
+        let glow_inside = if card.kind == LightMaterial::Air { 0.0 } else { look.glow.max(0.0) };
+        return Material::Glass { kind, glow_inside, tint };
+    }
     match card.kind {
-        LightMaterial::CrownGlass => glass(Glass::Crown),
-        LightMaterial::FlintGlass => glass(Glass::Flint),
-        LightMaterial::Water => glass(Glass::Water),
-        LightMaterial::Air => glass(Glass::Air),
-        LightMaterial::CustomGlass => glass(Glass::Custom { index: card.index.max(1.0), abbe: card.abbe.max(1.0) }),
-        LightMaterial::Mirror => Material::Mirror(Metal::Silver),
+        LightMaterial::Aluminium => Material::Mirror(Metal::Aluminium),
+        LightMaterial::Gold => Material::Mirror(Metal::Gold),
+        LightMaterial::HalfMirror => Material::HalfMirror { reflect: card.reflect.clamp(0.0, 1.0) },
         LightMaterial::Black => Material::Black,
         LightMaterial::White => Material::White { albedo: WHITE_ALBEDO, glow: WHITE_GLOW },
+        _ => Material::Mirror(Metal::Silver),
     }
 }
 
-/// A Shape card's outline in metres in the piece's own frame (y up, closed ones anticlockwise, the middle at 0).
-pub fn outline_of(shape: &ShapeCard) -> Outline {
-    let m = |px: f32| (px / PX_PER_M).max(LEAST_SIZE);
-    match shape.form {
-        PieceForm::Prism => Outline::regular(3, m(shape.size) / 3f32.sqrt(), std::f32::consts::FRAC_PI_2),
-        PieceForm::Block => Outline::rect(m(shape.width), m(shape.height)),
-        PieceForm::Ball => Outline::circle(m(shape.size) / 2.0),
-        PieceForm::Lens => {
-            let across = m(shape.size);
-            Outline::biconvex(across, m(shape.thickness).min(0.9 * across))
-        }
-        PieceForm::Line => {
-            let half = m(shape.size) / 2.0;
-            Outline::line(Vec2::new(-half, 0.0), Vec2::new(half, 0.0))
-        }
+/// White LED light every 20 nm from 380 to 780: a blue chip's peak and its phosphor's broad yellow glow.
+const LED_BULB: [f32; 21] = [
+    0.0, 0.02, 0.15, 0.75, 0.85, 0.25, 0.22, 0.38, 0.52, 0.6, 0.62, 0.6, 0.52, 0.4, 0.28, 0.18, 0.11, 0.06, 0.03,
+    0.015, 0.0,
+];
+/// A three-colour tube light: mercury's lines and its phosphors' (nm, share).
+const FLUORESCENT: [(f32, f32); 8] =
+    [(404.7, 0.3), (435.8, 1.0), (487.7, 0.35), (542.4, 1.6), (546.1, 1.0), (586.0, 0.35), (611.6, 1.6), (631.0, 0.4)];
+/// Neon's brightest lines.
+const NEON: [(f32, f32); 19] = [
+    (540.1, 0.1),
+    (585.2, 0.6),
+    (588.2, 0.3),
+    (594.5, 0.3),
+    (603.0, 0.2),
+    (607.4, 0.4),
+    (609.6, 0.3),
+    (614.3, 0.5),
+    (616.4, 0.2),
+    (621.7, 0.3),
+    (626.6, 0.4),
+    (633.4, 0.5),
+    (638.3, 0.6),
+    (640.2, 1.0),
+    (650.6, 0.6),
+    (659.9, 0.3),
+    (667.8, 0.4),
+    (692.9, 0.2),
+    (703.2, 0.3),
+];
+/// A mercury lamp's lines.
+const MERCURY: [(f32, f32); 5] = [(404.7, 0.4), (435.8, 1.0), (546.1, 1.2), (577.0, 0.45), (579.1, 0.5)];
+
+/// A Spectrum card's colours as the engine's spectrum.
+pub fn spectrum_of(card: &SpectrumCard) -> Spectrum {
+    match card.colour {
+        LightColour::Daylight => Spectrum::Daylight,
+        LightColour::Sunlight => Spectrum::Blackbody(5800.0),
+        LightColour::Candle => Spectrum::Blackbody(1900.0),
+        LightColour::WarmBulb => Spectrum::Blackbody(2700.0),
+        LightColour::Halogen => Spectrum::Blackbody(3200.0),
+        LightColour::LedBulb => Spectrum::Sampled(LED_BULB.to_vec()),
+        LightColour::FluorescentTube => Spectrum::Weighted(FLUORESCENT.to_vec()),
+        LightColour::SodiumLamp => Spectrum::Weighted(vec![(589.0, 2.0), (589.6, 1.0)]),
+        LightColour::Neon => Spectrum::Weighted(NEON.to_vec()),
+        LightColour::MercuryLamp => Spectrum::Weighted(MERCURY.to_vec()),
+        LightColour::RedLaser => Spectrum::Lines(vec![638.0]),
+        LightColour::GreenLaser => Spectrum::Lines(vec![532.0]),
+        LightColour::BlueLaser => Spectrum::Lines(vec![450.0]),
+        LightColour::OneColour => Spectrum::Lines(vec![card.nm.clamp(380.0, 780.0)]),
+        LightColour::Glow => Spectrum::Blackbody(card.kelvin.clamp(1000.0, 15000.0)),
     }
 }
 
 /// A Light's cards as the engine's light, standing at `place` (screen pixels) turned `rotation` (radians, clockwise
-/// on the screen): a beam or laser shines along its turn.
+/// on the screen): a beam, laser, spotlight or sun shines along its turn, a strip or panel lies across it.
 pub fn source_of(card: &SourceCard, spectrum: &SpectrumCard, place: Vec2, rotation: f32) -> Light {
     let width = (card.width / PX_PER_M).max(LEAST_SIZE);
+    let radius = (card.size / PX_PER_M).max(0.0) / 2.0;
+    let length = (card.length / PX_PER_M).max(LEAST_SIZE);
+    let rays = card.rays.clamp(1, 40);
+    // Each ray's edges fade over the soft share of the ray's width.
+    let soft = |w: f32| w / (2 * rays - 1) as f32 * card.soft.clamp(0.0, 1.0);
+    let mut pose = pose_of(place, rotation);
+    let mut power = card.brightness.max(0.0) * POWER_PER_BRIGHTNESS;
     let kind = match card.kind {
-        SourceKind::WhiteBeam => LightKind::Beam { width, softness: width * card.soft.clamp(0.0, 1.0) },
+        SourceKind::WhiteBeam => LightKind::Beam { width, softness: soft(width), rays, enter: false },
         SourceKind::Laser => LightKind::Laser { width },
-        SourceKind::Lamp => LightKind::Lamp { radius: (card.size / PX_PER_M).max(0.0) / 2.0 },
+        SourceKind::Lamp => LightKind::Lamp { radius },
+        SourceKind::Spotlight => LightKind::Spot {
+            radius,
+            half_angle: (card.cone.clamp(1.0, 179.0) / 2.0).to_radians(),
+            softness: card.cone_soft.clamp(0.0, 60.0).to_radians(),
+        },
+        SourceKind::Strip => LightKind::Strip { length },
+        SourceKind::Panel => LightKind::Panel { length },
+        SourceKind::Sun => {
+            // Across the whole table along its turn: as wide as the table's diagonal, started half a diagonal back
+            // from the middle so every path starts outside the room and is moved to where it comes in.
+            let size = crate::modules::water::SCREEN / PX_PER_M;
+            let diagonal = size.length();
+            let (s, c) = pose.angle.det_sin_cos();
+            pose.pos = -Vec2::new(c, s) * diagonal / 2.0;
+            power *= SUN_BEAMS;
+            LightKind::Beam { width: diagonal, softness: soft(diagonal), rays, enter: true }
+        }
     };
-    let spectrum = match spectrum.colour {
-        LightColour::Daylight => Spectrum::Daylight,
-        LightColour::Line => Spectrum::Lines(vec![spectrum.nm.clamp(380.0, 780.0)]),
-        LightColour::Glow => Spectrum::Blackbody(spectrum.kelvin.clamp(1000.0, 15000.0)),
+    let fade = match (card.kind, card.fades) {
+        (SourceKind::Lamp | SourceKind::Spotlight, Fades::Gently) => FADE_GENTLY_M,
+        (SourceKind::Lamp | SourceKind::Spotlight, Fades::LikeARealLamp) => FADE_REAL_M,
+        _ => 0.0,
     };
-    Light {
-        kind,
-        spectrum,
-        power: card.brightness.max(0.0) * POWER_PER_BRIGHTNESS,
-        motion: Motion::still(pose_of(place, rotation)),
-    }
+    Light { kind, spectrum: spectrum_of(spectrum), power, fade, motion: Motion::still(pose) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::light_table::PieceForm;
     use crate::things::light_table::new_light_scene;
     use bpe_core::{Registry, Value};
 
@@ -283,13 +470,21 @@ mod tests {
 
     #[test]
     fn outlines_are_the_cards_shapes() {
-        let shape = |form, size, width, height, thickness| ShapeCard { form, size, width, height, thickness };
-        let prism = outline_of(&shape(PieceForm::Prism, 192.0, 0.0, 0.0, 0.0));
-        assert_eq!(prism, Outline::regular(3, 0.1 / 3f32.sqrt(), std::f32::consts::FRAC_PI_2));
-        assert_eq!(outline_of(&shape(PieceForm::Block, 0.0, 384.0, 192.0, 0.0)), Outline::rect(0.2, 0.1));
-        assert_eq!(outline_of(&shape(PieceForm::Ball, 192.0, 0.0, 0.0, 0.0)), Outline::circle(0.05));
-        assert_eq!(outline_of(&shape(PieceForm::Lens, 192.0, 0.0, 0.0, 300.0)), Outline::biconvex(0.1, 0.9 * 0.1));
-        let line = outline_of(&shape(PieceForm::Line, 192.0, 0.0, 0.0, 0.0));
+        let shape = |form, size, width, height, thickness| {
+            outline_of(&ShapeCard { form, size, width, height, thickness, ..Default::default() }).unwrap()
+        };
+        let prism = shape(PieceForm::Prism, 192.0, 0.0, 0.0, 0.0);
+        let want = Outline::regular(3, 0.1 / 3f32.sqrt(), std::f32::consts::FRAC_PI_2);
+        let corners = |o: &Outline| -> Vec<Vec2> {
+            o.segs.iter().map(|s| if let Seg::Line { a, .. } = s { *a } else { Vec2::NAN }).collect()
+        };
+        for (a, b) in corners(&prism).iter().zip(corners(&want)) {
+            assert!(close(*a, b), "{prism:?}");
+        }
+        assert_eq!(shape(PieceForm::Block, 0.0, 384.0, 192.0, 0.0), Outline::rect(0.2, 0.1));
+        assert_eq!(shape(PieceForm::Ball, 192.0, 0.0, 0.0, 0.0), Outline::circle(0.05));
+        assert_eq!(shape(PieceForm::Lens, 192.0, 0.0, 0.0, 300.0), Outline::biconvex(0.1, 0.9 * 0.1));
+        let line = shape(PieceForm::Line, 192.0, 0.0, 0.0, 0.0);
         assert_eq!(line, Outline::line(Vec2::new(-0.05, 0.0), Vec2::new(0.05, 0.0)));
         assert!(!line.closed);
         let area = |o: &Outline| {
@@ -309,10 +504,10 @@ mod tests {
             (0..pts.len()).map(|i| pts[i].perp_dot(pts[(i + 1) % pts.len()])).sum::<f32>() / 2.0
         };
         for form in [PieceForm::Prism, PieceForm::Block, PieceForm::Ball, PieceForm::Lens] {
-            let o = outline_of(&shape(form, 192.0, 384.0, 192.0, 60.0));
+            let o = shape(form, 192.0, 384.0, 192.0, 60.0);
             assert!(o.closed && area(&o) > 0.0, "{form:?} runs anticlockwise");
         }
-        let flat = outline_of(&shape(PieceForm::Ball, 0.0, 0.0, 0.0, 0.0));
+        let flat = shape(PieceForm::Ball, 0.0, 0.0, 0.0, 0.0);
         assert_eq!(flat, Outline::circle(LEAST_SIZE / 2.0), "a size of 0 still has an extent");
     }
 
@@ -334,13 +529,20 @@ mod tests {
         assert_eq!(s.table.haze, Haze { visibility: 2.5, thinning: 0.3 });
         assert_eq!(s.engine, EngineSettings { colour_split: 2.0, max_events: 512, scatter_bounces: 5 });
 
+        let glass = |kind| Material::Glass { kind, glow_inside: 0.0, tint: None };
         let want = [
-            ("crown_glass", Material::Glass { kind: Glass::Crown, glow_inside: 0.0 }),
-            ("flint_glass", Material::Glass { kind: Glass::Flint, glow_inside: 0.0 }),
-            ("water", Material::Glass { kind: Glass::Water, glow_inside: 0.0 }),
-            ("air", Material::Glass { kind: Glass::Air, glow_inside: 0.0 }),
-            ("custom_glass", Material::Glass { kind: Glass::Custom { index: 1.7, abbe: 30.0 }, glow_inside: 0.0 }),
-            ("mirror", Material::Mirror(Metal::Silver)),
+            ("crown_glass", glass(Glass::Crown)),
+            ("flint_glass", glass(Glass::Flint)),
+            ("fused_quartz", glass(Glass::FusedQuartz)),
+            ("acrylic", glass(Glass::Acrylic)),
+            ("water", glass(Glass::Water)),
+            ("diamond", glass(Glass::Diamond)),
+            ("air", glass(Glass::Air)),
+            ("custom_glass", glass(Glass::Custom { index: 1.7, abbe: 30.0 })),
+            ("silver", Material::Mirror(Metal::Silver)),
+            ("aluminium", Material::Mirror(Metal::Aluminium)),
+            ("gold", Material::Mirror(Metal::Gold)),
+            ("half_mirror", Material::HalfMirror { reflect: 0.5 }),
             ("black", Material::Black),
             ("white", Material::White { albedo: 0.8, glow: 1.0 }),
         ];
@@ -355,8 +557,12 @@ mod tests {
         let beam = scene.order[2];
         let spectra = [
             ("daylight", Spectrum::Daylight),
-            ("line", Spectrum::Lines(vec![450.0])),
+            ("one_colour", Spectrum::Lines(vec![450.0])),
             ("glow", Spectrum::Blackbody(5000.0)),
+            ("candle", Spectrum::Blackbody(1900.0)),
+            ("green_laser", Spectrum::Lines(vec![532.0])),
+            ("sodium_lamp", Spectrum::Weighted(vec![(589.0, 2.0), (589.6, 1.0)])),
+            ("led_bulb", Spectrum::Sampled(LED_BULB.to_vec())),
         ];
         set(&mut scene, beam, SlotId::Spectrum, "nm", Value::Number(450.0));
         set(&mut scene, beam, SlotId::Spectrum, "kelvin", Value::Number(5000.0));
@@ -369,7 +575,7 @@ mod tests {
         set(&mut scene, beam, SlotId::Source, "soft", Value::Number(0.25));
         set(&mut scene, beam, SlotId::Source, "brightness", Value::Number(3.0));
         let l = &setup(&scene, &reg).scene.lights[0];
-        assert_eq!(l.kind, LightKind::Beam { width: 0.05, softness: 0.05 * 0.25 });
+        assert_eq!(l.kind, LightKind::Beam { width: 0.05, softness: 0.05 * 0.25, rays: 1, enter: false });
         assert_eq!(l.power, 3.0 * POWER_PER_BRIGHTNESS);
         set(&mut scene, beam, SlotId::Source, "kind", Value::Choice("laser".into()));
         assert_eq!(setup(&scene, &reg).scene.lights[0].kind, LightKind::Laser { width: 0.05 });
@@ -413,7 +619,7 @@ mod tests {
         set(&mut scene, smoke, SlotId::Form, "form", Value::Choice("line".into()));
         let mirror = add(&mut scene, &reg, PIECE, "Mirror");
         set(&mut scene, mirror, SlotId::Form, "form", Value::Choice("line".into()));
-        set(&mut scene, mirror, SlotId::Material, "kind", Value::Choice("mirror".into()));
+        set(&mut scene, mirror, SlotId::Material, "kind", Value::Choice("silver".into()));
         let setup = setup(&scene, &reg);
         assert_eq!(setup.pieces, [scene.order[3], mirror]);
         assert_eq!(setup.note_for(glass), Some(LINE_SEE_THROUGH));
@@ -432,16 +638,134 @@ mod tests {
         let t = &mut scene.things.get_mut(&prism).unwrap().transform;
         t.position = Vec2::new(300.0, -400.0);
         t.rotation = std::f32::consts::FRAC_PI_2;
-        let (points, closed) = setup(&scene, &reg).outline_px(0);
-        assert!(closed);
+        let (loops, closed) = setup(&scene, &reg).outline_px(0);
+        assert!(closed && loops.len() == 1);
+        let points = &loops[0];
         assert_eq!(points.len(), 4);
         // Turned a quarter clockwise on the screen, the 200 wide block stands 200 tall.
         let (lo, hi) = points.iter().fold((Vec2::MAX, Vec2::MIN), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
         assert!(lo.distance(Vec2::new(250.0, -500.0)) < 0.01 && hi.distance(Vec2::new(350.0, -300.0)) < 0.01);
 
         set(&mut scene, prism, SlotId::Form, "form", Value::Choice("ball".into()));
-        let (points, closed) = setup(&scene, &reg).outline_px(0);
+        let (loops, closed) = setup(&scene, &reg).outline_px(0);
+        let points = &loops[0];
         assert!(closed && points.len() == 64, "{}", points.len());
         assert!(points.iter().all(|p| (p.distance(Vec2::new(300.0, -400.0)) - 130.0).abs() < 0.01));
+    }
+
+    #[test]
+    fn the_new_lights_become_the_engines() {
+        let reg = crate::registry();
+        let mut scene = new_light_scene(&reg, "");
+        let beam = scene.order[2];
+        let set_kind = |scene: &mut Scene, k: &str| set(scene, beam, SlotId::Source, "kind", Value::Choice(k.into()));
+        set(&mut scene, beam, SlotId::Source, "size", Value::Number(48.0));
+        set(&mut scene, beam, SlotId::Source, "cone", Value::Number(30.0));
+        set(&mut scene, beam, SlotId::Source, "cone_soft", Value::Number(10.0));
+        set(&mut scene, beam, SlotId::Source, "length", Value::Number(192.0));
+        set_kind(&mut scene, "spotlight");
+        let l = setup(&scene, &reg).scene.lights[0].clone();
+        let LightKind::Spot { radius, half_angle, softness } = l.kind else { panic!("{l:?}") };
+        assert!((radius - 0.0125).abs() < 1e-7 && (half_angle - 15f32.to_radians()).abs() < 1e-6);
+        assert!((softness - 10f32.to_radians()).abs() < 1e-6 && l.fade == 0.0);
+        set(&mut scene, beam, SlotId::Source, "fades", Value::Choice("like_a_real_lamp".into()));
+        assert_eq!(setup(&scene, &reg).scene.lights[0].fade, FADE_REAL_M);
+        set_kind(&mut scene, "strip");
+        let l = setup(&scene, &reg).scene.lights[0].clone();
+        assert_eq!((l.kind, l.fade), (LightKind::Strip { length: 0.1 }, 0.0), "only lamps and spotlights fade");
+        set_kind(&mut scene, "panel");
+        assert_eq!(setup(&scene, &reg).scene.lights[0].kind, LightKind::Panel { length: 0.1 });
+        // Rays: each ray's edges fade over its own width's soft share.
+        set_kind(&mut scene, "white_beam");
+        set(&mut scene, beam, SlotId::Source, "rays", Value::Int(3));
+        set(&mut scene, beam, SlotId::Source, "width", Value::Number(96.0));
+        set(&mut scene, beam, SlotId::Source, "soft", Value::Number(0.1));
+        let l = setup(&scene, &reg).scene.lights[0].clone();
+        assert_eq!(l.kind, LightKind::Beam { width: 0.05, softness: 0.05 / 5.0 * 0.1, rays: 3, enter: false });
+        // The sun: across the whole table along its turn, from outside the room.
+        set_kind(&mut scene, "sun");
+        let l = setup(&scene, &reg).scene.lights[0].clone();
+        let diagonal = Vec2::new(0.5625, 1.0).length();
+        let LightKind::Beam { width, rays: 3, enter: true, .. } = l.kind else { panic!("{l:?}") };
+        assert!((width - diagonal).abs() < 1e-6);
+        let pose = l.motion.keys[0];
+        let along = Vec2::new(pose.angle.det_cos(), pose.angle.det_sin());
+        assert!(close(pose.pos, -along * diagonal / 2.0), "{pose:?}");
+        assert!((l.power - SUN_BEAMS * POWER_PER_BRIGHTNESS).abs() < 1e-7);
+    }
+
+    #[test]
+    fn switching_leaves_a_dark_light_out() {
+        let reg = crate::registry();
+        let mut scene = new_light_scene(&reg, "");
+        let beam = scene.order[2];
+        set(&mut scene, beam, SlotId::Switching, "mode", Value::Choice("off_then_on".into()));
+        set(&mut scene, beam, SlotId::Switching, "at", Value::Number(2.0));
+        let resolved = bpe_core::resolve(&scene, &reg);
+        let early = LightSetup::of_at(&scene, &resolved, 1.0).unwrap();
+        assert!(early.scene.lights.is_empty() && early.dark == [beam]);
+        let late = LightSetup::of_at(&scene, &resolved, 2.5).unwrap();
+        assert_eq!((late.lights.as_slice(), late.dark.len()), ([beam].as_slice(), 0));
+        assert_ne!(early.print, late.print);
+        assert_eq!(late.time, 2.5);
+    }
+
+    #[test]
+    fn colour_frost_and_the_look_reach_the_engine() {
+        let reg = crate::registry();
+        let mut scene = new_light_scene(&reg, "");
+        let prism = scene.order[3];
+        set(&mut scene, prism, SlotId::Material, "colour", Value::Choice("green".into()));
+        set(&mut scene, prism, SlotId::Material, "depth", Value::Number(2.0));
+        set(&mut scene, prism, SlotId::Material, "frost", Value::Number(0.3));
+        set(&mut scene, prism, SlotId::PieceLook, "edge", Value::Number(0.4));
+        set(&mut scene, prism, SlotId::PieceLook, "glow", Value::Number(3.0));
+        let p = setup(&scene, &reg).scene.pieces[0].clone();
+        let tint = Some(Tint { filter: Filter::Green, depth: 2.0 });
+        assert_eq!(p.material, Material::Glass { kind: Glass::Flint, glow_inside: 3.0, tint });
+        assert_eq!((p.finish, p.edge_catch), (Finish::Frosted { roughness: 0.3 }, 0.4));
+        // Mirrors can't be coloured or frosted.
+        set(&mut scene, prism, SlotId::Material, "kind", Value::Choice("gold".into()));
+        let p = setup(&scene, &reg).scene.pieces[0].clone();
+        assert_eq!((p.material, p.finish), (Material::Mirror(Metal::Gold), Finish::Smooth));
+    }
+
+    #[test]
+    fn outlines_and_tints_are_drawn_on_top_not_lit() {
+        let reg = crate::registry();
+        let mut scene = new_light_scene(&reg, "");
+        let prism = scene.order[3];
+        let plain = setup(&scene, &reg);
+        assert!(plain.overlays.is_empty());
+        set(&mut scene, prism, SlotId::PieceLook, "outline", Value::Choice("thick".into()));
+        set(&mut scene, prism, SlotId::PieceLook, "tint", Value::Number(0.3));
+        let s = setup(&scene, &reg);
+        assert_eq!(s.print, plain.print, "the engine's scene is the same");
+        let o = &s.overlays[0];
+        assert_eq!((o.thing, o.width, o.tint, o.closed), (prism, 5.0, 0.3, true));
+        assert_eq!(o.loops, s.outline_px(0).0);
+        // A ring has two loops: its outside and its hole.
+        set(&mut scene, prism, SlotId::Form, "form", Value::Choice("ring".into()));
+        assert_eq!(setup(&scene, &reg).overlays[0].loops.len(), 2);
+        // An open mirror has an outline and no tint.
+        set(&mut scene, prism, SlotId::Form, "form", Value::Choice("curved_line".into()));
+        set(&mut scene, prism, SlotId::Material, "kind", Value::Choice("silver".into()));
+        let o = setup(&scene, &reg).overlays[0].clone();
+        assert!(!o.closed && o.tint == 0.0 && o.width == 5.0);
+    }
+
+    #[test]
+    fn a_shape_with_nothing_to_draw_is_left_out() {
+        let reg = crate::registry();
+        let mut scene = new_light_scene(&reg, "");
+        let prism = scene.order[3];
+        set(&mut scene, prism, SlotId::Form, "form", Value::Choice("pen".into()));
+        let s = setup(&scene, &reg);
+        assert!(s.pieces.is_empty() && s.note_for(prism) == Some(NOTHING_TO_DRAW));
+        set(&mut scene, prism, SlotId::Form, "points", Value::Points(vec![[0.0, 0.0], [100.0, 0.0], [0.0, 100.0]]));
+        assert_eq!(setup(&scene, &reg).pieces, [prism]);
+        set(&mut scene, prism, SlotId::Form, "closed", Value::Bool(false));
+        let s = setup(&scene, &reg);
+        assert_eq!(s.note_for(prism), Some(LINE_SEE_THROUGH), "an open glass pen shape");
     }
 }

@@ -6,6 +6,7 @@ pub mod chooser;
 mod controls;
 mod fonts;
 mod knob;
+pub mod light;
 mod meter;
 mod swatch;
 mod tokens;

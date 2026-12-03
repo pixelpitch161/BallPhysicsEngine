@@ -16,6 +16,9 @@ const REC_SUBLINES: u32 = 16u;
 const REC_QUAD: u32 = 0u;
 const REC_POINT: u32 = 1u;
 const REC_COUNT_MOST: u32 = 0x40000000u;
+// A record of a light that fades with distance (bit 31 of the first word): its light along a segment is blended as
+// `1 / mix(1, 1 / keep, t)`, exact for a fade of `D / (D + d)` with `d` growing straight along the segment.
+const REC_HARMONIC: u32 = 0x80000000u;
 
 // Tracing: the seed sequence of this thread's records. Filling: one pixel's dither.
 var<private> g_dither: u32;
@@ -49,7 +52,7 @@ fn put_record(kind: u32, j0: u32, j1: u32, k: u32, share: f32, a0: vec2<f32>, b0
     let slot = atomicAdd(&counters[C_RECORDS], 1u);
     if (slot >= P.record_cap) { return; }
     let b = slot * REC_WORDS;
-    out_words[b] = kind | (k << 1u);
+    out_words[b] = kind | (k << 1u) | select(0u, REC_HARMONIC, g_fade > 0.0);
     out_words[b + 1u] = g_dither;
     out_words[b + 2u] = j0 | (j1 << 16u);
     rec_f(b + 3u, share);

@@ -2,6 +2,9 @@
 //! graphics card and draws the newest request: a new one is cleared and drawn as one Draft pass, then passes of the same
 //! size are added until [`CLEAN_SAMPLES`] samples are in, and after every pass the picture is copied into a texture the
 //! stage shows. The window never waits on a pass.
+//!
+//! When the stage's picture is clean and nothing new is asked, the thread draws the small pictures the chips and the
+//! material list show (part 3 decision 25), one at a time, newest asks last.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,6 +23,18 @@ pub const CLEAN_SAMPLES: u32 = 256;
 pub const STAGE_EXPOSURE: f32 = 1.0;
 /// How long the thread rests between passes, so the window's own frames get the card.
 const BETWEEN_PASSES: Duration = Duration::from_millis(2);
+/// A chip's picture's side, pixels.
+pub const THUMB_PX: u32 = 128;
+/// Samples a chip's picture gathers.
+const THUMB_SAMPLES: u32 = 64;
+
+/// A small picture asked for: its name, the scene and the part of the table it shows.
+#[derive(Clone, Debug)]
+pub struct ThumbAsk {
+    pub key: String,
+    pub setup: Arc<LightSetup>,
+    pub view: View,
+}
 
 /// What the stage asks the light to draw.
 #[derive(Clone, Debug)]
@@ -80,6 +95,9 @@ struct Shared {
     /// Bumped by each new request, so the thread sees one as new even when it asks for the same picture again.
     asked: AtomicU64,
     shown: Mutex<Option<Shown>>,
+    /// Small pictures waiting to be drawn, and those drawn and not yet taken.
+    thumbs_wanted: Mutex<Vec<ThumbAsk>>,
+    thumbs_made: Mutex<Vec<(String, wgpu::Texture)>>,
 }
 
 impl LightJob {
@@ -91,6 +109,8 @@ impl LightJob {
             request: Mutex::new(None),
             asked: AtomicU64::new(0),
             shown: Mutex::new(None),
+            thumbs_wanted: Mutex::new(Vec::new()),
+            thumbs_made: Mutex::new(Vec::new()),
         });
         let (device, queue, theirs) = (device.clone(), queue.clone(), shared.clone());
         let thread = std::thread::Builder::new()
@@ -121,6 +141,21 @@ impl LightJob {
         if let Some(thread) = &self.thread {
             thread.thread().unpark();
         }
+    }
+
+    /// Asks for a small picture, drawn when the stage's picture is clean.
+    pub fn ask_thumb(&self, ask: ThumbAsk) {
+        if let Ok(mut wanted) = self.shared.thumbs_wanted.lock() {
+            wanted.push(ask);
+        }
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
+    }
+
+    /// The small pictures drawn since the last call: each one's name and texture.
+    pub fn take_thumbs(&self) -> Vec<(String, wgpu::Texture)> {
+        self.shared.thumbs_made.lock().map(|mut m| std::mem::take(&mut *m)).unwrap_or_default()
     }
 
     /// The picture drawn last, if any.
@@ -207,7 +242,17 @@ fn work(device: &wgpu::Device, queue: &wgpu::Queue, shared: &Shared) {
             engine.add_pass(&request.setup.scene, frame);
             *samples += frame.samples;
         } else {
-            std::thread::park_timeout(Duration::from_millis(100));
+            let thumb = shared.thumbs_wanted.lock().ok().and_then(|mut w| (!w.is_empty()).then(|| w.remove(0)));
+            match thumb {
+                Some(ask) => {
+                    let texture = draw_thumb(device, &mut engine, &ask);
+                    if let Ok(mut made) = shared.thumbs_made.lock() {
+                        made.push((ask.key, texture));
+                    }
+                    std::thread::sleep(BETWEEN_PASSES);
+                }
+                None => std::thread::park_timeout(Duration::from_millis(100)),
+            }
             continue;
         }
         let Some((request, _, _, samples)) = &current else { continue };
@@ -231,6 +276,25 @@ fn work(device: &wgpu::Device, queue: &wgpu::Queue, shared: &Shared) {
         }
         std::thread::sleep(BETWEEN_PASSES);
     }
+}
+
+/// Draws a small picture at [`THUMB_SAMPLES`], exposed to sit well whatever its light (a laser's line, a lamp's glow).
+fn draw_thumb(device: &wgpu::Device, engine: &mut LightEngine, ask: &ThumbAsk) -> wgpu::Texture {
+    let scene = &ask.setup.scene;
+    let good = Quality::Good;
+    let mut frame = FrameDesc::new(scene, THUMB_PX, THUMB_PX, good.samples());
+    frame.view = ask.view;
+    frame.scatter_samples = good.scatter_samples();
+    engine.draw(scene, &frame);
+    for _ in 1..THUMB_SAMPLES / good.samples() {
+        engine.add_pass(scene, &frame);
+    }
+    let exposure = bpe_light::measure::exposure_for(&engine.sums()).clamp(0.25, 8.0);
+    engine.set_exposure(exposure);
+    let texture = picture_texture(device, (THUMB_PX, THUMB_PX));
+    engine.picture_into(&texture);
+    engine.set_exposure(STAGE_EXPOSURE);
+    texture
 }
 
 /// A texture the stage shows the light in.
@@ -348,7 +412,7 @@ mod tests {
         job.ask(request(&setup, (64, 112)));
         wait(&job, |j| j.shown().is_some_and(|s| s.size == (64, 112)));
         let shown = job.shown().unwrap();
-        assert_ne!(shown.generation, first, "a new size is a new texture");
+        assert_ne!(shown.generation, first, "a new request draws into a texture of its own");
         assert!(shown.samples < CLEAN_SAMPLES || job.gathered() == Gathered::Clean);
         wait(&job, |j| j.gathered() == Gathered::Clean);
     }
@@ -370,5 +434,35 @@ mod tests {
         assert_eq!((v.centre, v.height), (Vec2::ZERO, 1.0));
         let v = view_of((Vec2::new(0.0, -960.0), Vec2::new(540.0, 960.0)));
         assert_eq!((v.centre, v.height), (Vec2::new(0.140625, 0.25), 0.5));
+    }
+}
+
+#[cfg(test)]
+mod thumb_tests {
+    use super::*;
+    use bpe_kit::things::light_table::palette;
+
+    #[test]
+    fn small_pictures_are_drawn_when_the_stage_is_clean() {
+        let (device, queue) = bpe_gfx::test_device().expect("a graphics device");
+        let reg = bpe_kit::registry();
+        let job = LightJob::start(&device, &queue);
+        let ready = palette::find("prism").unwrap();
+        let scene = palette::picture_scene(&reg, &ready);
+        let setup = Arc::new(LightSetup::of(&scene, &bpe_core::resolve(&scene, &reg)).unwrap());
+        let side = palette::PICTURE_PX;
+        let view = view_of((Vec2::splat(-side / 2.0), Vec2::splat(side)));
+        job.ask_thumb(ThumbAsk { key: "chip:prism".into(), setup, view });
+        let since = std::time::Instant::now();
+        let made = loop {
+            let made = job.take_thumbs();
+            if !made.is_empty() {
+                break made;
+            }
+            assert!(since.elapsed() < Duration::from_secs(60), "no picture in a minute");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(made[0].0, "chip:prism");
+        assert_eq!((made[0].1.width(), made[0].1.height()), (THUMB_PX, THUMB_PX));
     }
 }

@@ -25,5 +25,7 @@ fn probe_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     p.scatters = 0u;
     p.seed = bitcast<u32>(tables[r + 8u]);
     p.start = 1.0;
+    p.dist = 0.0;
+    g_fade = 0.0;
     follow(&p);
 }

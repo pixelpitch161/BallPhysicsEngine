@@ -28,6 +28,9 @@ pub(crate) enum Edit {
     /// A layer's setting (a layered key, "<layer>/<key>") reaches only the selected things whose
     /// card has a layer of that id and the same kind.
     SetSlot(SlotId, String, Value),
+    /// A material picked from a Light Piece's Material list: its card settings on every selected Piece, as an undo
+    /// step of its own.
+    UseMaterial(Vec<(SlotId, &'static str, Value)>),
     /// A key at the playhead holding the setting's value as it stands (a slot's setting, or the
     /// thing's own with `None`), for every selected thing that has the setting.
     NewKey(Option<SlotId>, String),
@@ -313,6 +316,17 @@ pub(super) fn apply(
                     }
                     any |= set;
                 }
+                any
+            }
+            Edit::UseMaterial(sets) => {
+                let mut any = false;
+                for (slot, key, value) in sets {
+                    for t in reached_key(scene, selected, id, Some(slot), key) {
+                        let a = Address::on(t, slot, key);
+                        any |= set_or_key(scene, reg, &a, value.clone(), time, &mut inspector.keyed_edit);
+                    }
+                }
+                inspector.own_step |= any;
                 any
             }
             Edit::NewKey(slot, key) => {

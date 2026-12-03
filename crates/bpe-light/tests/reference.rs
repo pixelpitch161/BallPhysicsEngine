@@ -98,8 +98,16 @@ fn bubble_in_block_spreads_light() {
 
 #[test]
 fn energy_is_kept() {
-    for scene in [scenes::prism(), scenes::mirror_room(20), scenes::frosted_smoke_wall(), scenes::lighthouse(0.0, 0.01)]
-    {
+    for scene in [
+        scenes::prism(),
+        scenes::mirror_room(20),
+        scenes::frosted_smoke_wall(),
+        scenes::lighthouse(0.0, 0.01),
+        scenes::half_mirror_and_colours(),
+        scenes::spot_strip_panel(),
+        scenes::sun_rays(),
+        scenes::fading_lamps(),
+    ] {
         let pic = reference::render(&scene, 54, 96, scene.whole_table(), 3000, 7, false);
         let l = pic.ledger;
         let out = l.left + l.absorbed + l.thinned + l.caught;
@@ -151,4 +159,61 @@ fn hard_places_end_cleanly() {
             assert!(events.len() < 64, "{events:?}");
         }
     }
+}
+
+#[test]
+fn a_half_mirror_sends_half_each_way() {
+    let scene = scenes::half_mirror_and_colours();
+    let tracer = Tracer::new(&scene);
+    let through = tracer.trace_ray(&ray(Vec2::new(-0.27, 0.0), Vec2::X, 650.0));
+    let back = tracer.trace_ray(&ProbeRay { choices: 1, ..ray(Vec2::new(-0.27, 0.0), Vec2::X, 650.0) });
+    assert_eq!((through[0].kind, through[0].piece), (EventKind::Refract, 0), "{through:?}");
+    assert_eq!((back[0].kind, back[0].piece), (EventKind::Reflect, 0), "{back:?}");
+    // Half each way (the haze on the way takes a little).
+    assert!((through[0].energy - back[0].energy).abs() < 1e-6);
+    assert!((through[0].energy - 0.5).abs() < 0.01, "{through:?}");
+    // No bending: the path through goes on straight to the red glass.
+    assert_eq!(through[1].piece, 2);
+    assert!(through[1].pos.y.abs() < 1e-6, "{through:?}");
+    // The reflected half goes straight up to the gold mirror, which keeps most of red.
+    assert_eq!((back[1].kind, back[1].piece), (EventKind::Reflect, 1), "{back:?}");
+    assert!((back[1].pos.x + 0.12).abs() < 1e-5);
+    let gold = optics::metal_reflectance(bpe_light::Metal::Gold, 650.0);
+    let kept = f64::from(back[1].energy / back[0].energy);
+    assert!((kept - gold).abs() < 0.02, "kept {kept}, gold {gold}");
+}
+
+#[test]
+fn coloured_glass_soaks_up_other_colours() {
+    let scene = scenes::half_mirror_and_colours();
+    let tracer = Tracer::new(&scene);
+    let left = |nm: f32| {
+        let e = tracer.trace_ray(&ray(Vec2::new(-0.27, 0.0), Vec2::X, nm));
+        // Leaving the red block (piece 2) by its far face.
+        let out = e.iter().filter(|e| e.piece == 2).nth(1).copied().unwrap_or_else(|| panic!("{e:?}"));
+        f64::from(out.energy)
+    };
+    // 6 cm of glass at depth 1 is thirty filters' worth: red keeps most, green is gone.
+    assert!(left(650.0) > 0.2, "red {}", left(650.0));
+    assert!(left(530.0) < 1e-6, "green {}", left(530.0));
+}
+
+#[test]
+fn a_fading_lamp_fades_as_one_over_distance() {
+    use bpe_light::reference::light_fade;
+    let scene = scenes::fading_lamps();
+    assert!((light_fade(&scene.lights[0]) - 0.1).abs() < 1e-7);
+    // Thin haze takes light by the metre; the fade is on top: D / (D + d).
+    let mut clear = scene.clone();
+    clear.table.haze.thinning = 0.0;
+    clear.pieces.clear();
+    clear.lights.truncate(1);
+    clear.table.walls = [bpe_light::Wall::Open; 4];
+    let pic = reference::render(&clear, 54, 96, clear.whole_table(), 2000, 3, false);
+    let l = pic.ledger;
+    // Every path leaves through the open walls with what the fade left; the rest the fade soaked up.
+    assert!(l.thinned == 0.0 && l.absorbed > 0.0);
+    // The lamp sits 0.25 m up a 1 m table: its paths meet a wall 0.28 to 0.85 m away, so they keep 0.1 to 0.26.
+    let kept = l.left / l.emitted;
+    assert!((0.1..0.3).contains(&kept), "kept {kept}");
 }

@@ -180,10 +180,17 @@ pub const SECTION_ORDER: &[&str] = &[
     "Haze",
     "Paths",
     "Source",
+    "Rays",
     "Light colour",
+    "Switching",
     "Outline",
     "Made of",
+    "Colour glass",
+    "Frost",
     "Smoke patch",
+    // A Light Piece's Look card (Light mode part 3).
+    "Light catch",
+    "Drawn on top",
 ];
 
 /// The sections that stay folded until opened.

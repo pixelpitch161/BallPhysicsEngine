@@ -46,40 +46,104 @@ fn sample_of(li: u32, s: u32) -> Sample {
     );
 }
 
+// A soft edge's profile: 1 inside, falling smoothly to 0 over `soft` beyond `edge` (the distance past the hard edge).
+fn soft_profile(edge: f32, soft: f32) -> f32 {
+    if (edge <= 0.0) { return 1.0; }
+    if (soft <= 0.0) { return 0.0; }
+    let t = clamp(1.0 - edge / soft, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// Whether a light's paths of one sample all start at one point (its disc or line point): lamps, spotlights, strips
+// and panels.
+fn from_a_point(l: Light) -> bool { return l.kind >= LIGHT_LAMP; }
+
 // Where a light's path at spread `u` starts, which way it goes and its weight (1 on average over u).
 fn emit(l: Light, x: XPose, u: f32, disc: vec2<f32>) -> Emit {
-    if (l.kind == 2u) {
-        let a = TAU * u;
+    if (l.kind == LIGHT_LAMP || l.kind == LIGHT_SPOT) {
         let r = l.radius * sqrt(disc.x);
         let b = TAU * disc.y;
-        return Emit(to_world(x, vec2<f32>(r * cos(b), r * sin(b))), vec2<f32>(cos(a), sin(a)), 1.0);
+        let at = to_world(x, vec2<f32>(r * cos(b), r * sin(b)));
+        if (l.kind == LIGHT_LAMP) {
+            let a = TAU * u;
+            return Emit(at, vec2<f32>(cos(a), sin(a)), 1.0);
+        }
+        // A cone either side of the light's +x, its edge fading over `softness` radians.
+        let span = 2.0 * (l.angle + l.softness);
+        let a = (u - 0.5) * span;
+        let weight = soft_profile(abs(a) - l.angle, l.softness) * span / max(2.0 * l.angle + l.softness, 1e-12);
+        return Emit(at, dir_world(x, vec2<f32>(cos(a), sin(a))), weight);
+    }
+    if (l.kind == LIGHT_STRIP || l.kind == LIGHT_PANEL) {
+        let at = to_world(x, vec2<f32>(0.0, (disc.x - 0.5) * l.width / x.scale));
+        if (l.kind == LIGHT_STRIP) {
+            let a = TAU * u;
+            return Emit(at, vec2<f32>(cos(a), sin(a)), 1.0);
+        }
+        // A matt glow to the +x side: the sine of the angle even, so the light falls as its cosine.
+        let sn = clamp(2.0 * u - 1.0, -1.0, 1.0);
+        return Emit(at, dir_world(x, vec2<f32>(sqrt(max(1.0 - sn * sn, 0.0)), sn)), 1.0);
     }
     let w = l.width;
     var s = l.softness;
-    if (l.kind == 1u) { s = 0.0; }
+    if (l.kind == LIGHT_LASER) { s = 0.0; }
+    if (l.kind == LIGHT_BEAM && l.rays > 1u) {
+        // Rays: the width cut into 2N - 1 equal cells, the even ones lit, each ray's edges fading over the beam's
+        // softness. The spread covers the rays only, an equal share each, so slices (a whole number to each ray)
+        // never straddle a gap.
+        let n = f32(l.rays);
+        let cells = 2.0 * n - 1.0;
+        let at = clamp(u * n, 0.0, n - 1e-6);
+        let ray = floor(at);
+        let f = at - ray;
+        let xs = ((2.0 * ray + f) / cells - 0.5) * w;
+        let e = clamp(s * cells / max(w, 1e-12), 0.0, 0.5);
+        let inner = min(f, 1.0 - f);
+        var profile = 1.0;
+        if (e > 0.0 && inner < e) {
+            let t = inner / e;
+            profile = t * t * (3.0 - 2.0 * t);
+        }
+        return Emit(to_world(x, vec2<f32>(0.0, xs / x.scale)), dir_world(x, vec2<f32>(1.0, 0.0)), profile / (1.0 - e));
+    }
     let span = w + 2.0 * s;
     let xs = (u - 0.5) * span;
     let edge = abs(xs) - w * 0.5;
-    var profile = 0.0;
-    if (edge <= 0.0) {
-        profile = 1.0;
-    } else if (s > 0.0) {
-        let t = clamp(1.0 - edge / s, 0.0, 1.0);
-        profile = t * t * (3.0 - 2.0 * t);
-    }
-    let weight = profile * span / max(w + s, 1e-12);
+    let weight = soft_profile(edge, s) * span / max(w + s, 1e-12);
     return Emit(to_world(x, vec2<f32>(0.0, xs / x.scale)), dir_world(x, vec2<f32>(1.0, 0.0)), weight);
+}
+
+// A path that starts outside the room moved along its way to where it enters it; `false` when it never does.
+fn enter_room(pos: ptr<function, vec2<f32>>, dir: vec2<f32>) -> bool {
+    let p = *pos;
+    if (abs(p.x) <= P.half_w && abs(p.y) <= P.half_h) { return true; }
+    let inv = vec2<f32>(safe_inv(dir.x), safe_inv(dir.y));
+    let lo = vec2<f32>(-P.half_w, -P.half_h);
+    let hi = vec2<f32>(P.half_w, P.half_h);
+    let ta = (lo - p) * inv;
+    let tb = (hi - p) * inv;
+    let t0 = max(max(min(ta.x, tb.x), min(ta.y, tb.y)), 0.0);
+    let t1 = min(max(ta.x, tb.x), max(ta.y, tb.y));
+    if (t0 > t1) { return false; }
+    *pos = clamp(p + dir * t0, lo, hi);
+    return true;
 }
 
 fn init_path(l: Light, u: f32, smp: Sample, lanes: vec4<f32>, mask: u32, scale: f32, seed: u32) -> Path {
     let x = pose_of(l.pose_first, l.pose_count, smp.moment);
     var uu = u;
-    if (l.kind == 2u) { uu = fract(u + smp.rot); }
+    if (l.kind == LIGHT_LAMP || l.kind == LIGHT_STRIP) { uu = fract(u + smp.rot); }
     let e = emit(l, x, uu, smp.disc);
-    let dens = l.power / f32(P.samples) * e.weight * scale;
+    var dens = l.power / f32(P.samples) * e.weight * scale;
     var p: Path;
     p.pos = e.pos;
     p.dir = normalize(e.dir);
+    if (l.enter == 1u) {
+        var at = p.pos;
+        if (!enter_room(&at, p.dir)) { dens = 0.0; }
+        p.pos = at;
+    }
+    p.dist = 0.0;
     p.lanes = lanes;
     p.mask = mask;
     p.energy = vec4<f32>(0.0);
@@ -89,12 +153,13 @@ fn init_path(l: Light, u: f32, smp: Sample, lanes: vec4<f32>, mask: u32, scale: 
     p.fs = 0.5;
     p.time = 0.0;
     p.moment = smp.moment;
-    // A lamp's paths of one sample all start at the same disc point, so in the same medium: worked out once a thread.
-    if (l.kind == 2u && g_lamp_medium != NONE) {
+    // A lamp's (spotlight's, strip's, panel's) paths of one sample all start at the same point, so in the same
+    // medium: worked out once a thread.
+    if (from_a_point(l) && g_lamp_medium != NONE) {
         p.medium = g_lamp_medium;
     } else {
         p.medium = medium_at(p.pos, p.moment);
-        if (l.kind == 2u) { g_lamp_medium = p.medium; }
+        if (from_a_point(l)) { g_lamp_medium = p.medium; }
     }
     p.events = 0u;
     p.scatters = 0u;
@@ -130,7 +195,7 @@ fn put_path(at: u32, p: Path) {
     g_job_words[at + 2u] = p.energy;
     g_job_words[at + 3u] = vec4<f32>(bitcast<f32>(p.mask), p.fs, p.time, bitcast<f32>(p.medium));
     g_job_words[at + 4u] = vec4<f32>(bitcast<f32>(p.events), bitcast<f32>(p.scatters), p.moment, bitcast<f32>(p.seed));
-    g_job_words[at + 5u] = vec4<f32>(p.start, 0.0, 0.0, 0.0);
+    g_job_words[at + 5u] = vec4<f32>(p.start, p.dist, 0.0, 0.0);
 }
 
 fn get_path(at: u32) -> Path {
@@ -151,6 +216,7 @@ fn get_path(at: u32) -> Path {
     p.moment = v4.z;
     p.seed = bitcast<u32>(v4.w);
     p.start = g_job_words[at + 5u].x;
+    p.dist = g_job_words[at + 5u].y;
     return p;
 }
 
@@ -309,6 +375,10 @@ fn fill(ta: Trip, tb: Trip, wu: f32) {
 fn lane_reflectance(p: Path, s: Surf) -> vec4<f32> {
     var out = vec4<f32>(0.0);
     let cos_i = -dot(p.dir, s.facing);
+    if (s.half == 1u) {
+        for (var l = 0u; l < 4u; l = l + 1u) { if (lane_on(p, l)) { out[l] = s.r; } }
+        return out;
+    }
     for (var l = 0u; l < 4u; l = l + 1u) {
         if (lane_on(p, l)) {
             let f = fresnel(index_of(p.medium, p.lanes[l], p.pos, p.moment), index_of(s.after, p.lanes[l], p.pos, p.moment), cos_i);
@@ -352,7 +422,7 @@ fn cp_put(slot: u32, j: u32, p: Path) {
     let at = slot * CP_VECS + 3u * j;
     g_cp[at] = vec4<f32>(p.pos, p.dir);
     g_cp[at + 1u] = p.energy;
-    g_cp[at + 2u] = vec4<f32>(p.fs, p.time, p.start, 0.0);
+    g_cp[at + 2u] = vec4<f32>(p.fs, p.time, p.start, p.dist);
     let v = g_cpu[slot * 4u + j];
     g_cpu[slot * 4u + j] = vec4<u32>(bitcast<u32>(p.medium), p.events, p.scatters, v.w);
 }
@@ -371,6 +441,7 @@ fn cp_get(slot: u32, j: u32, lanes: vec4<f32>, mask: u32, moment: f32, seed: u32
     p.fs = v2.x;
     p.time = v2.y;
     p.start = v2.z;
+    p.dist = v2.w;
     p.medium = bitcast<i32>(w.x);
     p.events = w.y;
     p.scatters = w.z;
@@ -791,6 +862,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (root >= l.root_first && root < l.root_first + l.roots) { li = i; }
     }
     let l = lights[li];
+    g_fade = l.fade;
     let local = root - l.root_first;
     let s = local / l.slices;
     let j = local % l.slices;

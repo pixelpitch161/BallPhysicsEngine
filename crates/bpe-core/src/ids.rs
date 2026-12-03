@@ -105,11 +105,16 @@ pub enum SlotId {
     Spectrum,
     /// What a Volume is filled with (the Medium card).
     Medium,
+    /// How a Light Piece or Volume shows (the Look card: edge catch, glow inside, outline, tint; Light mode part 3).
+    /// After the others, so no other slot's place in [`SlotId::ALL`] moves.
+    PieceLook,
+    /// When a Light shines (the Switching card: steady, blink, off then on; Light mode part 3).
+    Switching,
 }
 
 impl SlotId {
     /// Every slot, in the order the inspector shows them. `slot as usize` indexes this list.
-    pub const ALL: [SlotId; 34] = [
+    pub const ALL: [SlotId; 36] = [
         SlotId::Look,
         SlotId::Trail,
         SlotId::Motion,
@@ -144,18 +149,22 @@ impl SlotId {
         SlotId::Source,
         SlotId::Spectrum,
         SlotId::Medium,
+        SlotId::PieceLook,
+        SlotId::Switching,
     ];
 
     /// A Light scene's slots in the order its cards show, for every kind of thing.
-    const LIGHT_ORDER: [SlotId; 8] = [
+    const LIGHT_ORDER: [SlotId; 10] = [
         SlotId::Table,
         SlotId::LightAir,
         SlotId::Engine,
         SlotId::Source,
         SlotId::Spectrum,
+        SlotId::Switching,
         SlotId::Form,
         SlotId::Material,
         SlotId::Medium,
+        SlotId::PieceLook,
     ];
 
     /// A Sand scene's slots in the order its cards show, for every kind of thing.
@@ -219,6 +228,8 @@ impl SlotId {
             SlotId::Source => "Source",
             SlotId::Spectrum => "Spectrum",
             SlotId::Medium => "Medium",
+            SlotId::PieceLook => "Look",
+            SlotId::Switching => "Switching",
         }
     }
 
@@ -250,9 +261,14 @@ impl SlotId {
             | SlotId::Heat => sim == SimKind::Water,
             SlotId::Battle | SlotId::Squad => sim == SimKind::Army,
             SlotId::SandWorld | SlotId::Grains | SlotId::SandFeel | SlotId::SandColour => sim == SimKind::Sand,
-            SlotId::Table | SlotId::LightAir | SlotId::Engine | SlotId::Source | SlotId::Spectrum | SlotId::Medium => {
-                sim == SimKind::Light
-            }
+            SlotId::Table
+            | SlotId::LightAir
+            | SlotId::Engine
+            | SlotId::Source
+            | SlotId::Spectrum
+            | SlotId::Medium
+            | SlotId::PieceLook
+            | SlotId::Switching => sim == SimKind::Light,
         }
     }
 
@@ -285,10 +301,19 @@ mod tests {
 
     #[test]
     fn sound_and_mixer_slots_are_last_and_hidden() {
-        assert_eq!(SlotId::ALL.len(), 34);
+        assert_eq!(SlotId::ALL.len(), 36);
         assert_eq!(
-            SlotId::ALL[28..34],
-            [SlotId::Table, SlotId::LightAir, SlotId::Engine, SlotId::Source, SlotId::Spectrum, SlotId::Medium],
+            SlotId::ALL[28..36],
+            [
+                SlotId::Table,
+                SlotId::LightAir,
+                SlotId::Engine,
+                SlotId::Source,
+                SlotId::Spectrum,
+                SlotId::Medium,
+                SlotId::PieceLook,
+                SlotId::Switching
+            ],
             "a Light scene's slots come after every other"
         );
         assert_eq!(
@@ -355,7 +380,16 @@ mod tests {
 
     #[test]
     fn light_slots_are_light_only() {
-        let light = [SlotId::Table, SlotId::LightAir, SlotId::Engine, SlotId::Source, SlotId::Spectrum, SlotId::Medium];
+        let light = [
+            SlotId::Table,
+            SlotId::LightAir,
+            SlotId::Engine,
+            SlotId::Source,
+            SlotId::Spectrum,
+            SlotId::Switching,
+            SlotId::Medium,
+            SlotId::PieceLook,
+        ];
         for s in light {
             assert!(s.in_sim(SimKind::Light), "{s:?}");
             for other in [SimKind::Balls, SimKind::Water, SimKind::Army, SimKind::Sand] {
@@ -377,12 +411,17 @@ mod tests {
                 SlotId::Engine,
                 SlotId::Source,
                 SlotId::Spectrum,
+                SlotId::Switching,
                 SlotId::Form,
                 SlotId::Material,
-                SlotId::Medium
+                SlotId::Medium,
+                SlotId::PieceLook
             ]
         );
-        assert_eq!(light.map(SlotId::name), ["Table", "Air", "Engine", "Source", "Spectrum", "Medium"]);
+        assert_eq!(
+            light.map(SlotId::name),
+            ["Table", "Air", "Engine", "Source", "Spectrum", "Switching", "Medium", "Look"]
+        );
     }
 
     #[test]

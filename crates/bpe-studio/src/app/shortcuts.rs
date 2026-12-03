@@ -98,6 +98,13 @@ impl Studio {
             self.set_playing(false);
             self.seek(self.duration());
         }
+        // In a Light scene with things picked, the arrows move them and [ ] turn them.
+        if self.light()
+            && self.mode == crate::grade_mode::EditorMode::Build
+            && crate::light_mode::arrange::keys(self, ctx)
+        {
+            return;
+        }
         // Left and Right step one frame; with Shift, one beat. (Shift first: the plain shortcut
         // matches with Shift held too.)
         if pressed(Modifiers::SHIFT, Key::ArrowLeft) {

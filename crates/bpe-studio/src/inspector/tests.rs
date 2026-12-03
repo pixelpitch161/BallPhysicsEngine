@@ -2150,3 +2150,37 @@ fn grain_size_slides_on_a_log_scale() {
     let mix = sand_cards(h.state(), sand).0.mix;
     assert!((5.0..6.0).contains(&mix), "Size mix slides evenly: {mix}");
 }
+
+#[test]
+fn a_light_piece_picks_its_material_from_the_list() {
+    use bpe_core::Choice;
+    use bpe_kit::modules::light_table::{LightMaterial, MaterialCard};
+    let reg = bpe_kit::registry();
+    let scene = bpe_kit::things::light_table::new_light_scene(&reg, "");
+    let piece = bpe_kit::things::light_table::PIECE;
+    let prism = scene.order.iter().copied().find(|id| scene.things[id].kind == piece).unwrap();
+    let mut h = harness_of(scene, Some(prism));
+    assert!(shown(&h, light_material::MATERIAL));
+    let card = |s: &State| MaterialCard::from_params(&s.resolved.things[&prism].slots[&SlotId::Material].params);
+    let now = crate::light_mode::materials::entry_of(&card(h.state())).unwrap().name;
+    h.get_by_role_and_label(Role::Button, now).click();
+    h.run();
+    assert!(shown(&h, "Mirrors and metal") && shown(&h, "Coatings and gratings"), "the families show");
+    let gold = h.get_by_role_and_label(Role::Button, "Gold");
+    gold.scroll_to_me();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Gold").click();
+    h.run();
+    assert_eq!(card(h.state()).kind, LightMaterial::Gold);
+    assert!(h.state().inspector.own_step, "an undo step of its own");
+    // A coloured glass sets its colour too.
+    h.get_by_role_and_label(Role::Button, "Gold").click();
+    h.run();
+    let red = h.get_by_role_and_label(Role::Button, "Red glass");
+    red.scroll_to_me();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Red glass").click();
+    h.run();
+    let red = card(h.state());
+    assert_eq!((red.kind, red.colour.name()), (LightMaterial::CrownGlass, "red"));
+}

@@ -320,7 +320,7 @@ the New scene chooser (five tiles, 180 wide) on its own stage.
 - `job.rs`: `LightJob`, a low-priority thread owning a `LightEngine` on the window's device and queue. `ask` replaces
   any request not yet started (`LightRequest { setup: Arc<LightSetup>, size, seen }`); a new request is cleared and
   drawn as one Draft pass, then passes of the same frame are added until `CLEAN_SAMPLES` (256) are in, the picture
-  copied into the job's own texture after each (a new size is a new texture, `Shown.generation`). A panic in a pass
+  copied into the job's own texture after each (every new request draws into a texture of its own, `Shown.generation`). A panic in a pass
   stops the thread (`Gathered::Stopped`, `LIGHT_STOPPED`). Dropping the job joins the thread.
 - `picture.rs`: registers the job's texture with egui (once per generation) and draws it over the part of the table it
   was drawn for. `picture_size`: still, the seen part's width in physical pixels rounded down to 64 (at most 1088);
@@ -341,3 +341,75 @@ the New scene chooser (five tiles, 180 wide) on its own stage.
 The Look card (edge catch, frosted and coloured glass, the material list), pen shapes and Filter, and pictures on the
 options strip's chips. Turning and sizing handles on the stage are still to come (Rotation and sizes are in the
 inspector).
+
+## Part 3: pieces and materials, first set (as built)
+
+Plan: `docs/superpowers/plans/light-mode/part3-pieces-materials.md` (31 decisions, "As built" at its end).
+
+### Engine (`bpe-light`)
+
+- **Glass kinds** `FusedQuartz` (Malitson), `Acrylic` (PMMA, Sultanova), `Diamond` (Peter) beside Crown, Flint, Water,
+  Air and Custom. **Metals** `Aluminium` and `Gold` beside Silver (reflectance curves at normal incidence).
+- `Material::HalfMirror { reflect }` (open or closed, reflects that share, passes the rest straight on); coloured glass
+  (`Material::Glass.tint: Option<Tint { filter, depth }>`, soaking each colour per metre inside it by the filter's
+  curve); frosted glass stays `Finish::Frosted`.
+- **Lights**: `Spot { size, cone, cone_soft }`, `Strip { length }`, `Panel { length }` (one side), the Sun as a `Beam`
+  that enters from outside the room (`enter: true`, its paths started at the wall they cross). **Rays** on beams
+  (`rays` N: the width cut into 2N-1 cells, the even ones lit, each ray's own soft edges; the spread is over the rays
+  only, and the strips are cut into a whole number of slices a ray, so a slice never straddles a dark gap: the
+  strips' total matched the exact tracer only after both). **Fades** (`fade`, metres): light times
+  `1 / (1 + d / fade)` after `d` metres of path (the spreading itself comes from the paths), the loss counted as absorbed.
+- **Spectra** `Weighted(lines)` (each line its own share) and `Sampled(values)` (values spread evenly from 380 to 780).
+- `reference::aim` (the middle of a light's beam through every face, at one colour, the stronger way at glass) and
+  `reference::sample_near` (the light passing within a radius, in 40 bins of 10 nm): the editor's aim guide and probe.
+- Checks: `tests/optics.rs` (indices, metals, tints, spectra), `tests/probe.rs` (the card's events against the exact
+  tracer on the new scenes), `tests/reference.rs` (energy kept or soaked as it should), `tests/pictures.rs` (strips and
+  lines against the exact tracer on `half_mirror_and_colours`, `spot_strip_panel`, `sun_rays`, `fading_lamps`).
+  `look_dump` takes `LIGHT_SIZE=1080x1920` for the full-size look.
+- **Known**: a Strip's or Panel's own line shows as a row of beads up close until its samples gather, each bead the
+  colour its sample drew (every sample starts its paths from one point along the light, so a fan can fill between
+  neighbouring paths): 4 beads at Draft, 64 at Good, nearly smooth at Clean (256). The light it throws is smooth.
+  Seen in the full-size look of `spot_strip_panel`; the exact tracer, which starts every path anywhere along it, shows
+  a smooth line.
+
+### Kit (`bpe-kit`)
+
+- Slots `Switching` and `PieceLook` ("Look") appended; `LIGHT_ORDER` Table, Air, Engine, Source, Spectrum, Switching,
+  Shape, Material, Medium, Look. `Thing.locked` (saved only when true).
+- Cards (`modules/light_table/`, split into `room.rs`, `lights.rs`, `pieces.rs`): Source kinds White beam, Laser,
+  Lamp, Spotlight, Strip, Sun, Panel with Cone, Soft cone, Length, Rays, Fades; Spectrum presets (Daylight, Sunlight,
+  Candle, Warm bulb, Halogen, LED bulb, Fluorescent tube, Sodium lamp, Neon, Mercury lamp, the three lasers, One colour,
+  Glow); **Switching** (Steady, Blink, Off then on; `SwitchingCard::shines_at`); Shape forms (23: prisms, block, balls,
+  lenses, rods, gem, ring, line, curved line, parabola, oval, drum, slit, blades, Fresnel lens, Pen, Letter); Material
+  kinds with Colour, Depth, Frost and Reflect; **Look** (Edge catch, Glow inside, Outline Off/Thin/Thick and its
+  colour, Tint and its colour).
+- `things/light_table/`: `shapes.rs` (every form's outline in metres; open forms are mirrors or screens),
+  `biarc.rs` (curves as two arcs meeting on one tangent: pen curves, ovals, parabolas, letters), `palette.rs` (the
+  ready pieces on six shelves, a few greyed "Coming in part 8", and each one's picture scene), `word.rs` (a word laid
+  out by the text engine as a Folder of Letter pieces), `setup.rs` (`LightSetup::of_at(scene, resolved, time)`: the
+  light at a moment, so Switching shows; `overlays` for the Outline and Tint, drawn on top, never in the light sums).
+- Checks: `tests/light_edits.rs` changes every setting of every Light card (now Bool, Colour, Text, Points too) at
+  several moments and checks what shows moves.
+
+### Editor (`bpe-studio/src/light_mode/`)
+
+- Rail: Select, Light, Glass, Mirror, Filter, Screen, Volume, Pen. Each placing tool's strip shows its shelf's chips:
+  a 64-point picture with the name under it, scrolling sideways; later ones greyed.
+- `thumbs.rs` + `job.rs`: pictures are asked by name (`chip:<id>`, `material:<id>`) and drawn by the light thread when
+  the stage's picture is clean (128 x 128, 64 samples, exposed to suit each), kept for the session.
+- `tools.rs`: Select picks (Ctrl adds), drags, and on one picked unlocked thing shows a **turn dot** (15° steps, Alt
+  free) and a **size dot** (every length on the Shape card scaled together, at least 4 px; pen points and a letter's
+  size with them). Locked things pass a stage click by. Each piece's Outline and Tint are drawn over the light (also
+  in Preview); the **aim guide** (dotted, a dot at each stop) follows the picked light or the lights meeting a picked
+  piece.
+- `pen.rs`: clicks add points, a click on the first closes (glass, or a mirror if asked), double-click or Enter ends
+  open (always a mirror), Escape drops; Curved; **Word** (text, font, size; a click places it).
+- `probe.rs`: the pointer resting 0.3 s with Select shows a card with the 40-colour bar and "Light here: 0.42" (a new
+  white beam reads about 1), worked out on a thread (20,000 paths, 6 px); the newest ask wins.
+- `arrange.rs`: Align (left, centre, right, top, middle, bottom) with two or more picked, Space evenly (across, down)
+  with three or more; arrows nudge the picked things 1 px (Shift 10) and `[` `]` turn them 15° (Alt 1°); a pasted or
+  duplicated Light thing moves 20 px right and down (a Folder's letters with it).
+- `materials.rs` + `inspector/light_material.rs`: the **Material** row above a Piece's cards: families, pictures,
+  facts from the index curve ("Bends 1.517 · Splits colour a little · Light slows to 66%"), one undo step for every
+  selected Piece (`Edit::UseMaterial`). Part 8's coatings and gratings show greyed.
+- The tree shows a lock beside the eye for Light, Piece and Volume things.

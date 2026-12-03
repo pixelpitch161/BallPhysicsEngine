@@ -101,10 +101,12 @@ pub struct Motion {
 /// What a piece is made of.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Material {
-    /// Clear glass or liquid. `glow_inside` is how much the material shows light passing through it, per metre.
+    /// Clear glass or liquid. `glow_inside` is how much the material shows light passing through it, per metre;
+    /// `tint` colours it (coloured glass soaks up light by wavelength as it travels through).
     Glass {
         kind: Glass,
         glow_inside: f32,
+        tint: Option<Tint>,
     },
     /// A test medium whose index changes along a direction: `n0 + gradient · p` in the piece's own frame (the room for
     /// curved paths, spec section 2). No colour split.
@@ -113,6 +115,10 @@ pub enum Material {
         gradient: Vec2,
     },
     Mirror(Metal),
+    /// A beam splitter: reflects `reflect` of the light at every wavelength and passes the rest straight on.
+    HalfMirror {
+        reflect: f32,
+    },
     /// Soaks up everything.
     Black,
     /// Scatters what lands on it (`albedo` of it) and glows with `glow` of it.
@@ -135,6 +141,12 @@ pub enum Glass {
     Crown,
     /// N-SF11.
     Flint,
+    /// Fused silica (Malitson 1965).
+    FusedQuartz,
+    /// PMMA (Sultanova 2009).
+    Acrylic,
+    /// Diamond (Peter 1923).
+    Diamond,
     Water,
     /// Index 1: a piece of Air inside another piece is a hole in it.
     Air,
@@ -148,6 +160,28 @@ pub enum Glass {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Metal {
     Silver,
+    Aluminium,
+    Gold,
+}
+
+/// How coloured glass is coloured: a filter glass's curve and how deep (1: the catalogue glass's colour at 2 mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tint {
+    pub filter: Filter,
+    pub depth: f32,
+}
+
+/// The colour filter glasses (`optics::filter_transmission`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Filter {
+    Red,
+    Amber,
+    Yellow,
+    Green,
+    Cyan,
+    Blue,
+    Violet,
+    Magenta,
 }
 
 /// The surface of a see-through piece.
@@ -167,18 +201,30 @@ pub struct Light {
     pub spectrum: Spectrum,
     /// Light sent per second, in the engine's own unit (exposure does the rest).
     pub power: f32,
+    /// Fades with distance like a real lamp (Lamp and Spot): a path's light is times `fade / (fade + d)` after `d`
+    /// metres; 0 is the flat table's own falloff.
+    pub fade: f32,
     /// A beam or laser points along its pose's +x; a lamp sends everywhere from its pose.
     pub motion: Motion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LightKind {
-    /// Parallel light `width` metres wide, its edges fading over `softness` metres either side.
-    Beam { width: f32, softness: f32 },
+    /// Parallel light `width` metres wide, its edges fading over `softness` metres either side, cut into `rays` thin
+    /// beams with equal dark gaps between them (1: one solid beam). With `enter`, paths that start outside the room
+    /// begin where they enter it (a Sun: a beam as wide as the table from beyond its walls).
+    Beam { width: f32, softness: f32, rays: u32, enter: bool },
     /// A thin beam.
     Laser { width: f32 },
     /// A point (`radius` 0) or small disc sending everywhere.
     Lamp { radius: f32 },
+    /// A lamp sending only inside a cone `half_angle` radians either side of its +x, the edge fading over `softness`
+    /// radians.
+    Spot { radius: f32, half_angle: f32, softness: f32 },
+    /// A line of light `length` metres long along its pose's y, every point sending every way.
+    Strip { length: f32 },
+    /// A line `length` metres long along its pose's y sending to its +x side, spread as a matt surface glows.
+    Panel { length: f32 },
 }
 
 /// The colours a light sends.
@@ -188,6 +234,10 @@ pub enum Spectrum {
     Daylight,
     /// Laser lines, nanometres, equal shares.
     Lines(Vec<f32>),
+    /// Lines with their own shares: (nanometres, share).
+    Weighted(Vec<(f32, f32)>),
+    /// A continuous spectrum: the light every nanometre from 380 to 780 (401 numbers; any scale).
+    Sampled(Vec<f32>),
     /// A hot body at this many kelvin.
     Blackbody(f32),
 }
@@ -341,7 +391,7 @@ impl Piece {
 
     /// A piece of clear `glass` (no glow inside).
     pub fn glass(outline: Outline, kind: Glass, pose: Pose) -> Self {
-        Self::new(outline, Material::Glass { kind, glow_inside: 0.0 }, pose)
+        Self::new(outline, Material::Glass { kind, glow_inside: 0.0, tint: None }, pose)
     }
 
     /// Whether light can be inside it (its list order decides which one holds a place).
@@ -355,9 +405,10 @@ impl Light {
     /// A white daylight beam pointing along `angle` from `pos`.
     pub fn beam(pos: Vec2, angle: f32, width: f32, power: f32) -> Self {
         Self {
-            kind: LightKind::Beam { width, softness: width * 0.05 },
+            kind: LightKind::Beam { width, softness: width * 0.05, rays: 1, enter: false },
             spectrum: Spectrum::Daylight,
             power,
+            fade: 0.0,
             motion: Motion::still(Pose { pos, angle, scale: 1.0 }),
         }
     }
@@ -368,6 +419,7 @@ impl Light {
             kind: LightKind::Laser { width: 0.001 },
             spectrum: Spectrum::Lines(vec![nm]),
             power,
+            fade: 0.0,
             motion: Motion::still(Pose { pos, angle, scale: 1.0 }),
         }
     }
@@ -378,6 +430,7 @@ impl Light {
             kind: LightKind::Lamp { radius },
             spectrum: Spectrum::Daylight,
             power,
+            fade: 0.0,
             motion: Motion::still(Pose::at(pos.x, pos.y)),
         }
     }
