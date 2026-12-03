@@ -45,12 +45,17 @@ pub struct LightRequest {
     pub size: (u32, u32),
     /// The part of the table the picture covers: its lowest corner and size, screen pixels, y down.
     pub seen: (Vec2, Vec2),
+    /// The video's frame number: it picks the light's paths (part 4).
+    pub frame: u64,
 }
 
 impl LightRequest {
     /// Whether `other` asks for the same picture.
     fn same(&self, other: &LightRequest) -> bool {
-        self.setup.print == other.setup.print && self.size == other.size && self.seen == other.seen
+        self.setup.print == other.setup.print
+            && self.size == other.size
+            && self.seen == other.seen
+            && self.frame == other.frame
     }
 }
 
@@ -234,6 +239,7 @@ fn work(device: &wgpu::Device, queue: &wgpu::Queue, shared: &Shared) {
             frame.view = view_of(request.seen);
             frame.scatter_samples = draft.scatter_samples();
             frame.exposure = STAGE_EXPOSURE;
+            frame.frame = request.frame;
             engine.draw(scene, &frame);
             current = Some((request, asked, frame, draft.samples()));
         } else if let Some((request, _, frame, samples)) = current.as_mut()
@@ -329,7 +335,7 @@ mod tests {
     }
 
     fn request(setup: &LightSetup, size: (u32, u32)) -> LightRequest {
-        LightRequest { setup: Arc::new(setup.clone()), size, seen: whole() }
+        LightRequest { setup: Arc::new(setup.clone()), size, seen: whole(), frame: 0 }
     }
 
     /// Waits up to a minute for `done`.

@@ -166,6 +166,10 @@ fn slot_body(
     // (Under the card's own title, so no heading inside repeats it.)
     let title = cx.kit.registry.thing(&cx.thing.kind).map(|k| k.slot_label(slot));
     slot_grid(ui, inspector, cx, slot, card_kind, title, edits);
+    // A Light thing's moves, under its Pose (Light mode part 4).
+    if card_kind == bpe_kit::modules::light_table::MOVES {
+        crate::look_editor::light_moves::show(ui, inspector, &look, edits);
+    }
     // A Liquid thing's lists: its Pours and its rules for other liquids.
     if card_kind == bpe_kit::things::liquid::FILL {
         crate::look_editor::liquid::show_pours(ui, inspector, &look, edits);

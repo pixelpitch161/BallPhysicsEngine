@@ -5,14 +5,18 @@
 
 pub mod arrange;
 pub mod job;
+pub mod loops_row;
 pub mod materials;
 pub mod pen;
 pub mod picture;
 pub mod probe;
+pub mod rig_tool;
 pub mod stage;
 pub mod thumbs;
 pub mod tools;
 
+#[cfg(test)]
+mod rig_tests;
 #[cfg(test)]
 mod stage_tests;
 
@@ -36,8 +40,6 @@ pub(crate) const NEW_LIGHT_SCENE: &str =
     "Started a new Light scene. Pick Light, Glass or Mirror to add more, or drag a piece to watch the light move.";
 /// What a picture, song or font dropped on a Light scene is told.
 pub(crate) const NO_LIGHT_DROPS: &str = "Light scenes don't use pictures, songs or fonts yet.";
-/// What the timeline says in a Light scene (keyframes come with part 4).
-pub(crate) const NO_LIGHT_KEYS: &str = "A Light scene has no keyframes yet. They come in a later update.";
 /// What the stage says when the light's thread stopped.
 pub(crate) const LIGHT_STOPPED: &str =
     "The light stopped: the graphics card had a problem. Save your work and open Ball Studio again.";
@@ -61,6 +63,12 @@ pub struct LightStage {
     pub(crate) handle: Option<tools::HandleDrag>,
     /// The light probe's card.
     pub(crate) probe: probe::ProbeState,
+    /// The Loops cleanly readout and the scene revision it was worked out for.
+    pub(crate) loops: Option<(u64, bpe_kit::things::light_table::loops::Loops)>,
+    /// Show where things go: faint copies of the moving things a quarter second apart (Select's switch, part 4).
+    pub ghosts: bool,
+    /// The Rig tool's chip and its counts (part 4).
+    pub rig: rig_tool::RigTool,
     /// Whether the pointer was over the table last frame: Space held there pans with a drag
     /// (`app/shortcuts.rs`, as over Water's course).
     pub(crate) over_table: bool,
@@ -74,6 +82,8 @@ impl LightStage {
         self.handle = None;
         self.pen.drop_shape();
         self.probe = probe::ProbeState::default();
+        self.loops = None;
+        self.rig.drop_drag();
     }
 
     /// The ready piece picked on `shelf`'s strip.
@@ -122,6 +132,7 @@ impl LightRun {
                     old.print != setup.print
                         || old.notes != setup.notes
                         || old.overlays != setup.overlays
+                        || old.poses != setup.poses
                         || old.time != setup.time
                 });
                 if new {
@@ -158,11 +169,33 @@ impl Studio {
         self.scene.sim == bpe_core::SimKind::Light
     }
 
-    /// Follows the scene: the light's setup made again from it at the playhead (`None` unless a Light scene), so a
-    /// light's Switching shows. Runs on every change, even during a drag (the stage draws the light small while it
-    /// moves), and on every frame the playhead moves.
+    /// Follows the scene: the light's setup made again from it for the frame at the playhead (`None` unless a Light
+    /// scene), its moving things posed across the Camera's shutter (part 4). Runs on every change, even during a drag
+    /// (the stage draws the light small while it moves), and on every frame the playhead moves.
     pub(crate) fn follow_light_setup(&mut self) {
-        let setup = LightSetup::of_at(&self.scene, &self.resolved, self.time as f32);
+        let setup = LightSetup::of_frame(&self.scene, &self.resolved, self.time as f32, 1.0 / self.light_fps());
         self.light_run.set(setup, self.panels.inspector.render.as_ref());
+    }
+
+    /// The scene's frame rate (frames a second).
+    fn light_fps(&self) -> f32 {
+        let root = self.resolved.things.get(&bpe_core::ThingId::ROOT);
+        root.and_then(|r| r.params.get("fps"))
+            .and_then(bpe_kit::things::light_table::motion::num)
+            .map_or(60.0, |f| f as f32)
+            .max(1.0)
+    }
+
+    /// The number of the frame at the playhead: it picks the light's paths, so a paused frame's grain is its own. With
+    /// Loop on it counts round the Length's frames, so the last frame leads into the first (part 4, decision 27).
+    pub(crate) fn light_frame(&self) -> u64 {
+        let fps = f64::from(self.light_fps());
+        let frame = (self.time.max(0.0) * fps).round() as u64;
+        let root = self.resolved.things.get(&bpe_core::ThingId::ROOT);
+        let get = |k: &str| root.and_then(|r| r.params.get(k)).cloned();
+        let loops = matches!(get("loops"), Some(bpe_core::Value::Bool(true)));
+        let length = get("duration").as_ref().and_then(bpe_kit::things::light_table::motion::num).unwrap_or(10.0);
+        let frames = (length * fps).round().max(1.0) as u64;
+        if loops { frame % frames } else { frame }
     }
 }

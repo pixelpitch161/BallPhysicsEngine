@@ -1104,6 +1104,8 @@ enum Icon {
     Funnel,
     /// A Sand Fill: a heap.
     Heap,
+    /// A Light scene's Rig: a hub with three spokes.
+    Hub,
     /// Anything else.
     Diamond,
 }
@@ -1134,6 +1136,7 @@ fn icon_shape(kind: &str) -> Icon {
         bpe_kit::things::light_table::SOURCE => Icon::Lamp,
         bpe_kit::things::light_table::PIECE => Icon::Shape,
         bpe_kit::things::light_table::VOLUME => Icon::Specks,
+        bpe_kit::things::light_table::RIG => Icon::Hub,
         _ => Icon::Diamond,
     }
 }
@@ -1182,6 +1185,15 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, ink: C
                 let top = c + Vec2::new(k * r * 0.7, -r * 0.6);
                 let cone = vec![top, top + Vec2::new(-r * 0.3, r * 0.9), top + Vec2::new(r * 0.3, r * 0.9)];
                 painter.add(egui::Shape::convex_polygon(cone, ink, Stroke::NONE));
+            }
+        }
+        Icon::Hub => {
+            painter.circle_stroke(c, r * 0.35, stroke);
+            for k in 0..3 {
+                let a = std::f32::consts::TAU * k as f32 / 3.0 - std::f32::consts::FRAC_PI_2;
+                let way = Vec2::new(a.cos(), a.sin());
+                painter.line_segment([c + way * r * 0.35, c + way * r], stroke);
+                painter.circle_filled(c + way * r, r * 0.18, ink);
             }
         }
         Icon::Specks => {

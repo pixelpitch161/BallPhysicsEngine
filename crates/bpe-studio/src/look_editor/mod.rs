@@ -13,6 +13,7 @@ pub mod group_view;
 mod handles;
 mod layer_list;
 mod layer_rows;
+pub mod light_moves;
 pub mod liquid;
 pub mod particles;
 

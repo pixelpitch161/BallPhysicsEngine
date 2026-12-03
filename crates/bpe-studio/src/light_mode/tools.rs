@@ -7,8 +7,11 @@
 
 use bpe_core::{Settings, SlotId, ThingId, Value};
 use bpe_kit::modules::light_table::{ShapeCard, SourceCard, SourceKind};
+use bpe_kit::things::light_table::motion::{PosePx, Poser};
 use bpe_kit::things::light_table::palette::{self, Ready, Shelf};
-use bpe_kit::things::light_table::{self as light, LightSetup, PIECE, SOURCE, VOLUME, pose_of, posed_loops, to_px};
+use bpe_kit::things::light_table::rig_tools;
+use bpe_kit::things::light_table::setup::engine_pose;
+use bpe_kit::things::light_table::{self as light, LightSetup, PIECE, RIG, SOURCE, VOLUME, deform, posed_loops, to_px};
 use eframe::egui::{self, Align2, Painter, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use glam::Vec2;
 
@@ -151,34 +154,57 @@ impl Helper {
     pub fn handles(&self, view: &CourseView) -> (Pos2, Option<Pos2>) {
         let b = self.screen_box(view);
         let turn = egui::pos2(b.center().x, b.top() - TURN_ABOVE);
-        let size = (self.kind != SOURCE).then(|| b.right_bottom() + vec2(6.0, 6.0));
+        let size = (!self.marker()).then(|| b.right_bottom() + vec2(6.0, 6.0));
         (turn, size)
+    }
+
+    /// Whether the stage shows it as a marker (a light or a rig) rather than an outline.
+    pub fn marker(&self) -> bool {
+        self.kind == SOURCE || self.kind == RIG
     }
 }
 
-/// Every enabled Light thing in the scene's order.
+/// Every Light thing in the scene's order, where it shows at the playhead (part 4: moving things where their moves
+/// put them, outlines changed by their ripples).
 pub fn helpers(studio: &Studio) -> Vec<Helper> {
+    helpers_at(studio, studio.time as f32)
+}
+
+/// Every Light thing where it shows at `time`.
+pub fn helpers_at(studio: &Studio, time: f32) -> Vec<Helper> {
     let scene = &studio.scene;
+    let posed = Poser::new(scene, &studio.resolved).at(time);
     let mut out = Vec::new();
     for &id in &scene.order {
-        let (Some(thing), Some(resolved)) = (scene.things.get(&id), studio.resolved.things.get(&id)) else { continue };
+        let (Some(thing), Some(resolved)) = (scene.things.get(&id), posed.resolved.things.get(&id)) else { continue };
         let kind = match thing.kind.as_str() {
             SOURCE => SOURCE,
             PIECE => PIECE,
             VOLUME => VOLUME,
+            RIG => RIG,
             _ => continue,
         };
-        let (place, rotation) = (thing.transform.position, thing.transform.rotation);
-        let outline = (kind != SOURCE).then(|| {
+        let pose = posed.poses.get(&id).copied().unwrap_or(PosePx {
+            pos: thing.transform.position,
+            turn: thing.transform.rotation,
+            size: 1.0,
+        });
+        let outline = (kind == PIECE || kind == VOLUME).then(|| {
             let shape =
                 resolved.slots.get(&SlotId::Form).map(|c| ShapeCard::from_params(&c.params)).unwrap_or_default();
             let closed = shape.form.closed(shape.closed);
             match light::shapes::outline_of(&shape, &scene.fonts) {
-                Some(outline) => (posed_loops(&outline, pose_of(place, rotation)), closed),
+                Some(outline) => {
+                    let outline = match posed.deforms.get(&id) {
+                        Some(changes) => deform::deform(&outline, changes),
+                        None => outline,
+                    };
+                    (posed_loops(&outline, engine_pose(pose)), closed)
+                }
                 None => (Vec::new(), closed),
             }
         });
-        out.push(Helper { id, kind, place, rotation, outline, locked: thing.locked });
+        out.push(Helper { id, kind, place: pose.pos, rotation: pose.turn, outline, locked: thing.locked });
     }
     out
 }
@@ -188,7 +214,7 @@ pub fn helpers(studio: &Studio) -> Vec<Helper> {
 /// out.
 pub fn thing_at(helpers: &[Helper], view: &CourseView, at: Pos2) -> Option<ThingId> {
     let near = |p: Vec2| view.to_screen(p).distance(at) <= MARKER_R + 1.0;
-    if let Some(h) = helpers.iter().rev().find(|h| h.kind == SOURCE && !h.locked && near(h.place)) {
+    if let Some(h) = helpers.iter().rev().find(|h| h.marker() && !h.locked && near(h.place)) {
         return Some(h.id);
     }
     let world = view.to_world(at);
@@ -250,9 +276,9 @@ fn handle_at(studio: &Studio, helpers: &[Helper], view: &CourseView, at: Pos2) -
     let h = handled(studio, helpers)?;
     let (turn, size) = h.handles(view);
     let middle = view.to_world(h.screen_box(view).center());
-    let middle = if h.kind == SOURCE { h.place } else { middle };
+    let middle = if h.marker() { h.place } else { middle };
     let reach = HANDLE_R + 3.0;
-    if turn.distance(at) <= reach {
+    if turn.distance(at) <= reach && !rig_tools::aims(&studio.scene, h.id) {
         let d = at - view.to_screen(middle);
         return Some(HandleDrag::Turn { id: h.id, middle, rotation: h.rotation, angle: d.y.atan2(d.x) });
     }
@@ -281,10 +307,10 @@ fn drag_handle(studio: &mut Studio, drag: &HandleDrag, view: &CourseView, at: Po
             if !alt {
                 turn = (turn / TURN_STEP).round() * TURN_STEP;
             }
-            if let Some(thing) = studio.scene.things.get_mut(id)
-                && thing.transform.rotation != turn
-            {
-                thing.transform.rotation = turn;
+            // Where it shows turned: its own turn, or its keyed Turn (a key at the playhead), through its moves.
+            let shown = helpers_at(studio, studio.time as f32).into_iter().find(|h| h.id == *id).map(|h| h.rotation);
+            if shown.is_some_and(|now| (now - turn).abs() > 1e-6) {
+                rig_tools::turn_to(&mut studio.scene, &studio.kit.registry, *id, studio.time as f32, turn);
             }
         }
         HandleDrag::Size { id, middle, reach, start } => {
@@ -316,6 +342,11 @@ pub fn scale_shape(params: &bpe_core::Params, f: f64) -> bpe_core::Params {
     out
 }
 
+/// Whether a Moves card holds no moves and no Shift, Turn or Size away from rest.
+fn no_moves(card: &bpe_core::Slot) -> bool {
+    card.layers.is_empty() && card.params.is_empty()
+}
+
 /// Select on the stage: a press on a handle drags it; otherwise a click picks the thing under the pointer (Ctrl adds
 /// it to the pick or takes it out; an empty click clears the pick) and a drag moves it, snapped to the grid unless Alt
 /// is held. Locked things can't be picked or dragged here.
@@ -328,12 +359,13 @@ pub fn select(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &Co
         if let Some(handle) = handle_at(studio, helpers, view, press) {
             studio.light_stage.handle = Some(handle);
         } else if let Some(id) = thing_at(helpers, view, press)
-            && let Some(thing) = studio.scene.things.get(&id)
+            && let Some(h) = helpers.iter().find(|h| h.id == id)
         {
             if !studio.selection.contains(id) {
                 studio.selection.set(id);
             }
-            studio.water_stage.drag = Some((id, thing.transform.position - view.to_world(press)));
+            // Held by where it shows, so a moving thing follows the pointer where it is now.
+            studio.water_stage.drag = Some((id, h.place - view.to_world(press)));
         }
     }
     if response.dragged()
@@ -343,10 +375,17 @@ pub fn select(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &Co
             drag_handle(studio, &handle, view, at, alt);
         } else if let Some((id, held)) = studio.water_stage.drag {
             let to = crate::grid::snap_point(view.to_world(at) + held, studio.grid.step(alt));
-            if let Some(thing) = studio.scene.things.get_mut(&id)
-                && thing.transform.position != to
-            {
-                thing.transform.position = to;
+            let still = studio.scene.things.get(&id).is_some_and(|t| t.slots.get(&SlotId::Moves).is_none_or(no_moves));
+            if still && !studio.scene.keyed(&bpe_core::Address::on(id, SlotId::Moves, "shift")) {
+                // A thing that doesn't move: its place, as before part 4.
+                if let Some(thing) = studio.scene.things.get_mut(&id)
+                    && thing.transform.position != to
+                {
+                    thing.transform.position = to;
+                }
+            } else if helpers.iter().find(|h| h.id == id).is_some_and(|h| h.place.distance(to) > 1e-3) {
+                // A moving one: whatever holds where it shows at the playhead (decision 22).
+                rig_tools::place_at(&mut studio.scene, &studio.kit.registry, id, studio.time as f32, to);
             }
         }
     }
@@ -523,13 +562,121 @@ pub fn paint(ui: &Ui, painter: &Painter, studio: &Studio, view: &CourseView, hel
         let name = at + vec2(MARKER_R + 6.0, 0.0);
         painter.text(name, Align2::LEFT_CENTER, &thing.name, small.clone(), style::TEXT);
     }
+    for h in helpers.iter().filter(|h| h.kind == RIG) {
+        let Some(thing) = studio.scene.things.get(&h.id) else { continue };
+        let at = view.to_screen(h.place);
+        let picked = studio.selection.contains(h.id);
+        let ink = if picked { style::TEXT_STRONG } else { style::TEXT };
+        painter.circle_filled(at, MARKER_R, style::PANEL);
+        painter.circle_stroke(at, MARKER_R, Stroke::new(1.0, ink));
+        crate::tree::paint_icon(painter, Rect::from_center_size(at, vec2(22.0, 22.0)), RIG, ink);
+        if picked {
+            painter.circle_stroke(at, MARKER_R + 3.0, Stroke::new(1.5, style::TEXT_STRONG));
+        }
+        painter.text(at + vec2(MARKER_R + 6.0, 0.0), Align2::LEFT_CENTER, &thing.name, small.clone(), style::TEXT);
+    }
+    if studio.light_stage.ghosts {
+        paint_ghosts(painter, studio, view, helpers);
+    }
+    if let Some(id) = studio.selection.primary {
+        paint_guides(painter, studio, view, id);
+    }
     if let Some(h) = handled(studio, helpers) {
         let (turn, size) = h.handles(view);
+        let turn = (!rig_tools::aims(&studio.scene, h.id)).then_some(turn);
         let b = h.screen_box(view);
-        painter.line_segment([egui::pos2(b.center().x, b.top()), turn], Stroke::new(1.0, style::TEXT_STRONG));
-        for p in std::iter::once(turn).chain(size) {
+        if let Some(turn) = turn {
+            painter.line_segment([egui::pos2(b.center().x, b.top()), turn], Stroke::new(1.0, style::TEXT_STRONG));
+        }
+        for p in turn.into_iter().chain(size) {
             painter.circle_filled(p, HANDLE_R, style::PANEL);
             painter.circle_stroke(p, HANDLE_R, Stroke::new(1.5, style::TEXT_STRONG));
+        }
+    }
+}
+
+/// How far apart Show where things go's copies are (s), and how many.
+const GHOST_STEP: f32 = 0.25;
+const GHOSTS: usize = 8;
+
+/// Show where things go: each moving thing's outline (or marker) faintly where it will be a quarter second apart,
+/// fading, for two seconds on.
+fn paint_ghosts(painter: &Painter, studio: &Studio, view: &CourseView, now: &[Helper]) {
+    for k in 1..=GHOSTS {
+        let t = studio.time as f32 + GHOST_STEP * k as f32;
+        let fade = 0.5 * (1.0 - (k - 1) as f32 / GHOSTS as f32);
+        let ink = style::TEXT.gamma_multiply(fade);
+        for h in helpers_at(studio, t) {
+            let Some(was) = now.iter().find(|n| n.id == h.id) else { continue };
+            let moved = was.place.distance(h.place) > 0.5 || (was.rotation - h.rotation).abs() > 1e-3;
+            if !moved && was.outline == h.outline {
+                continue;
+            }
+            match &h.outline {
+                Some((loops, closed)) => {
+                    for points in loops {
+                        let mut screen: Vec<Pos2> = points.iter().map(|p| view.to_screen(*p)).collect();
+                        if *closed && let Some(first) = screen.first().copied() {
+                            screen.push(first);
+                        }
+                        painter.add(egui::Shape::line(screen, Stroke::new(1.0, ink)));
+                    }
+                }
+                None => _ = painter.circle_stroke(view.to_screen(h.place), MARKER_R * 0.6, Stroke::new(1.0, ink)),
+            }
+        }
+    }
+}
+
+/// The picked thing's moves drawn on the table: an Orbit's ring round its centre (a small square there), a Swing's
+/// pivot and string, a Slide's path from where it rests.
+fn paint_guides(painter: &Painter, studio: &Studio, view: &CourseView, id: ThingId) {
+    use bpe_kit::modules::light_table::moves::{self, OrbitMove, SlideMove, SwingMove};
+    let Some(thing) = studio.scene.things.get(&id) else { return };
+    let Some(card) = studio.resolved.things.get(&id).and_then(|t| t.slots.get(&SlotId::Moves)) else { return };
+    let line = Stroke::new(1.0, style::MUTED);
+    let posed = Poser::new(&studio.scene, &studio.resolved).at(studio.time as f32);
+    for layer in &card.layers {
+        let params = card.layer_params(layer.id);
+        match layer.kind.as_str() {
+            moves::ORBIT => {
+                let m = OrbitMove::from_params(&params);
+                let centre = match m.to {
+                    bpe_core::Target::Thing(other) => posed.poses.get(&other).map_or(m.centre, |p| p.pos),
+                    _ => m.centre,
+                };
+                let ring: Vec<Pos2> = (0..=64)
+                    .map(|k| {
+                        let a = std::f32::consts::TAU * k as f32 / 64.0;
+                        view.to_screen(centre + Vec2::new(a.cos(), m.oval.max(0.01) * a.sin()) * m.radius)
+                    })
+                    .collect();
+                painter.extend(egui::Shape::dashed_line(&ring, line, 5.0, 4.0));
+                painter.rect_stroke(
+                    Rect::from_center_size(view.to_screen(centre), vec2(8.0, 8.0)),
+                    0.0,
+                    line,
+                    egui::StrokeKind::Middle,
+                );
+            }
+            moves::SWING => {
+                let m = SwingMove::from_params(&params);
+                let pivot = view.to_screen(m.pivot);
+                if let Some(p) = posed.poses.get(&id) {
+                    painter.line_segment([pivot, view.to_screen(p.pos)], line);
+                }
+                painter.circle_stroke(pivot, 4.0, line);
+            }
+            moves::SLIDE => {
+                let m = SlideMove::from_params(&params);
+                let rest = thing.transform.position;
+                let path: Vec<Pos2> = light::motion::slide_line(&m).iter().map(|p| view.to_screen(rest + *p)).collect();
+                painter.extend(egui::Shape::dashed_line(&path, line, 5.0, 4.0));
+                for p in &m.path {
+                    painter.circle_stroke(view.to_screen(rest + Vec2::from(*p)), 3.0, line);
+                }
+            }
+            _ => {}
         }
     }
 }

@@ -36,6 +36,8 @@ pub enum Tool {
     Volume,
     /// A Light scene's coloured filters.
     Filter,
+    /// A Light scene's moves and rigs (part 4).
+    Rig,
 }
 
 impl Tool {
@@ -54,9 +56,18 @@ impl Tool {
     /// A Sand scene's tools: the course's, then its own.
     pub const SAND: [Tool; 6] = [Tool::Select, Tool::Carve, Tool::Piece, Tool::Pen, Tool::Spout, Tool::Fill];
 
-    /// A Light scene's tools (Rig comes with part 4, Camera with part 5).
-    pub const LIGHT: [Tool; 8] =
-        [Tool::Select, Tool::Light, Tool::Glass, Tool::Mirror, Tool::Filter, Tool::Screen, Tool::Volume, Tool::Pen];
+    /// A Light scene's tools (Camera comes with part 5).
+    pub const LIGHT: [Tool; 9] = [
+        Tool::Select,
+        Tool::Light,
+        Tool::Glass,
+        Tool::Mirror,
+        Tool::Filter,
+        Tool::Screen,
+        Tool::Volume,
+        Tool::Pen,
+        Tool::Rig,
+    ];
 
     /// The tools a scene of `sim` has on its stage.
     pub fn of(sim: SimKind) -> &'static [Tool] {
@@ -86,6 +97,7 @@ impl Tool {
             Tool::Screen => "Screen",
             Tool::Volume => "Volume",
             Tool::Filter => "Filter",
+            Tool::Rig => "Rig",
         }
     }
 
@@ -115,6 +127,7 @@ impl Tool {
             Tool::Screen => "Pick a screen or a stop, then click to place it.",
             Tool::Volume => "Pick smoke, then click to place it.",
             Tool::Filter => "Pick a coloured filter, then click to place it.",
+            Tool::Rig => "Pick what it does, then drag from the thing that moves.",
         }
     }
 
@@ -231,6 +244,8 @@ fn paint(painter: &Painter, rect: Rect, tool: Tool, ink: Color32) {
             painter.rect_filled(slab.shrink(2.5), 0.0, ink.gamma_multiply(0.45));
             painter.line_segment([c + vec2(-r * 1.3, 0.0), c + vec2(r * 1.3, 0.0)], Stroke::new(1.0, ink));
         }
+        // A hub with three spokes.
+        Tool::Rig => crate::tree::paint_icon(painter, rect, light_table::RIG, ink),
         Tool::Light | Tool::Volume => {
             crate::tree::paint_icon(painter, rect, tool.places().expect("a placing tool"), ink)
         }

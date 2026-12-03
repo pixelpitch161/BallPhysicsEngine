@@ -93,6 +93,8 @@ pub(crate) enum Edit {
     /// put on every selected Sand (keys at the playhead where keyed), as an undo step of its own
     /// (Sand S2).
     SandPreset(bpe_sand::SandKind),
+    /// A Light Rig's Re-space: its riders laid out evenly round it (part 4).
+    Respace,
 }
 
 /// Where thing `id`'s Picture setting is: `None` for its own, else the first of its cards that has
@@ -391,6 +393,15 @@ pub(super) fn apply(
                 // A rename names its row by its place, which another edit could move.
                 inspector.renaming_scene = None;
                 crate::light_scenes_panel::apply(scene, reg, e, time)
+            }
+            Edit::Respace => bpe_kit::things::light_table::rig_tools::respace(scene, id),
+            // A move added in a Light scene goes on every picked thing with a Moves card (part 4, decision 32).
+            Edit::AddLayer(SlotId::Moves, kind) if scene.sim == bpe_core::SimKind::Light => {
+                let mut any = apply_layer_edit(scene, reg, inspector, id, Edit::AddLayer(SlotId::Moves, kind));
+                for t in reached(scene, selected, id, Some(SlotId::Moves)).into_iter().filter(|t| *t != id) {
+                    any |= scene.add_layer(reg, t, SlotId::Moves, kind).is_ok();
+                }
+                any
             }
             edit => apply_layer_edit(scene, reg, inspector, id, edit),
         };

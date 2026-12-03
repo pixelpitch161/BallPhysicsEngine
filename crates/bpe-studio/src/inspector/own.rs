@@ -272,11 +272,20 @@ pub(super) fn grade_summary(ui: &mut Ui, inspector: &mut Inspector, cx: &OwnCx, 
 
 /// One of the root's cards: the root's own settings whose group is `name`, under a title that
 /// folds them away.
+/// The scene settings shown only in a Light scene.
+pub(crate) const LIGHT_ONLY_ROOT: [&str; 1] = ["loops"];
+
 pub(super) fn root_card(ui: &mut Ui, inspector: &mut Inspector, cx: &OwnCx, name: &'static str, edits: &mut Vec<Edit>) {
     let Some(kind) = cx.kit.registry.thing(&cx.thing.kind) else { return };
     // Blanked, so no heading inside repeats the card's title.
-    let defs: Vec<SettingDef> =
-        kind.settings().iter().filter(|d| d.group == name).map(|d| SettingDef { group: "", ..d.clone() }).collect();
+    // Loop is a Light scene's alone (part 4).
+    let light = cx.scene.sim == bpe_core::SimKind::Light;
+    let defs: Vec<SettingDef> = kind
+        .settings()
+        .iter()
+        .filter(|d| d.group == name && (light || !LIGHT_ONLY_ROOT.contains(&d.key)))
+        .map(|d| SettingDef { group: "", ..d.clone() })
+        .collect();
     let card_kind = Card::Section(name);
     card(ui, |ui| {
         let header = ui.horizontal_wrapped(|ui| {

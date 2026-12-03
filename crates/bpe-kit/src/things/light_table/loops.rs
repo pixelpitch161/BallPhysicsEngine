@@ -446,7 +446,9 @@ pub fn nudge(scene: &mut Scene, reg: &Registry) -> Vec<String> {
             .unwrap_or(0.0);
         // A Swing's period goes with the square root of its length.
         let factor = if c.key == "length" { 1.0 / (c.factor * c.factor) } else { c.factor };
-        let now = was * factor;
+        // Kept to six decimals, so the number reads cleanly (12.5, not 12.499999999999998); the loop is out by far
+        // less than the check's half a pixel.
+        let now = (was * factor * 1e6).round() / 1e6;
         // Its unit, or its name when it has none ("turns a minute").
         let unit = scene
             .def_at(reg, &a)

@@ -287,6 +287,9 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         if !studio.scene.rules.is_empty() {
             rules_lane(ui, studio, &ruler);
         }
+        if studio.light() && !grading {
+            crate::light_mode::loops_row::show(ui, studio);
+        }
         if grading {
             ui.add_space(4.0);
             let hint = if groups.is_empty() {
@@ -299,8 +302,6 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             ui.add_space(6.0);
             let hint = if studio.army() {
                 crate::army_mode::NO_ARMY_KEYS
-            } else if studio.light() {
-                crate::light_mode::NO_LIGHT_KEYS
             } else {
                 "Right-click a setting and pick Create keyframe. Its lane shows up here under its thing."
             };

@@ -11,7 +11,7 @@ use glam::Vec2;
 
 use super::job::{Gathered, LightRequest};
 use super::picture::picture_size;
-use super::{LIGHT_STOPPED, arrange, pen, probe, thumbs, tools};
+use super::{LIGHT_STOPPED, arrange, pen, probe, rig_tool, thumbs, tools};
 use crate::app::Studio;
 use crate::style;
 use crate::water_mode::course_view::CourseView;
@@ -35,6 +35,9 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
     if tool != Tool::Pen {
         studio.light_stage.pen.drop_shape();
     }
+    if tool != Tool::Rig {
+        studio.light_stage.rig.drop_drag();
+    }
     // The light at the playhead (a light's Switching follows it).
     if studio.light_run.setup.as_ref().is_some_and(|s| s.time != studio.time as f32) {
         studio.follow_light_setup();
@@ -45,6 +48,8 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
             tools::select(ui, &response, studio, &view, &helpers);
         } else if tool == Tool::Pen {
             pen::on_stage(ui, &response, studio, &view);
+        } else if tool == Tool::Rig {
+            rig_tool::on_stage(ui, &response, studio, &view, &helpers);
         } else if response.clicked()
             && let Some(at) = response.interact_pointer_pos()
             && view.holds(at)
@@ -67,6 +72,9 @@ pub fn stage(ui: &mut Ui, studio: &mut Studio) {
         if tool == Tool::Pen {
             pen::paint(ui, &painter, studio, &view);
         }
+        if tool == Tool::Rig {
+            rig_tool::paint(ui, &painter, studio, &view);
+        }
     }
     probe_card(ui, &painter, studio, &view, &response, &helpers, dragging || panning);
     painter.rect_stroke(view.seen_rect(), 0.0, Stroke::new(1.0, style::LINE), egui::StrokeKind::Outside);
@@ -84,7 +92,8 @@ fn light(ui: &Ui, studio: &mut Studio, view: &CourseView, dragging: bool) {
     let rect = view.seen_rect();
     let pixels = ui.ctx().pixels_per_point();
     let size = picture_size(Vec2::new(rect.width(), rect.height()) * pixels, moving);
-    job.ask(LightRequest { setup: setup.clone(), size, seen });
+    let frame = studio.light_frame();
+    job.ask(LightRequest { setup: setup.clone(), size, seen, frame });
     let shown = job.shown();
     let painter = ui.painter_at(view.seen_rect());
     studio.light_run.picture.show(&painter, &render, shown.as_ref(), view);
@@ -153,6 +162,7 @@ fn strip(ui: &mut Ui, studio: &mut Studio, strip: Rect, dragging: bool) {
         match tool {
             Tool::Select => arrange::strip(bar, studio),
             Tool::Pen => pen::strip(bar, studio),
+            Tool::Rig => rig_tool::strip(bar, studio),
             _ => {}
         }
         bar.label(RichText::new(tool.hint_among(&Tool::LIGHT)).color(style::MUTED));

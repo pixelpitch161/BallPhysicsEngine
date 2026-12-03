@@ -128,6 +128,13 @@ pub fn strip(ui: &mut Ui, studio: &mut Studio) {
     if aim.on_hover_text("Show where the picked light's beam goes").clicked() {
         stage.aim_off = !stage.aim_off;
     }
+    let ghosts = ui.add(style::toggle_button("Show where things go", stage.ghosts));
+    if ghosts
+        .on_hover_text("Faint copies of the moving things a quarter of a second apart, for two seconds on")
+        .clicked()
+    {
+        stage.ghosts = !stage.ghosts;
+    }
     let picked = studio.selection.all(&studio.scene).len();
     if picked >= 2 {
         ui.menu_button("Align", |ui| {
@@ -196,10 +203,10 @@ pub fn keys(studio: &mut Studio, ctx: &egui::Context) -> bool {
     true
 }
 
-/// `ids` and every thing under them that stands on the table (a Light, Piece or Volume): a Folder's own place moves
-/// nothing, its things each have theirs.
+/// `ids` and every thing under them that stands on the table (a Light, Piece, Volume or Rig): a Folder's own place
+/// moves nothing, its things each have theirs.
 pub fn on_table_under(scene: &bpe_core::Scene, ids: &[ThingId]) -> Vec<ThingId> {
-    use bpe_kit::things::light_table::{PIECE, SOURCE, VOLUME};
+    use bpe_kit::things::light_table::{PIECE, RIG, SOURCE, VOLUME};
     let under = |mut id: ThingId| loop {
         if ids.contains(&id) {
             return true;
@@ -213,7 +220,7 @@ pub fn on_table_under(scene: &bpe_core::Scene, ids: &[ThingId]) -> Vec<ThingId> 
         .order
         .iter()
         .copied()
-        .filter(|id| matches!(scene.things[id].kind.as_str(), SOURCE | PIECE | VOLUME) && under(*id))
+        .filter(|id| matches!(scene.things[id].kind.as_str(), SOURCE | PIECE | VOLUME | RIG) && under(*id))
         .collect()
 }
 

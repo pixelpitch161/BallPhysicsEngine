@@ -33,6 +33,10 @@ pub fn show(
     edits: &mut Vec<Edit>,
 ) -> Vec<&'static str> {
     let _ = inspector;
+    // A Light move that follows a thing picks it from the table (part 4).
+    if layer.kind.starts_with("light.move.") && super::light_moves::thing_row(ui, cx, layer.id, edits) {
+        return vec![bpe_kit::modules::light_table::moves::THING_KEY];
+    }
     match (layer.parent, layer_list::sub_name(&layer.kind)) {
         (Some(parent), Some("cut")) => {
             let shape = layer.kind.starts_with("shape.");
