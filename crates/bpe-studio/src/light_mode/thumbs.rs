@@ -66,18 +66,23 @@ pub(crate) fn serve(studio: &mut Studio, render: &egui_wgpu::RenderState) {
     let side = PICTURE_PX;
     let view = view_of((Vec2::splat(-side / 2.0), Vec2::splat(side)));
     for key in wanted {
-        if !studio.light_run.thumbs_asked.insert(key.clone()) {
+        if studio.light_run.thumbs_asked.contains(&key) {
             continue;
         }
         let Some(scene) = scene_for(&key, reg) else { continue };
         let Some(setup) = LightSetup::of(&scene, &bpe_core::resolve(&scene, reg)) else { continue };
+        studio.light_run.thumbs_asked.insert(key.clone());
         job.ask_thumb(ThumbAsk { key, setup: Arc::new(setup), view });
     }
 }
 
 /// Whether some picture asked for is still being drawn.
 pub(crate) fn waiting(studio: &Studio) -> bool {
+    let running = studio.light_run.job.as_ref().is_some_and(|j| j.gathered() != super::job::Gathered::Stopped);
     let Ok(ready) = READY.lock() else { return false };
+    if !running {
+        return false;
+    }
     studio.light_run.thumbs_asked.iter().any(|k| !ready.contains_key(k))
 }
 

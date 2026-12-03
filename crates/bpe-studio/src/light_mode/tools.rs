@@ -8,7 +8,7 @@
 use bpe_core::{Settings, SlotId, ThingId, Value};
 use bpe_kit::modules::light_table::{ShapeCard, SourceCard, SourceKind};
 use bpe_kit::things::light_table::palette::{self, Ready, Shelf};
-use bpe_kit::things::light_table::{self as light, LightSetup, PIECE, SOURCE, VOLUME, pose_of, posed_px, to_px};
+use bpe_kit::things::light_table::{self as light, LightSetup, PIECE, SOURCE, VOLUME, pose_of, posed_loops, to_px};
 use eframe::egui::{self, Align2, Painter, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use glam::Vec2;
 
@@ -129,8 +129,9 @@ pub struct Helper {
     /// Where it is (world pixels) and its turn (radians, clockwise).
     pub place: Vec2,
     pub rotation: f32,
-    /// A piece's or a volume's outline (world pixels) and whether it is closed.
-    pub outline: Option<(Vec<Vec2>, bool)>,
+    /// A piece's or a volume's outline (world pixels): its loops (a ring has two, a letter one a contour) and whether
+    /// they are closed.
+    pub outline: Option<(Vec<Vec<Vec2>>, bool)>,
     /// Locked: the stage can't pick or drag it.
     pub locked: bool,
 }
@@ -139,8 +140,8 @@ impl Helper {
     /// Its box on the screen: round its outline, or its marker for a light.
     pub fn screen_box(&self, view: &CourseView) -> Rect {
         match &self.outline {
-            Some((points, _)) if !points.is_empty() => {
-                Rect::from_points(&points.iter().map(|p| view.to_screen(*p)).collect::<Vec<_>>())
+            Some((loops, _)) if loops.iter().any(|l| !l.is_empty()) => {
+                Rect::from_points(&loops.iter().flatten().map(|p| view.to_screen(*p)).collect::<Vec<_>>())
             }
             _ => Rect::from_center_size(view.to_screen(self.place), Vec2::splat(MARKER_R * 2.0).to_array().into()),
         }
@@ -173,7 +174,7 @@ pub fn helpers(studio: &Studio) -> Vec<Helper> {
                 resolved.slots.get(&SlotId::Form).map(|c| ShapeCard::from_params(&c.params)).unwrap_or_default();
             let closed = shape.form.closed(shape.closed);
             match light::shapes::outline_of(&shape, &scene.fonts) {
-                Some(outline) => posed_px(&outline, pose_of(place, rotation)),
+                Some(outline) => (posed_loops(&outline, pose_of(place, rotation)), closed),
                 None => (Vec::new(), closed),
             }
         });
@@ -193,19 +194,22 @@ pub fn thing_at(helpers: &[Helper], view: &CourseView, at: Pos2) -> Option<Thing
     let world = view.to_world(at);
     let reach = NEAR_LINE / view.scale();
     helpers.iter().filter(|h| !h.locked).find_map(|h| {
-        let (points, closed) = h.outline.as_ref()?;
-        let hit = if *closed { inside(points, world) } else { distance_to_line(points, world) <= reach };
+        let (loops, closed) = h.outline.as_ref()?;
+        let hit =
+            if *closed { inside(loops, world) } else { loops.iter().any(|l| distance_to_line(l, world) <= reach) };
         hit.then_some(h.id)
     })
 }
 
-/// Whether `p` is inside the closed polygon `points`.
-fn inside(points: &[Vec2], p: Vec2) -> bool {
+/// Whether `p` is inside the closed loops (even-odd: a loop inside another is a hole).
+fn inside(loops: &[Vec<Vec2>], p: Vec2) -> bool {
     let mut odd = false;
-    for i in 0..points.len() {
-        let (a, b) = (points[i], points[(i + 1) % points.len()]);
-        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
-            odd = !odd;
+    for points in loops {
+        for i in 0..points.len() {
+            let (a, b) = (points[i], points[(i + 1) % points.len()]);
+            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+                odd = !odd;
+            }
         }
     }
     odd
@@ -355,6 +359,9 @@ pub fn select(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &Co
         && view.holds(at)
     {
         let ctrl = ui.input(|i| i.modifiers.command);
+        if handle_at(studio, helpers, view, at).is_some() {
+            return;
+        }
         match thing_at(helpers, view, at) {
             Some(id) if ctrl => studio.selection.toggle(id),
             Some(id) => studio.selection.set(id),
@@ -451,17 +458,19 @@ pub fn aim_lines(studio: &Studio) -> Vec<Vec<Vec2>> {
 pub fn paint(ui: &Ui, painter: &Painter, studio: &Studio, view: &CourseView, helpers: &[Helper]) {
     let small = egui::TextStyle::Small.resolve(ui.style());
     for h in helpers.iter().filter(|h| h.kind != SOURCE) {
-        let Some((points, closed)) = &h.outline else { continue };
+        let Some((loops, closed)) = &h.outline else { continue };
         let picked = studio.selection.contains(h.id);
         let stroke = if picked { Stroke::new(1.5, style::TEXT_STRONG) } else { Stroke::new(1.0, style::MUTED) };
-        let mut screen: Vec<Pos2> = points.iter().map(|p| view.to_screen(*p)).collect();
-        if *closed && let Some(first) = screen.first().copied() {
-            screen.push(first);
-        }
-        if h.kind == VOLUME {
-            painter.extend(egui::Shape::dashed_line(&screen, stroke, 6.0, 4.0));
-        } else {
-            painter.add(egui::Shape::line(screen, stroke));
+        for points in loops {
+            let mut screen: Vec<Pos2> = points.iter().map(|p| view.to_screen(*p)).collect();
+            if *closed && let Some(first) = screen.first().copied() {
+                screen.push(first);
+            }
+            if h.kind == VOLUME {
+                painter.extend(egui::Shape::dashed_line(&screen, stroke, 6.0, 4.0));
+            } else {
+                painter.add(egui::Shape::line(screen, stroke));
+            }
         }
     }
     if !studio.light_stage.aim_off {
@@ -531,9 +540,13 @@ mod tests {
 
     #[test]
     fn a_point_is_inside_a_closed_outline_and_near_an_open_one() {
-        let square = [Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)];
-        assert!(inside(&square, Vec2::new(5.0, 5.0)));
-        assert!(!inside(&square, Vec2::new(15.0, 5.0)));
+        let square = vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)];
+        assert!(inside(&[square.clone()], Vec2::new(5.0, 5.0)));
+        assert!(!inside(&[square.clone()], Vec2::new(15.0, 5.0)));
+        // A square hole in it: inside the hole is outside the piece.
+        let hole: Vec<Vec2> = square.iter().map(|p| *p * 0.5 + Vec2::splat(2.5)).collect();
+        assert!(!inside(&[square.clone(), hole.clone()], Vec2::new(5.0, 5.0)));
+        assert!(inside(&[square, hole], Vec2::new(1.0, 5.0)));
         let line = [Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0)];
         assert_eq!(distance_to_line(&line, Vec2::new(5.0, 3.0)), 3.0);
         assert_eq!(distance_to_line(&line, Vec2::new(13.0, 4.0)), 5.0);

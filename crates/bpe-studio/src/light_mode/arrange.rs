@@ -49,8 +49,8 @@ fn boxes(studio: &Studio) -> Vec<(ThingId, Rect)> {
 /// A helper's box in world px.
 fn world_box(h: &Helper) -> Rect {
     match &h.outline {
-        Some((points, _)) if !points.is_empty() => {
-            let p: Vec<egui::Pos2> = points.iter().map(|p| egui::pos2(p.x, p.y)).collect();
+        Some((loops, _)) if loops.iter().any(|l| !l.is_empty()) => {
+            let p: Vec<egui::Pos2> = loops.iter().flatten().map(|p| egui::pos2(p.x, p.y)).collect();
             Rect::from_points(&p)
         }
         _ => Rect::from_center_size(egui::pos2(h.place.x, h.place.y), egui::Vec2::ZERO),

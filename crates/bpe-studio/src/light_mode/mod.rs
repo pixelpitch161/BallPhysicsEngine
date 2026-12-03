@@ -112,12 +112,18 @@ pub struct LightRun {
 }
 
 impl LightRun {
-    /// Takes `setup` in: a new print is a new setup (and the stage draws small until it rests); the same print keeps
-    /// the one held. `None` stops the light and lets its picture go.
+    /// Takes `setup` in: a new print is a new setup (and the stage draws small until it rests); new notes, overlays
+    /// (Outline and Tint, drawn on top) or moment replace it without restarting the light; otherwise the one held
+    /// stays. `None` stops the light and lets its picture go.
     pub fn set(&mut self, setup: Option<LightSetup>, render: Option<&egui_wgpu::RenderState>) {
         match setup {
             Some(setup) => {
-                let new = self.setup.as_ref().is_none_or(|old| old.print != setup.print || old.notes != setup.notes);
+                let new = self.setup.as_ref().is_none_or(|old| {
+                    old.print != setup.print
+                        || old.notes != setup.notes
+                        || old.overlays != setup.overlays
+                        || old.time != setup.time
+                });
                 if new {
                     if self.setup.as_ref().is_none_or(|old| old.print != setup.print) {
                         self.changed_at = Some(Instant::now());

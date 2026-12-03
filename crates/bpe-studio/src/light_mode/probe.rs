@@ -3,7 +3,7 @@
 //! 0.42". Worked out on a thread of its own with the exact tracer (`bpe_light::reference::sample_near`); the newest ask
 //! wins. It hides while anything is dragged, and the Probe switch on Select's strip turns it off.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,8 @@ const DRIFT: f32 = 2.0;
 pub const NO_LIGHT: &str = "No light here";
 /// A new white beam's width (px), for the light's unit: inside it the probe reads about 1.
 const BEAM_PX: f32 = 38.0;
+/// The most probe threads at work at once: a newer rest waits for one to finish.
+const MOST_AT_WORK: usize = 2;
 
 /// The light near a point in the probe's unit: a new white beam of Brightness 1 reads about 1 inside it.
 pub fn light_unit() -> f64 {
@@ -49,8 +51,10 @@ pub fn words(found: &Sampled) -> String {
 /// The probe between frames.
 #[derive(Default)]
 pub struct ProbeState {
-    /// Where the pointer rests (screen) and since when.
-    rest: Option<(Pos2, Instant)>,
+    /// Where the pointer rests (screen), since when, and the print of the light it rests on (an edit starts over).
+    rest: Option<(Pos2, Instant, u64)>,
+    /// Probe threads still at work.
+    at_work: Arc<AtomicUsize>,
     /// Whether this rest has been asked about.
     asked: bool,
     /// Goes up with every new rest: a thread's answer to an older one is dropped.
@@ -67,22 +71,23 @@ impl ProbeState {
             self.forget();
             return false;
         };
-        let moved = self.rest.is_none_or(|(p, _)| p.distance(hover) > DRIFT);
+        let moved = self.rest.is_none_or(|(p, _, print)| p.distance(hover) > DRIFT || print != setup.print);
         if moved {
             self.forget();
-            self.rest = Some((hover, Instant::now()));
+            self.rest = Some((hover, Instant::now(), setup.print));
         }
-        let Some((at, since)) = self.rest else { return false };
+        let Some((at, since, _)) = self.rest else { return false };
         if self.asked {
             return self.shown().is_none();
         }
-        if since.elapsed() < REST {
+        if since.elapsed() < REST || self.at_work.load(Ordering::Relaxed) >= MOST_AT_WORK {
             return true;
         }
         self.asked = true;
         let generation = self.generation.load(Ordering::Relaxed);
         let (setup, world) = (setup.clone(), view.to_world(at));
-        let (newest, found) = (self.generation.clone(), self.found.clone());
+        let (newest, found, at_work) = (self.generation.clone(), self.found.clone(), self.at_work.clone());
+        at_work.fetch_add(1, Ordering::Relaxed);
         std::thread::spawn(move || {
             let sampled = measure(&setup, world);
             if newest.load(Ordering::Relaxed) == generation
@@ -90,6 +95,7 @@ impl ProbeState {
             {
                 *f = Some((generation, world, sampled));
             }
+            at_work.fetch_sub(1, Ordering::Relaxed);
         });
         true
     }

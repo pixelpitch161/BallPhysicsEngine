@@ -395,12 +395,40 @@ fn a_noted_piece_shows_its_note() {
 }
 
 #[test]
+fn a_ring_and_a_slit_keep_their_loops() {
+    let mut studio = light_studio();
+    let prism = of_kind(&studio, PIECE)[0];
+    let card = studio.scene.things.get_mut(&prism).unwrap().slots.get_mut(&SlotId::Form).unwrap();
+    card.params.set("form", Value::Choice("ring".into()));
+    studio.scene_changed();
+    let helpers = super::tools::helpers(&studio);
+    let ring = helpers.iter().find(|h| h.id == prism).unwrap();
+    assert_eq!(ring.outline.as_ref().unwrap().0.len(), 2, "outer and inner circles apart");
+    let v = CourseView::fit(eframe::egui::Rect::from_min_size(Pos2::ZERO, SIZE), bpe_kit::modules::water::SCREEN);
+    assert_eq!(super::tools::thing_at(&helpers, &v, v.to_screen(Vec2::ZERO)), None, "the ring's hole is empty");
+}
+
+#[test]
+fn an_outline_edit_shows_at_once() {
+    let mut studio = light_studio();
+    let prism = of_kind(&studio, PIECE)[0];
+    assert!(studio.light_run.setup.as_ref().unwrap().overlays.iter().all(|o| o.width == 0.0));
+    let card = studio.scene.things.get_mut(&prism).unwrap().slots.get_mut(&SlotId::PieceLook).unwrap();
+    card.params.set("outline", Value::Choice("thick".into()));
+    studio.scene_changed();
+    let overlays = &studio.light_run.setup.as_ref().unwrap().overlays;
+    assert!(overlays.iter().any(|o| o.thing == prism && o.width > 0.0), "{overlays:?}");
+}
+
+#[test]
 fn the_helpers_follow_the_scene() {
     let studio = light_studio();
     let helpers = super::tools::helpers(&studio);
     assert_eq!(helpers.len(), 2);
-    let (points, closed) = helpers[1].outline.clone().expect("a prism's outline");
-    assert!(closed && points.len() == 3, "{points:?}");
+    let (loops, closed) = helpers[1].outline.clone().expect("a prism's outline");
+    assert_eq!(loops.len(), 1, "one loop");
+    let points = &loops[0];
+    assert!(closed && (3..=4).contains(&points.len()), "{points:?}");
     // The prism's top corner is up the screen (y down): side 260, so 150 above its middle.
     assert!(points.iter().any(|p| p.distance(Vec2::new(0.0, -260.0 / 3f32.sqrt())) < 0.5), "{points:?}");
 }

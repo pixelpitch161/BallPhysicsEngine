@@ -722,10 +722,12 @@ mod tests {
             let view = scene.whole_table();
             let k = f64::from(k_scale(&scene, roots, view, 1920));
             assert!(k.is_finite() && k > 0.0, "{name}");
-            // The biggest single deposit: a root's whole light, as a point, at the brightest colour.
+            // The biggest single deposit: a root's whole light (its share of the light's slices), as a point, at the
+            // brightest colour.
             let pixel = f64::from(view.height) / 1920.0;
             for light in &scene.lights {
-                let root = f64::from(light.power) / 512.0 * most_weight(light.kind);
+                let slices = f64::from(light_slices(light, &scene, roots, pixel));
+                let root = f64::from(light.power) / 16.0 / slices * most_weight(light.kind);
                 let point = root * 2.6 * cie::luma_scale() / 2.3 / (pixel * pixel);
                 assert!(point * k <= f64::from(1u32 << 30) * 1.0001, "{name}: {}", point * k);
             }

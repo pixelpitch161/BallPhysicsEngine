@@ -136,10 +136,13 @@ pub fn on_stage(ui: &Ui, response: &egui::Response, studio: &mut Studio, view: &
             studio.light_stage.pen.points.push(p);
         }
     }
-    if !studio.light_stage.pen.points.is_empty() {
-        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+    // (Not while a text box or another control has the keyboard: Enter there is its own.)
+    let free = !ui.ctx().text_edit_focused() && ui.ctx().memory(|m| m.focused().is_none());
+    if free && !studio.light_stage.pen.points.is_empty() {
+        let none = egui::Modifiers::NONE;
+        if ui.input_mut(|i| i.consume_key(none, egui::Key::Enter)) {
             finish(studio, false);
-        } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        } else if ui.input_mut(|i| i.consume_key(none, egui::Key::Escape)) {
             studio.light_stage.pen.drop_shape();
         }
     }

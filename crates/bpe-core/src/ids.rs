@@ -301,10 +301,19 @@ mod tests {
 
     #[test]
     fn sound_and_mixer_slots_are_last_and_hidden() {
-        assert_eq!(SlotId::ALL.len(), 34);
+        assert_eq!(SlotId::ALL.len(), 36);
         assert_eq!(
-            SlotId::ALL[28..34],
-            [SlotId::Table, SlotId::LightAir, SlotId::Engine, SlotId::Source, SlotId::Spectrum, SlotId::Medium],
+            SlotId::ALL[28..36],
+            [
+                SlotId::Table,
+                SlotId::LightAir,
+                SlotId::Engine,
+                SlotId::Source,
+                SlotId::Spectrum,
+                SlotId::Medium,
+                SlotId::PieceLook,
+                SlotId::Switching
+            ],
             "a Light scene's slots come after every other"
         );
         assert_eq!(
@@ -371,7 +380,16 @@ mod tests {
 
     #[test]
     fn light_slots_are_light_only() {
-        let light = [SlotId::Table, SlotId::LightAir, SlotId::Engine, SlotId::Source, SlotId::Spectrum, SlotId::Medium];
+        let light = [
+            SlotId::Table,
+            SlotId::LightAir,
+            SlotId::Engine,
+            SlotId::Source,
+            SlotId::Spectrum,
+            SlotId::Switching,
+            SlotId::Medium,
+            SlotId::PieceLook,
+        ];
         for s in light {
             assert!(s.in_sim(SimKind::Light), "{s:?}");
             for other in [SimKind::Balls, SimKind::Water, SimKind::Army, SimKind::Sand] {
@@ -393,12 +411,17 @@ mod tests {
                 SlotId::Engine,
                 SlotId::Source,
                 SlotId::Spectrum,
+                SlotId::Switching,
                 SlotId::Form,
                 SlotId::Material,
-                SlotId::Medium
+                SlotId::Medium,
+                SlotId::PieceLook
             ]
         );
-        assert_eq!(light.map(SlotId::name), ["Table", "Air", "Engine", "Source", "Spectrum", "Medium"]);
+        assert_eq!(
+            light.map(SlotId::name),
+            ["Table", "Air", "Engine", "Source", "Spectrum", "Switching", "Medium", "Look"]
+        );
     }
 
     #[test]

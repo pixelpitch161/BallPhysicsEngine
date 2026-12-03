@@ -366,6 +366,11 @@ Plan: `docs/superpowers/plans/light-mode/part3-pieces-materials.md` (31 decision
   tracer on the new scenes), `tests/reference.rs` (energy kept or soaked as it should), `tests/pictures.rs` (strips and
   lines against the exact tracer on `half_mirror_and_colours`, `spot_strip_panel`, `sun_rays`, `fading_lamps`).
   `look_dump` takes `LIGHT_SIZE=1080x1920` for the full-size look.
+- **Known**: a Strip's or Panel's own line shows as a row of beads up close until its samples gather, each bead the
+  colour its sample drew (every sample starts its paths from one point along the light, so a fan can fill between
+  neighbouring paths): 4 beads at Draft, 64 at Good, nearly smooth at Clean (256). The light it throws is smooth.
+  Seen in the full-size look of `spot_strip_panel`; the exact tracer, which starts every path anywhere along it, shows
+  a smooth line.
 
 ### Kit (`bpe-kit`)
 
