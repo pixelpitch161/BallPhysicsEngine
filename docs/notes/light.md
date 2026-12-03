@@ -283,3 +283,61 @@ except the mirror room (46 ms) and frosted glass with smoke (95 ms, its scattere
   `set_options`: no pixel moves by more than 1e-4 of the brightest, total light within 1e-6; measured worst pixel 2.2e-7 with hand-ons off and 1.1e-5 with saved strips off, total
   light about 1e-8 for both).
 - `tests/card_look.rs`: a `levels` part (the quality table alone).
+
+## Part 2: Light scenes in the editor (as built)
+
+Plan: `docs/superpowers/plans/light-mode/part2-light-scenes.md` (18 decisions). A fifth scene kind, **Light**, opens from
+the New scene chooser (five tiles, 180 wide) on its own stage.
+
+### The data
+
+- `bpe-core`: `SimKind::Light`; slots `Table`, `LightAir` ("Air"), `Engine`, `Source`, `Spectrum`, `Medium` appended
+  (so no slot's place moved); `Form` ("Shape") and `Material` also go in Light scenes. Scene files are **format 16**
+  (12 to 15 still open). New sections "Walls", "Haze", "Paths", "Source", "Light colour", "Outline", "Made of",
+  "Smoke patch" (not "Smoke": the Particles smoke look groups under that, and ranking it would move that group).
+- `bpe-kit/src/things/light_table/`: things `light_source` "Light" (Source, Spectrum), `light_piece` "Piece" (Shape,
+  Material), `light_volume` "Volume" (Shape, Medium), family "Light table", no settings of their own.
+  `new_light_scene`: Table, Air and Engine on the root, the Camera, a "White beam" at (-480, 192) px turned -20° and a
+  flint "Prism" of side 260 px in the middle.
+- `bpe-kit/src/modules/light_table/`: the eight cards (`light.table` ... `light.medium`). Lengths are screen pixels;
+  no setting keys or pulses yet (part 4).
+- **Units**: a thing's place is its `transform.position` in pixels of the 1080 x 1920 screen (y down) and its turn
+  `transform.rotation` (clockwise), as Water's and Sand's. The engine's table is 1 m tall: `PX_PER_M = 1920`, metres =
+  `(x, -y) / 1920`, engine angle = `-rotation` (`to_metres`, `to_px`, `pose_of`).
+- **`LightSetup::of(scene, resolved)`** (`setup.rs`): the `bpe_light::LightScene` the engine draws, which thing each
+  piece and light came from, notes, and `print` (a hash of the scene's `Debug` text: it moves exactly when the picture
+  can; `tests/light_edits.rs` changes every setting of every card and checks the print moves, and a rename doesn't).
+  Pieces keep the list order (earlier holds the place). A **see-through Line** (glass, water or air, or any Volume) is
+  left out with `LINE_SEE_THROUGH`, shown in the strip when it is picked.
+- **Brightness**: the default stays 1, and the engine's power is `brightness * POWER_PER_BRIGHTNESS` (0.02): at power
+  1 the new scene wanted an exposure of 0.021 at every picture size, so 0.02 puts its brightest light near white at the
+  stage's exposure of 1 (`the_new_scene_sits_well_at_exposure_one`).
+- `bpe-light` gained only `LightEngine::picture_into(texture)` (resolve, then copy the dithered sRGB8 bytes into an
+  `Rgba8Unorm` texture; width a multiple of `PICTURE_ALIGN` = 64). No shader changed.
+
+### The editor (`bpe-studio/src/light_mode/`)
+
+- `job.rs`: `LightJob`, a low-priority thread owning a `LightEngine` on the window's device and queue. `ask` replaces
+  any request not yet started (`LightRequest { setup: Arc<LightSetup>, size, seen }`); a new request is cleared and
+  drawn as one Draft pass, then passes of the same frame are added until `CLEAN_SAMPLES` (256) are in, the picture
+  copied into the job's own texture after each (a new size is a new texture, `Shown.generation`). A panic in a pass
+  stops the thread (`Gathered::Stopped`, `LIGHT_STOPPED`). Dropping the job joins the thread.
+- `picture.rs`: registers the job's texture with egui (once per generation) and draws it over the part of the table it
+  was drawn for. `picture_size`: still, the seen part's width in physical pixels rounded down to 64 (at most 1088);
+  moving (a drag on the stage, or the setup changed less than 150 ms ago), half that.
+- `stage.rs`: Water's layout and zoom/pan (`water_stage` holds the tool, zoom and drag, as for Sand); the strip shows
+  the tool, its chips, the picked thing's note and "Draft" / "Gathering light 40 %" / "Clean" at its right end.
+- `tools.rs`: the rail's Light (White beam; Red, Green, Blue laser at 638, 532, 450 nm, 2 px; Lamp), Glass (Prism of
+  flint, Block, Ball, Lens), Mirror (a 200 px line), Screen (White card 300 px, Black stop 150 px) and Volume (a 300 px
+  smoke ball); Select picks a light's marker first, then pieces in list order (inside a closed outline, within 6
+  points of an open one) and drags; helpers are outlines (volumes dashed, picked ones strong) and light markers with
+  an arrow and a beam's width. The toolbar's **Preview** switch hides them.
+- A Light scene runs no ball engine and refuses Grade, video, export (`bpe_cli::NO_LIGHT_EXPORT`) and dropped files in
+  plain words; the playhead runs in real time (nothing moves yet); the Camera offers nothing and the root shows only
+  the Video card.
+
+### What part 3 takes
+
+The Look card (edge catch, frosted and coloured glass, the material list), pen shapes and Filter, and pictures on the
+options strip's chips. Turning and sizing handles on the stage are still to come (Rotation and sizes are in the
+inspector).

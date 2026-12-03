@@ -7,6 +7,7 @@ pub mod effects;
 pub mod grade;
 pub mod health;
 pub mod light_scenes;
+pub mod light_table;
 pub mod lighting;
 pub mod look;
 pub mod motion;

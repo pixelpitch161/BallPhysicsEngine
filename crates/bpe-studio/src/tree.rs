@@ -141,8 +141,8 @@ fn with_looks(ui: &mut Ui, kind: &dyn bpe_core::ThingKind) -> Option<Action> {
 }
 
 /// The headings of the "Add thing" menu, in order. Kinds in no family follow Folder.
-const FAMILIES: [&str; 9] =
-    ["Bouncers", "Shapes", "Text", "Course", "Lights", "Particles", "Liquids", "Forces", "Army"];
+const FAMILIES: [&str; 10] =
+    ["Bouncers", "Shapes", "Text", "Course", "Lights", "Particles", "Liquids", "Forces", "Army", "Light table"];
 
 /// Draws the tree and applies what was clicked. `selection` follows the clicks.
 pub fn show(
@@ -1082,6 +1082,9 @@ fn icon_shape(kind: &str) -> Icon {
         bpe_kit::things::sand::SAND => Icon::Specks,
         bpe_kit::things::sand::SPOUT => Icon::Funnel,
         bpe_kit::things::sand::FILL => Icon::Heap,
+        bpe_kit::things::light_table::SOURCE => Icon::Lamp,
+        bpe_kit::things::light_table::PIECE => Icon::Shape,
+        bpe_kit::things::light_table::VOLUME => Icon::Specks,
         _ => Icon::Diamond,
     }
 }

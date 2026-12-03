@@ -24,3 +24,17 @@ pub const SAND_GRAINS: [Color32; 3] = [
     Color32::from_rgb(0xc9, 0xa8, 0x6c), // scene colour
     Color32::from_rgb(0xa8, 0x86, 0x52), // scene colour
 ];
+/// A Light scene's dark table.
+pub const LIGHT_TABLE: Color32 = Color32::from_rgb(0x08, 0x09, 0x0d); // scene colour
+/// A white beam in haze, and a glass prism's edge.
+pub const LIGHT_BEAM: Color32 = Color32::from_rgb(0xf2, 0xf0, 0xea); // scene colour
+pub const LIGHT_GLASS: Color32 = Color32::from_rgb(0x8c, 0x96, 0xa8); // scene colour
+/// The colours a prism splits white light into, red to violet.
+pub const LIGHT_RAINBOW: [Color32; 6] = [
+    Color32::from_rgb(0xff, 0x3b, 0x30), // scene colour
+    Color32::from_rgb(0xff, 0x9f, 0x0a), // scene colour
+    Color32::from_rgb(0xff, 0xe6, 0x20), // scene colour
+    Color32::from_rgb(0x30, 0xd1, 0x58), // scene colour
+    Color32::from_rgb(0x3a, 0x8b, 0xff), // scene colour
+    Color32::from_rgb(0x8e, 0x4b, 0xff), // scene colour
+];

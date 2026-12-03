@@ -1,8 +1,9 @@
-//! The New scene chooser: Balls, Water, Army or Sand, shown when the app opens and by New. A Water
+//! The New scene chooser: Balls, Water, Army, Sand or Light, shown when the app opens and by New. A Water
 //! scene then picks one of the seven looks or Plain (`ReadyLook`) and a room to start carving from
 //! (`StartingRoom`, water fixes R2), and starts in them (`start_water_scene_in`); an Army scene
 //! starts empty (`new_army_scene`); a Sand scene starts with beach sand pouring into an open box
-//! (`new_sand_scene`, Sand S2).
+//! (`new_sand_scene`, Sand S2); a Light scene with a white beam splitting in a prism (`new_light_scene`, Light
+//! part 2).
 
 use std::sync::Arc;
 
@@ -61,12 +62,23 @@ impl NewScene {
             name: bpe_kit::things::sand::NEW_NAME.into(),
         }
     }
+
+    /// A new Light scene: a white beam splitting in a prism.
+    #[cfg(test)]
+    pub fn light() -> Self {
+        Self {
+            sim: SimKind::Light,
+            look: ReadyLook::Plain,
+            room: StartingRoom::AllRock,
+            name: bpe_kit::things::light_table::NEW_NAME.into(),
+        }
+    }
 }
 
 /// Which page of the chooser shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// Balls, Water or Army.
+    /// Balls, Water, Army, Sand or Light.
     Kind,
     /// A Water scene's look.
     Look,
@@ -128,6 +140,7 @@ fn default_name(sim: SimKind) -> &'static str {
         SimKind::Water => NEW_NAME,
         SimKind::Army => bpe_kit::things::army::NEW_NAME,
         SimKind::Sand => bpe_kit::things::sand::NEW_NAME,
+        SimKind::Light => bpe_kit::things::light_table::NEW_NAME,
     }
 }
 
@@ -140,11 +153,12 @@ pub enum ChooserOutcome {
     Cancel,
 }
 
-const KIND_TILE: Vec2 = Vec2::new(220.0, 214.0);
+/// Five across (room for a sixth later at this width, Light part 6).
+const KIND_TILE: Vec2 = Vec2::new(180.0, 226.0);
 const KIND_PICTURE: f32 = 104.0;
 const LOOK_TILE: Vec2 = Vec2::new(162.0, 150.0);
 const LOOK_PICTURE: f32 = 78.0;
-const WIDTH: f32 = 4.0 * KIND_TILE.x + 3.0 * 12.0;
+const WIDTH: f32 = 5.0 * KIND_TILE.x + 4.0 * 12.0;
 /// The seven rooms in one row across the page.
 const ROOM_TILE: Vec2 = Vec2::new(90.0, 142.0);
 const ROOM_GAP: f32 = (WIDTH - 7.0 * ROOM_TILE.x) / 6.0;
@@ -189,11 +203,14 @@ fn kind_page(ui: &mut Ui, chooser: &mut Chooser) -> Option<ChooserOutcome> {
                     them, press Play and watch.";
         let sand = "Real grains, from extremely fine sand to rocks, poured through a course you carve. Every \
                     grain is its own stone.";
+        let light = "Light through glass on a table: beams, lasers and lamps that bend, split into rainbows and \
+                     bounce off mirrors.";
         let kinds = [
             (SimKind::Balls, "Balls", balls),
             (SimKind::Water, "Water", water),
             (SimKind::Army, "Army", army),
             (SimKind::Sand, "Sand", sand),
+            (SimKind::Light, "Light", light),
         ];
         for (sim, title, words) in kinds {
             let on = chooser.sim == sim;
@@ -202,6 +219,7 @@ fn kind_page(ui: &mut Ui, chooser: &mut Chooser) -> Option<ChooserOutcome> {
                 SimKind::Water => water_picture(ui, rect, ReadyLook::Plain),
                 SimKind::Army => army_picture(ui, rect),
                 SimKind::Sand => sand_picture(ui, rect),
+                SimKind::Light => light_picture(ui, rect),
             });
             if tile.clicked() {
                 chooser.pick(sim);
@@ -246,6 +264,12 @@ fn kind_page(ui: &mut Ui, chooser: &mut Chooser) -> Option<ChooserOutcome> {
             }
             SimKind::Sand => {
                 if ui.add(style::primary_button("Create Sand scene")).clicked() {
+                    outcome = Some(ChooserOutcome::Create(chooser.made()));
+                }
+                cancel(ui, chooser, &mut outcome);
+            }
+            SimKind::Light => {
+                if ui.add(style::primary_button("Create Light scene")).clicked() {
                     outcome = Some(ChooserOutcome::Create(chooser.made()));
                 }
                 cancel(ui, chooser, &mut outcome);
@@ -338,7 +362,8 @@ fn tile(
     let ink = tile_frame(ui, rect, &response, on, |ui| picture(ui, top));
     let left = rect.left() + 10.0;
     let width = rect.width() - 20.0;
-    let big = size.x > 200.0;
+    // (The kind tiles are big, the looks' small.)
+    let big = size.x > 170.0;
     let name = ui.painter().layout_no_wrap(title.to_owned(), style::semibold(if big { 15.0 } else { 12.5 }), ink);
     let under = top.bottom() + 8.0 + name.size().y + 4.0;
     ui.painter().galley(Pos2::new(left, top.bottom() + 8.0), name, ink);
@@ -480,6 +505,27 @@ fn sand_picture(ui: &Ui, rect: Rect) {
             painter.circle_filled(at(x, y), r * 1.15, SAND_GRAINS[(i + row) % SAND_GRAINS.len()]);
         }
     }
+}
+
+/// A Light scene in small: a white beam from the left into a prism, fanning out as a rainbow.
+fn light_picture(ui: &Ui, rect: Rect) {
+    use style::chooser::{LIGHT_BEAM, LIGHT_GLASS, LIGHT_RAINBOW, LIGHT_TABLE};
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 0.0, LIGHT_TABLE);
+    let (w, h) = (rect.width(), rect.height());
+    let at = |x: f32, y: f32| rect.min + Vec2::new(x * w, y * h);
+    // The prism, a corner up, and the beam meeting its left face.
+    let prism = [at(0.5, 0.2), at(0.66, 0.78), at(0.34, 0.78)];
+    let hit = at(0.43, 0.48);
+    painter.line_segment([at(0.0, 0.62), hit], Stroke::new(3.0, LIGHT_BEAM));
+    // Inside, the light runs on to the right face, then fans out red (least bent) to violet.
+    let out = at(0.6, 0.52);
+    painter.line_segment([hit, out], Stroke::new(2.5, LIGHT_BEAM.gamma_multiply(0.6)));
+    for (k, colour) in LIGHT_RAINBOW.iter().enumerate() {
+        let y = 0.6 + k as f32 * 0.07;
+        painter.line_segment([out, at(1.0, y)], Stroke::new(2.0, *colour));
+    }
+    painter.add(egui::Shape::closed_line(prism.to_vec(), Stroke::new(1.5, LIGHT_GLASS)));
 }
 
 /// A Water scene in small, in `look`'s colours: a course carved into a basin, a stream running
@@ -654,6 +700,19 @@ mod tests {
         assert!(!has(&h, "Create Balls scene") && !has(&h, "Next"));
         click(&mut h, "Create Sand scene");
         assert_eq!(h.state().1, Some(ChooserOutcome::Create(NewScene::sand())));
+    }
+
+    #[test]
+    fn light_is_one_click_and_create() {
+        let mut h = harness(Chooser::for_new());
+        for kind in ["Balls", "Water", "Army", "Sand", "Light"] {
+            assert!(has(&h, kind), "{kind}'s tile");
+        }
+        click(&mut h, "Light");
+        assert_eq!(h.state().0.name, "Light");
+        assert!(!has(&h, "Create Sand scene") && !has(&h, "Next"));
+        click(&mut h, "Create Light scene");
+        assert_eq!(h.state().1, Some(ChooserOutcome::Create(NewScene::light())));
     }
 
     #[test]

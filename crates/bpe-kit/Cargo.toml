@@ -28,6 +28,8 @@ bpe-water.workspace = true
 bpe-army.workspace = true
 # Sand mode S2: a Sand scene as the sand engine's inputs, and its finals.
 bpe-sand.workspace = true
+# Light mode part 2: a Light scene as the light engine's table.
+bpe-light.workspace = true
 wgpu.workspace = true
 # Water mode part 8: a final's take's head.
 ron.workspace = true

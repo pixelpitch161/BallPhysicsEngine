@@ -8,7 +8,7 @@ TikTok, Reels and Shorts. The owner is a music producer on Windows 11 who is not
 | --- | --- |
 | Editor crate / binary | `bpe-studio` / `ball-studio-next` |
 | Command-line renderer | `bpe-cli` / `bpe-render-next` |
-| Scenes | the editor opens on the Balls, Water, Army or Sand chooser; Balls gives a blank project (Scene settings + Camera), Water a Water scene (`docs/notes/water.md`), Army an empty Army scene (`docs/notes/army.md`), Sand beach sand pouring into an open box (`docs/notes/sand.md`); built-in scenes open from the Scenes window (`bpe-kit/src/library/`) |
+| Scenes | the editor opens on the Balls, Water, Army, Sand or Light chooser; Balls gives a blank project (Scene settings + Camera), Water a Water scene (`docs/notes/water.md`), Army an empty Army scene (`docs/notes/army.md`), Sand beach sand pouring into an open box (`docs/notes/sand.md`), Light a white beam splitting in a prism (`docs/notes/light.md`); built-in scenes open from the Scenes window (`bpe-kit/src/library/`) |
 | Area notes | `docs/notes/` (one file per area, the detail this guide leaves out) |
 
 The shipped `bin\ball-studio.exe` on the owner's PC is built from **`bpe-studio`** (`-p bpe-studio`), even though
@@ -40,7 +40,7 @@ same: there's no backward compatibility until the owner is happy with the softwa
 - **Drawing**: things draw into a `Frame` (`bpe-gfx/src/frame/`) and the renderer draws it: balls through one
   layered uber-shader, shapes and text through paths, trails as strips, particles as sprites, then lighting passes,
   effects, bloom and grade. A frame with no Lighting card is byte-identical to before lighting existed.
-- Scene files are format 15 (`save.rs`; 12 still opens). Built-in scenes live in `bpe-kit/src/library/` (the owner
+- Scene files are format 16 (`save.rs`; 12 still opens). Built-in scenes live in `bpe-kit/src/library/` (the owner
   asked for them on 2026-11-10; `docs/notes/library.md`); test scenes live in `bpe-kit/src/scenes.rs` behind
   `test-scenes`.
 
@@ -97,7 +97,8 @@ Dependencies go bottom to top. `docs/notes/engine.md`, `sound.md` and `editor.md
 - `bpe-light`: Light mode's engine on the card: pieces of glass, mirrors and smoke on a table lit by beams, lasers and
   lamps; paths traced in four wavelengths at once and drawn as strips (neighbouring paths filled between) or lines,
   added up in whole numbers so a frame comes out the same every time; a slow exact tracer in f64 to check it against
-  (`docs/notes/light.md`).
+  (`docs/notes/light.md`). In the editor since part 2: Light scenes draw it live on the stage
+  (`bpe-kit/src/things/light_table/`, `bpe-studio/src/light_mode/`).
 - `bpe-sand`: Sand mode's own engine on the graphics card: every grain a hard stone (pushes, grip, rolling and
   bounce; grains with corners as clumps of circles; buried grains sleep), spouts and fills, takes on disk, and the
   grains drawn as small lit stones (`docs/notes/sand.md`). In the editor since S2: Sand scenes play a draft on it

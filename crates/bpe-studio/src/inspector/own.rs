@@ -22,8 +22,8 @@ pub(super) fn kind_card(
             }
             root_card(ui, inspector, cx, name, edits);
         }
-        // (An Army or Sand scene can't be graded yet.)
-        if !matches!(cx.scene.sim, bpe_core::SimKind::Army | bpe_core::SimKind::Sand) {
+        // (An Army, Sand or Light scene can't be graded yet.)
+        if !matches!(cx.scene.sim, bpe_core::SimKind::Army | bpe_core::SimKind::Sand | bpe_core::SimKind::Light) {
             ui.add_space(6.0);
             grade_summary(ui, inspector, cx, edits);
         }

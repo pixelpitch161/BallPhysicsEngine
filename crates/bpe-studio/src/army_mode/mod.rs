@@ -129,7 +129,7 @@ impl Studio {
         next
     }
 
-    /// Keeps an Army or Sand scene out of Grade mode (the D key, or such a scene opened while
+    /// Keeps an Army, Sand or Light scene out of Grade mode (the D key, or such a scene opened while
     /// grading).
     pub(crate) fn keep_out_of_grade(&mut self) {
         if self.mode != crate::grade_mode::EditorMode::Grade {
@@ -139,6 +139,8 @@ impl Studio {
             NO_ARMY_GRADE
         } else if self.sand() {
             crate::sand_mode::NO_SAND_GRADE
+        } else if self.light() {
+            crate::light_mode::NO_LIGHT_GRADE
         } else {
             return;
         };

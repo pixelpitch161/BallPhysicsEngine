@@ -279,9 +279,9 @@ mod tests {
         let mut s = Scene::empty(&r);
         let text = save(&s);
         assert!(!text.contains("sim"), "{text}");
-        assert!(text.contains("format: 15"), "{text}");
-        for older in ["format: 12", "format: 13", "format: 14"] {
-            let old = text.replacen("format: 15", older, 1);
+        assert!(text.contains("format: 16"), "{text}");
+        for older in ["format: 12", "format: 13", "format: 14", "format: 15"] {
+            let old = text.replacen("format: 16", older, 1);
             let opened = load(&old, &r).unwrap();
             assert_eq!(opened.sim, crate::SimKind::Balls);
             assert_eq!(opened.format, Scene::FORMAT, "and it is saved as this version's from now on");
@@ -300,11 +300,15 @@ mod tests {
         let text = save(&s);
         assert!(text.contains("sim: Sand"), "{text}");
         assert_eq!(load(&text, &r).unwrap(), s);
+        s.sim = crate::SimKind::Light;
+        let text = save(&s);
+        assert!(text.contains("sim: Light"), "{text}");
+        assert_eq!(load(&text, &r).unwrap(), s);
     }
 
     #[test]
     fn newer_files_are_refused() {
-        let e = load("(format: 16)", &testkit::registry()).unwrap_err();
+        let e = load("(format: 17)", &testkit::registry()).unwrap_err();
         assert_eq!(e.to_string(), "This scene was made with a newer version of Ball Studio");
     }
 

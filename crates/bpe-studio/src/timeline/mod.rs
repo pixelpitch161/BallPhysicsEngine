@@ -280,7 +280,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         // (A Water scene has no hits to show: no Hits lane, R5.)
         if studio.water() {
             final_lane(ui, studio, &ruler);
-        } else if !studio.sand() {
+        } else if !studio.sand() && !studio.light() {
             hits_lane(ui, studio, &ruler, &mut timeline.hit_ticks);
         }
         song_lane(ui, studio, &ruler);
@@ -299,6 +299,8 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             ui.add_space(6.0);
             let hint = if studio.army() {
                 crate::army_mode::NO_ARMY_KEYS
+            } else if studio.light() {
+                crate::light_mode::NO_LIGHT_KEYS
             } else {
                 "Right-click a setting and pick Create keyframe. Its lane shows up here under its thing."
             };

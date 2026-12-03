@@ -42,6 +42,8 @@ mod dialogs;
 mod files;
 #[cfg(test)]
 mod final_tests;
+#[cfg(test)]
+mod light_tests;
 mod panels;
 mod playing;
 mod problems;
@@ -132,6 +134,7 @@ pub(crate) enum Centre {
     Water,
     Army,
     Sand,
+    Light,
     Preview,
 }
 
@@ -262,6 +265,10 @@ pub struct Studio {
     pub sand_run: crate::sand_mode::draft::SandRun,
     /// A Sand scene's final: found in the finals folder, made by hand or by itself (Sand S2).
     pub sand_final: crate::sand_mode::final_job::SandFinal,
+    /// A Light scene's stage: the Preview switch and the chips picked (Light mode part 2).
+    pub light_stage: crate::light_mode::LightStage,
+    /// A Light scene's light: its setup, the thread drawing it on the window's card, its picture.
+    pub light_run: crate::light_mode::LightRun,
     pub panels: Panels,
     /// The editor's grid over the preview and whether drags snap to it.
     pub grid: Grid,
@@ -495,6 +502,14 @@ impl Studio {
         Self::with_scene(kit, scene)
     }
 
+    /// The state without a window for tests, open on a new Light scene.
+    #[cfg(test)]
+    pub fn headless_light() -> Self {
+        let kit = Arc::new(bpe_sound::kit());
+        let scene = bpe_kit::things::light_table::new_light_scene(&kit.registry, "");
+        Self::with_scene(kit, scene)
+    }
+
     /// The state without a window for tests: the test scene with an arena and a ball.
     #[cfg(test)]
     pub fn headless() -> Self {
@@ -527,6 +542,8 @@ impl Studio {
         let mut sand_run = crate::sand_mode::draft::SandRun::default();
         let sand = sand_run.setup_of(&scene, &resolved, true);
         sand_run.set(sand, None);
+        let mut light_run = crate::light_mode::LightRun::default();
+        light_run.set(bpe_kit::things::light_table::LightSetup::of(&scene, &resolved), None);
         Self {
             saved: scene.clone(),
             scene,
@@ -562,6 +579,8 @@ impl Studio {
             sand_stage: Default::default(),
             sand_run,
             sand_final: Default::default(),
+            light_stage: Default::default(),
+            light_run,
             panels: Panels::default(),
             grid: Grid::default(),
             preview_mode: Default::default(),
@@ -650,6 +669,8 @@ impl Studio {
             Centre::Army
         } else if self.sand() {
             Centre::Sand
+        } else if self.light() {
+            Centre::Light
         } else {
             Centre::Preview
         }
@@ -867,6 +888,10 @@ impl eframe::App for Studio {
                 centre.show(ui, |ui| crate::sand_mode::stage(ui, self));
                 preview::Outcome::default()
             }
+            Centre::Light => {
+                centre.show(ui, |ui| crate::light_mode::stage(ui, self));
+                preview::Outcome::default()
+            }
             Centre::Preview => centre.show(ui, |ui| preview::show(ui, frame, self)).inner,
         };
         if self.no_dialog() {
@@ -1074,12 +1099,15 @@ impl Studio {
             Some(ToolbarClick::Redo) if self.in_video_mode() => _ = self.video_redo(),
             Some(ToolbarClick::Undo) => _ = self.undo(),
             Some(ToolbarClick::Redo) => _ = self.redo(),
-            // (Ctrl+E too: an Army or Sand scene can't be made into a video yet.)
+            // (Ctrl+E too: an Army, Sand or Light scene can't be made into a video yet.)
             Some(ToolbarClick::Export) if self.army() && !self.in_video_mode() => {
                 self.status = bpe_cli::NO_ARMY_EXPORT.into();
             }
             Some(ToolbarClick::Export) if self.sand() && !self.in_video_mode() => {
                 self.status = bpe_cli::NO_SAND_EXPORT.into();
+            }
+            Some(ToolbarClick::Export) if self.light() && !self.in_video_mode() => {
+                self.status = bpe_cli::NO_LIGHT_EXPORT.into();
             }
             Some(ToolbarClick::Export) => self.panels.export.open = true,
             None => {}

@@ -28,6 +28,10 @@ pub fn keep(studio: &mut Studio, mut scene: Scene) -> Option<KeptId> {
         studio.status = crate::sand_mode::NO_SAND_VIDEO.into();
         return None;
     }
+    if scene.sim == bpe_core::SimKind::Light {
+        studio.status = crate::light_mode::NO_LIGHT_VIDEO.into();
+        return None;
+    }
     bpe_kit::ensure_camera(&mut scene, &studio.kit.registry);
     bpe_kit::ensure_mixer(&mut scene, &studio.kit.registry);
     let name = scene.name.clone();

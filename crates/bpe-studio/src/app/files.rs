@@ -74,6 +74,14 @@ impl Studio {
         // The sand starts over for the new scene (and stops for any other kind).
         let sand = self.sand_run.setup_of(&self.scene, &self.resolved, true);
         self.sand_run.set(sand, self.panels.inspector.render.as_ref());
+        // The light starts over for the new scene (and stops, letting its picture go, for any other kind; from one Light
+        // scene to another its thread stays and is asked for the new picture).
+        self.light_stage.for_new_scene();
+        if !self.light() {
+            self.light_run.set(None, self.panels.inspector.render.as_ref());
+        }
+        let light = bpe_kit::things::light_table::LightSetup::of(&self.scene, &self.resolved);
+        self.light_run.set(light, self.panels.inspector.render.as_ref());
         self.follow = follow_of(ball, ball_resolved);
         self.light_probe = light_probe_of(ball, ball_resolved, &self.follow);
         self.revision += 1;
@@ -106,6 +114,7 @@ impl Studio {
             }
             bpe_core::SimKind::Army => bpe_kit::things::army::new_army_scene(reg, &new.name),
             bpe_core::SimKind::Sand => bpe_kit::things::sand::new_sand_scene(reg, &new.name),
+            bpe_core::SimKind::Light => bpe_kit::things::light_table::new_light_scene(reg, &new.name),
         };
         self.replace_scene(scene, None);
         self.status = match new.sim {
@@ -113,6 +122,7 @@ impl Studio {
             bpe_core::SimKind::Water => "Started a new Water scene.".into(),
             bpe_core::SimKind::Army => crate::army_mode::NEW_ARMY_SCENE.into(),
             bpe_core::SimKind::Sand => crate::sand_mode::NEW_SAND_SCENE.into(),
+            bpe_core::SimKind::Light => crate::light_mode::NEW_LIGHT_SCENE.into(),
         };
     }
 

@@ -20,7 +20,7 @@ pub mod scenes;
 
 pub use path::{EventKind, ProbeEvent, ProbeRay};
 
-pub use engine::{Draw, DrawStats, FrameDesc, LightEngine, MomentMode};
+pub use engine::{Draw, DrawStats, FrameDesc, LightEngine, MomentMode, PICTURE_ALIGN};
 pub use quality::Quality;
 pub use scene::{
     EngineSettings, Finish, Glass, Haze, Light, LightKind, LightScene, Material, Metal, Motion, Outline, Piece, Pose,

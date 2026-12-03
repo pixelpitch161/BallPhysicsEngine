@@ -381,13 +381,14 @@ fn take_requests(ui: &Ui, edits: &mut Vec<Edit>) {
     }
 }
 
-/// Whether things of `kind` show a card of their own settings: not a Water, Army or Sand scene's
+/// Whether things of `kind` show a card of their own settings: not a Water, Army, Sand or Light scene's
 /// things, which have none (everything is on their cards).
 pub(crate) fn has_own_card(kind: &dyn bpe_core::ThingKind) -> bool {
     let id = kind.id();
     !bpe_kit::things::water::KINDS.contains(&id)
         && !bpe_kit::things::army::KINDS.contains(&id)
         && !bpe_kit::things::sand::KINDS.contains(&id)
+        && !bpe_kit::things::light_table::KINDS.contains(&id)
 }
 
 /// Whether things of `kind` show the Placement card: every thing but the root, the camera, lights
@@ -423,6 +424,11 @@ pub(crate) fn keeps(sim: bpe_core::SimKind, kind: &dyn bpe_core::ThingKind, slot
             let scene = id == "scene" && slot == SlotId::SandWorld;
             let ours = bpe_kit::things::sand::KINDS.contains(&id) || bpe_kit::things::water::KINDS.contains(&id);
             scene || (ours && kind.default_slots().contains(&slot))
+        }
+        // A Light scene's Table, Air and Engine, and the cards its things are made of (Light part 2).
+        bpe_core::SimKind::Light => {
+            let scene = kind.id() == "scene" && matches!(slot, SlotId::Table | SlotId::LightAir | SlotId::Engine);
+            scene || (bpe_kit::things::light_table::KINDS.contains(&kind.id()) && kind.default_slots().contains(&slot))
         }
         bpe_core::SimKind::Balls => false,
     }

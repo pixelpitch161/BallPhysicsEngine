@@ -15,7 +15,9 @@ pub(crate) fn ball_side<'a>(
 ) -> (&'a Scene, &'a Resolved) {
     match scene.sim {
         bpe_core::SimKind::Balls => (scene, resolved),
-        bpe_core::SimKind::Water | bpe_core::SimKind::Army | bpe_core::SimKind::Sand => (&none.0, &none.1),
+        bpe_core::SimKind::Water | bpe_core::SimKind::Army | bpe_core::SimKind::Sand | bpe_core::SimKind::Light => {
+            (&none.0, &none.1)
+        }
     }
 }
 
@@ -152,6 +154,8 @@ impl Studio {
     /// and noted due ([`Studio::runs_due`]): the preview shows the old run drawn with the new
     /// looks until the drag is let go or rests ([`Studio::settle_runs`]).
     pub(super) fn restart_runs(&mut self) {
+        // A Light scene's light follows its setup at once, even during a drag: the stage draws it small meanwhile.
+        self.follow_light_setup();
         // An Army scene's battle follows its setup at once, even during a drag: the stage shows it.
         self.follow_army_setup();
         // A Water scene's water starts over only when what its physics reads changed (paused, at

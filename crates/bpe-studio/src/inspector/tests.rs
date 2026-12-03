@@ -2042,6 +2042,47 @@ fn the_inspector_shows_only_what_a_sand_scene_has() {
     }
 }
 
+/// The new Light scene with a Volume added, and what is selected: the root, its Light, its Piece or the Volume.
+fn light_harness(kind: &str) -> Harness<'static, State> {
+    let reg = bpe_kit::registry();
+    let mut scene = bpe_kit::things::light_table::new_light_scene(&reg, "");
+    bpe_kit::add_thing(&mut scene, &reg, bpe_kit::things::light_table::VOLUME, ThingId::ROOT).unwrap();
+    let id = scene.order.iter().copied().find(|id| scene.things[id].kind == kind).unwrap_or(ThingId::ROOT);
+    harness_of(scene, Some(id))
+}
+
+#[test]
+fn the_inspector_shows_light_cards() {
+    use bpe_kit::things::light_table::{PIECE, SOURCE, VOLUME};
+    // The scene: the video, the table's walls, the air and the engine, which stay; no picture and no grading yet.
+    let h = light_harness("scene");
+    for card in ["Video", "Table", "Air", "Engine", "Left wall", "Haze", "Bounces"] {
+        assert!(shown(&h, card), "{card} shows");
+    }
+    for card in ["Picture", "Sound", "World", "Background", "Grade", "Open in Grade mode", "Remove Table"] {
+        assert!(!shown(&h, card), "{card} is not a Light scene's");
+    }
+    // A Light: its place and turn (no riding), its Source and Spectrum.
+    let h = light_harness(SOURCE);
+    for row in ["Position", "Rotation", "Source", "Spectrum", "Type", "Width", "Brightness", "Colour"] {
+        assert!(shown(&h, row), "{row} shows");
+    }
+    for row in ["Attach", "Stick to screen", "Z-order", "Remove Source", "Look", "Motion", "Size", "Wavelength"] {
+        assert!(!shown(&h, row), "{row} is not a white beam's");
+    }
+    // A Piece: its Shape and Material; a Volume: its Shape and Medium.
+    let h = light_harness(PIECE);
+    for row in ["Shape", "Material", "Size"] {
+        assert!(shown(&h, row), "{row} shows");
+    }
+    assert!(!shown(&h, "Medium") && !shown(&h, "Bends"), "a flint prism has no Medium and no Bends");
+    let h = light_harness(VOLUME);
+    for row in ["Shape", "Medium", "Thickness", "Shows light"] {
+        assert!(shown(&h, row), "{row} shows");
+    }
+    assert!(!shown(&h, "Material"));
+}
+
 // A Sand's knobs and Start from (Sand S2, Task 11).
 
 /// The new Sand scene with its Sand picked.

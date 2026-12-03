@@ -100,6 +100,8 @@ impl Studio {
             crate::army_mode::NO_ARMY_DROPS
         } else if self.sand() {
             crate::sand_mode::NO_SAND_DROPS
+        } else if self.light() {
+            crate::light_mode::NO_LIGHT_DROPS
         } else {
             return false;
         };

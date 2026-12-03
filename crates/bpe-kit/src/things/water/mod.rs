@@ -473,12 +473,16 @@ mod tests {
         for kind in reg.things().filter(|k| !["scene", "camera", COURSE].contains(&k.id())) {
             let sand = crate::things::sand::KINDS.contains(&kind.id());
             let in_water = KINDS.contains(&kind.id()) || kind.id() == "folder";
-            let in_balls = !KINDS.contains(&kind.id()) && !crate::things::army::KINDS.contains(&kind.id()) && !sand;
+            let light = crate::things::light_table::KINDS.contains(&kind.id());
+            let in_balls =
+                !KINDS.contains(&kind.id()) && !crate::things::army::KINDS.contains(&kind.id()) && !sand && !light;
             // A Sand scene's own kinds, its course (Water's Course, Pieces and Walls) and folders.
             let in_sand = sand || [PIECE, WALL, "folder"].contains(&kind.id());
             assert_eq!(kind.in_sim(SimKind::Water), in_water, "{}", kind.id());
             assert_eq!(kind.in_sim(SimKind::Balls), in_balls, "{}", kind.id());
             assert_eq!(kind.in_sim(SimKind::Sand), in_sand, "{}", kind.id());
+            // A Light scene's own kinds and folders.
+            assert_eq!(kind.in_sim(SimKind::Light), light || kind.id() == "folder", "{}", kind.id());
             assert_eq!(
                 crate::add_thing(&mut water, &reg, kind.id(), ThingId::ROOT).is_ok(),
                 in_water,

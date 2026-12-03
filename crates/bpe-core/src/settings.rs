@@ -175,6 +175,15 @@ pub const SECTION_ORDER: &[&str] = &[
     "Feel",
     "Sand colours",
     "Spout",
+    // A Light scene's cards (Light mode part 2).
+    "Walls",
+    "Haze",
+    "Paths",
+    "Source",
+    "Light colour",
+    "Outline",
+    "Made of",
+    "Smoke patch",
 ];
 
 /// The sections that stay folded until opened.
