@@ -10,9 +10,16 @@ use glam::Vec2;
 
 use crate::modules::light_table as cards;
 
+pub mod biarc;
+pub mod palette;
 pub mod setup;
+pub mod shapes;
+pub mod word;
 
-pub use setup::{LINE_SEE_THROUGH, LightSetup, POWER_PER_BRIGHTNESS, outline_of, pose_of, posed_px, source_of};
+pub use setup::{
+    LINE_SEE_THROUGH, LightSetup, NOTHING_TO_DRAW, Overlay, POWER_PER_BRIGHTNESS, outline_of, pose_of, posed_loops,
+    posed_px, source_of,
+};
 
 /// A source of light.
 pub const SOURCE: &str = "light_source";
@@ -89,22 +96,22 @@ fn kinds() -> [LightThingKind; 3] {
             id: SOURCE,
             name: "Light",
             icon: "light",
-            help: "A source of light: a white beam, a laser or a lamp.",
-            slots: &[SlotId::Source, SlotId::Spectrum],
+            help: "A source of light: a white beam, a laser, a lamp, a spotlight, a strip, a panel or the sun.",
+            slots: &[SlotId::Source, SlotId::Spectrum, SlotId::Switching],
         },
         LightThingKind {
             id: PIECE,
             name: "Piece",
             icon: "shape",
             help: "Anything light meets: glass that bends and splits it, a mirror, a stop or a screen.",
-            slots: &[SlotId::Form, SlotId::Material],
+            slots: &[SlotId::Form, SlotId::Material, SlotId::PieceLook],
         },
         LightThingKind {
             id: VOLUME,
             name: "Volume",
             icon: "specks",
             help: "A patch of smoke that light passes through and lights up.",
-            slots: &[SlotId::Form, SlotId::Medium],
+            slots: &[SlotId::Form, SlotId::Medium, SlotId::PieceLook],
         },
     ]
 }
@@ -116,19 +123,26 @@ pub fn register(reg: &mut Registry) {
     }
 }
 
-/// A new Light scene (decision 12): Scene settings with their Table, Air and Engine cards, a Camera, a white beam on
-/// the left shining up and to the right into a flint prism in the middle, so the light shows and splits at once. An
+/// A Light scene with nothing on its table: Scene settings with their Table, Air and Engine cards, and a Camera. An
 /// empty `name` gives [`NEW_NAME`].
-pub fn new_light_scene(reg: &Registry, name: &str) -> Scene {
+pub fn empty_light_scene(reg: &Registry, name: &str) -> Scene {
     let mut scene = Scene::empty(reg);
     scene.sim = SimKind::Light;
     scene.name = if name.trim().is_empty() { NEW_NAME.into() } else { name.trim().into() };
     crate::ensure_camera(&mut scene, reg);
-    let root = ThingId::ROOT;
     for (slot, card) in [(SlotId::Table, cards::TABLE), (SlotId::LightAir, cards::AIR), (SlotId::Engine, cards::ENGINE)]
     {
-        scene.add_slot(reg, root, slot, card).expect("the kit has the Light scene's cards");
+        scene.add_slot(reg, ThingId::ROOT, slot, card).expect("the kit has the Light scene's cards");
     }
+    scene
+}
+
+/// A new Light scene (decision 12): Scene settings with their Table, Air and Engine cards, a Camera, a white beam on
+/// the left shining up and to the right into a flint prism in the middle, so the light shows and splits at once. An
+/// empty `name` gives [`NEW_NAME`].
+pub fn new_light_scene(reg: &Registry, name: &str) -> Scene {
+    let mut scene = empty_light_scene(reg, name);
+    let root = ThingId::ROOT;
     let beam = crate::add_thing(&mut scene, reg, SOURCE, root).expect("the kit has the Light");
     let thing = scene.things.get_mut(&beam).expect("just added");
     thing.name = "White beam".into();
@@ -164,9 +178,9 @@ mod tests {
         }
         let mut light = new_light_scene(&reg, "");
         let want = [
-            (SOURCE, vec![SlotId::Source, SlotId::Spectrum]),
-            (PIECE, vec![SlotId::Form, SlotId::Material]),
-            (VOLUME, vec![SlotId::Form, SlotId::Medium]),
+            (SOURCE, vec![SlotId::Source, SlotId::Spectrum, SlotId::Switching]),
+            (PIECE, vec![SlotId::Form, SlotId::Material, SlotId::PieceLook]),
+            (VOLUME, vec![SlotId::Form, SlotId::Medium, SlotId::PieceLook]),
         ];
         for (kind, slots) in want {
             let id = crate::add_thing(&mut light, &reg, kind, ThingId::ROOT).unwrap();

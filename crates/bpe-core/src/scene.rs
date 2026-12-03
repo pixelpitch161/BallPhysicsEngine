@@ -281,6 +281,10 @@ pub struct Thing {
     /// [`Thing::Z_ORDER_RANGE`].
     #[serde(default, skip_serializing_if = "is_default")]
     pub z_order: i32,
+    /// Locked on the stage: it can't be picked or dragged there (Light scenes; the tree and the inspector still reach
+    /// it). Saved only when true.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub locked: bool,
 }
 
 impl Thing {
@@ -315,6 +319,7 @@ impl Default for Thing {
             screen: None,
             colour: None,
             z_order: 0,
+            locked: false,
         }
     }
 }

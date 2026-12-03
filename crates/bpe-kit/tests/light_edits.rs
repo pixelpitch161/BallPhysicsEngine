@@ -1,7 +1,9 @@
-//! A Light scene's edits (Light mode part 2): it saves and reopens whole, every setting reaches the light engine, and
+//! A Light scene's edits (Light mode parts 2 and 3): it saves and reopens whole, every setting reaches the light engine, and
 //! the new scene sits well at the stage's exposure.
 
-use bpe_core::{Address, Registry, Scene, SettingDef, SlotId, ThingId, Value, ValueType, load, save};
+use bpe_core::Choice;
+use bpe_core::{Address, Color, Registry, Scene, SettingDef, SlotId, ThingId, Value, ValueType, load, save};
+use bpe_kit::modules::light_table::PieceForm;
 use bpe_kit::things::light_table::{LightSetup, PIECE, SOURCE, VOLUME, new_light_scene};
 use glam::Vec2;
 
@@ -39,31 +41,70 @@ fn changed(def: &SettingDef, now: &Value) -> Value {
             let at = names.iter().position(|n| n == c).expect("a choice of the list");
             Value::Choice(names[(at + 1) % names.len()].to_string())
         }
+        (ValueType::Bool, Value::Bool(b)) => Value::Bool(!b),
+        (ValueType::Color, Value::Color(c)) => Value::Color(Color { r: 255 - c.r, ..*c }),
+        (ValueType::Text, Value::Text(t)) if def.unit == "font" => {
+            let other = bpe_kit::text::BUILT_IN.iter().find(|f| f.name != t && f.name.starts_with('A')).unwrap();
+            Value::Text(other.name.into())
+        }
+        (ValueType::Text, Value::Text(t)) => Value::Text(if t == "B" { "C".into() } else { "B".into() }),
+        (ValueType::Points, Value::Points(p)) => {
+            let mut p = p.clone();
+            p.push([-60.0, 140.0]);
+            Value::Points(p)
+        }
         (ty, v) => panic!("{}: a {ty:?} setting ({v:?}) this test can't change", def.key),
     };
     assert_ne!(v, *now, "{} changed", def.key);
     v
 }
 
-/// The setting that makes `def` do anything (its `when`), as a value to set on the same card.
-fn condition(def: &SettingDef, defs: &[SettingDef]) -> Option<(&'static str, Value)> {
+/// The settings that make `def` do anything (its `when`), as values to set on the same card; `None` when it can't on
+/// a thing of `kind` (a Piece's setting on a Volume).
+fn condition(def: &SettingDef, defs: &[SettingDef], kind: &str) -> Option<Vec<(&'static str, Value)>> {
+    let mut sets = Vec::new();
     if def.when.is_empty() {
-        return None;
+        return Some(sets);
     }
-    let (key, value) = if let Some((k, not)) = def.when.split_once("!=") {
-        let other = defs.iter().find(|d| d.key == k).expect("the condition's setting");
-        let ValueType::Choice(all) = &other.ty else { panic!("{}", def.when) };
-        (k, all.iter().find(|n| **n != not).expect("another choice").to_string())
-    } else {
-        let (k, name) = def.when.split_once('=').expect("a when of the form key=name");
-        (k, name.to_string())
-    };
-    let key = defs.iter().find(|d| d.key == key).map(|d| d.key).expect("the condition's setting");
-    Some((key, Value::Choice(value)))
+    let term = def.when.split(" or ").next().unwrap();
+    for t in term.split(" and ") {
+        let t = t.trim();
+        let (k, names, want) = if let Some((k, n)) = t.split_once("!=") {
+            (k, Some(n), false)
+        } else if let Some((k, n)) = t.split_once('=') {
+            (k, Some(n), true)
+        } else {
+            (t, None, true)
+        };
+        let names: Vec<&str> = names.map(|n| n.split('|').collect()).unwrap_or_default();
+        if k == "thing" {
+            if names.contains(&kind) != want {
+                return None;
+            }
+            continue;
+        }
+        let other = defs.iter().find(|d| d.key == k).unwrap_or_else(|| panic!("{}: {k}", def.when));
+        let v = match &other.ty {
+            ValueType::Choice(all) => {
+                let pick = if want { names[0] } else { all.iter().find(|n| !names.contains(n)).expect("another") };
+                Value::Choice(pick.to_string())
+            }
+            ValueType::Number => Value::Number(0.5),
+            ValueType::Bool => Value::Bool(want),
+            ty => panic!("{}: a {ty:?} condition", def.when),
+        };
+        sets.push((other.key, v));
+    }
+    Some(sets)
 }
 
-fn print(scene: &Scene, reg: &Registry) -> u64 {
-    LightSetup::of(scene, &bpe_core::resolve(scene, reg)).expect("a Light scene").print
+/// What the stage shows of a Light scene: the engine's print at a few moments (so Switching shows) and what is
+/// drawn on top.
+fn print(scene: &Scene, reg: &Registry) -> (Vec<u64>, String) {
+    let resolved = bpe_core::resolve(scene, reg);
+    let at = |t| LightSetup::of_at(scene, &resolved, t).expect("a Light scene");
+    let times = [0.0, 0.3, 0.7, 1.2, 2.5, 5.0];
+    (times.iter().map(|t| at(*t).print).collect(), format!("{:?}", at(0.0).overlays))
 }
 
 fn first(scene: &Scene, kind: &str) -> ThingId {
@@ -71,8 +112,8 @@ fn first(scene: &Scene, kind: &str) -> ThingId {
 }
 
 /// The spec's "Edits" check: every setting of every Light card, changed one at a time (with its `when` on) on the new
-/// scene with a Volume added, changes what the light engine is given; so do moving and turning a thing; a new name
-/// doesn't.
+/// scene with a Volume added, changes what the light engine is given or what is drawn on top; so do moving and
+/// turning a thing; a new name doesn't.
 #[test]
 fn every_light_setting_changes_the_print() {
     let reg = bpe_kit::registry();
@@ -86,28 +127,56 @@ fn every_light_setting_changes_the_print() {
         (ThingId::ROOT, SlotId::Engine),
         (light, SlotId::Source),
         (light, SlotId::Spectrum),
+        (light, SlotId::Switching),
         (piece, SlotId::Form),
         (piece, SlotId::Material),
+        (piece, SlotId::PieceLook),
         (volume, SlotId::Form),
         (volume, SlotId::Medium),
+        (volume, SlotId::PieceLook),
     ];
-    let mut checked = 0;
+    let (mut checked, mut skipped) = (0, 0);
+    let mut total = 0;
     for (id, slot) in cards {
         let kind = &base.things[&id].slots[&slot].kind;
         let defs = reg.module(kind).unwrap_or_else(|| panic!("{kind} is registered")).settings();
+        total += defs.len();
         for def in defs {
             let mut scene = base.clone();
-            if let Some((key, v)) = condition(def, defs) {
+            let Some(sets) = condition(def, defs, &base.things[&id].kind) else {
+                skipped += 1;
+                continue;
+            };
+            for (key, v) in sets {
                 scene.set_at(&reg, &Address::on(id, slot, key), v).unwrap();
+            }
+            // An open shape shows as a mirror; a Volume can't be one.
+            let form = scene.things[&id].slots[&slot].params.get("form").cloned();
+            if let Some(Value::Choice(f)) = &form
+                && !PieceForm::from_name(f).unwrap().closed(true)
+            {
+                if id == volume {
+                    skipped += 1;
+                    continue;
+                }
+                scene.set_at(&reg, &Address::on(id, SlotId::Material, "kind"), Value::Choice("silver".into())).unwrap();
+            }
+            // A pen shape's settings need points to show.
+            if scene.things[&id].slots[&slot].params.get("form") == Some(&Value::Choice("pen".into())) {
+                let square = vec![[0.0, 0.0], [120.0, 0.0], [120.0, 120.0], [0.0, 120.0]];
+                let start = if def.key == "points" { square[..3].to_vec() } else { square };
+                scene.set_at(&reg, &Address::on(id, slot, "points"), Value::Points(start)).unwrap();
             }
             let before = print(&scene, &reg);
             let now = scene.things[&id].slots[&slot].params.get(def.key).cloned().unwrap_or(def.default.clone());
             scene.set_at(&reg, &Address::on(id, slot, def.key), changed(def, &now)).unwrap();
-            assert_ne!(print(&scene, &reg), before, "{kind} {}: the light didn't change", def.key);
+            assert_ne!(print(&scene, &reg), before, "{kind} {}: what shows didn't change", def.key);
             checked += 1;
         }
     }
-    assert_eq!(checked, 4 + 2 + 3 + 5 + 3 + 5 + 3 + 5 + 2, "every Light card's every setting");
+    assert_eq!(checked + skipped, total);
+    // Left out on the Volume: a Piece's Edge catch and Glow inside, and the open shapes' Depth and Gap.
+    assert_eq!(skipped, 4);
 
     let before = print(&base, &reg);
     for id in [light, piece, volume] {
