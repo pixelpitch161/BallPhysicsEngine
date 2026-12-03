@@ -30,6 +30,47 @@ impl SpectrumTable {
                     .collect();
                 Self { inv_cdf, discrete: true }
             }
+            Spectrum::Weighted(lines) => {
+                let lines: Vec<(f32, f32)> = lines.iter().copied().filter(|(_, w)| *w > 0.0).collect();
+                if lines.is_empty() {
+                    return Self::new(&Spectrum::Lines(Vec::new()));
+                }
+                let total: f64 = lines.iter().map(|(_, w)| f64::from(*w)).sum();
+                // Each table entry takes the line its share falls on (the lines in the order given).
+                let inv_cdf = (0..TABLE)
+                    .map(|k| {
+                        let want = (k as f64 + 0.5) / TABLE as f64 * total;
+                        let mut run = 0.0;
+                        for (nm, w) in &lines {
+                            run += f64::from(*w);
+                            if want < run {
+                                return nm.clamp(380.0, 780.0);
+                            }
+                        }
+                        lines[lines.len() - 1].0.clamp(380.0, 780.0)
+                    })
+                    .collect();
+                Self { inv_cdf, discrete: true }
+            }
+            Spectrum::Sampled(values) => {
+                let at = |nm: f64| {
+                    if values.is_empty() {
+                        return 1.0;
+                    }
+                    // The values sit evenly from the shortest to the longest wavelength.
+                    let last = (values.len() - 1) as f64;
+                    let f = ((nm - LAMBDA_MIN) / (LAMBDA_MAX - LAMBDA_MIN) * last).clamp(0.0, last);
+                    let i = (f as usize).min(values.len().saturating_sub(2));
+                    let t = f - i as f64;
+                    let a = f64::from(values[i]).max(0.0);
+                    let b = f64::from(*values.get(i + 1).unwrap_or(&values[i])).max(0.0);
+                    a * (1.0 - t) + b * t
+                };
+                if values.iter().all(|v| v.is_nan() || *v <= 0.0) {
+                    return Self::continuous(|_| 1.0);
+                }
+                Self::continuous(at)
+            }
             Spectrum::Daylight => Self::continuous(cie::d65),
             Spectrum::Blackbody(k) => {
                 let k = f64::from(*k);

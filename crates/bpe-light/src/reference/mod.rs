@@ -13,6 +13,10 @@ use crate::path::{self, EventKind, ProbeEvent, ProbeRay, salt};
 use crate::scene::{Finish, LightKind, LightScene, Material, Piece, View, Wall};
 use glam::Vec2;
 
+pub mod aim;
+
+pub use aim::{AimStop, Sampled, aim, sample_near};
+
 /// One event of a path traced here.
 pub type RefEvent = ProbeEvent;
 
@@ -53,8 +57,12 @@ trait Sink {
     fn point(&mut self, p: V2, xyz: [f64; 3]);
     fn event(&mut self, e: ProbeEvent);
     fn ledger(&mut self) -> Option<&mut Ledger>;
+    /// A path segment from `a` to `b` with each lane's wavelength and light at its start (the probe's; nothing else
+    /// needs it).
+    fn segment(&mut self, _a: V2, _b: V2, _lanes: &[f64; LANES], _light: &[f64; LANES]) {}
 }
 
+#[derive(Clone)]
 struct State {
     pos: V2,
     dir: V2,
@@ -69,7 +77,16 @@ struct State {
     start: f64,
     moment: f64,
     seed: u32,
+    /// Metres travelled from the light.
+    dist: f64,
+    /// The light's fade near distance (0: no fade).
+    fade: f64,
 }
+
+/// Pieces a segment of a fading light's path, or one inside coloured glass, is drawn as (each straight between its
+/// exact end values).
+const FADE_PIECES: usize = 64;
+const TINT_PIECES: usize = 16;
 
 impl State {
     fn total(&self) -> f64 {
@@ -89,6 +106,7 @@ impl State {
 pub struct Tracer<'a> {
     scene: &'a LightScene,
     curves: Vec<Option<IndexCurve>>,
+    tints: Vec<Option<crate::scene::Tint>>,
     xyz_scale: f64,
     nearest: bool,
     record_steps: bool,
@@ -104,7 +122,15 @@ impl<'a> Tracer<'a> {
                 _ => None,
             })
             .collect();
-        Self { scene, curves, xyz_scale: cie::luma_scale(), nearest: false, record_steps: false }
+        let tints = scene
+            .pieces
+            .iter()
+            .map(|p| match p.material {
+                Material::Glass { tint, .. } => tint.filter(|t| t.depth > 0.0),
+                _ => None,
+            })
+            .collect();
+        Self { scene, curves, tints, xyz_scale: cie::luma_scale(), nearest: false, record_steps: false }
     }
 
     /// Serve moments by the nearest pose key instead of blending (measuring only).
@@ -179,7 +205,18 @@ impl<'a> Tracer<'a> {
     /// Whether a piece always acts on light that meets it (open lines and closed things light cannot pass).
     fn acting(piece: &Piece) -> bool {
         !piece.outline.closed
-            || matches!(piece.material, Material::Mirror(_) | Material::Black | Material::White { .. })
+            || matches!(
+                piece.material,
+                Material::Mirror(_) | Material::HalfMirror { .. } | Material::Black | Material::White { .. }
+            )
+    }
+
+    /// How strongly medium `medium` soaks up light at `nm`, per metre (coloured glass).
+    fn absorption(&self, medium: i32, nm: f64) -> f64 {
+        if medium < 0 {
+            return 0.0;
+        }
+        self.tints[medium as usize].map_or(0.0, |t| optics::tint_absorption(t.filter, f64::from(t.depth), nm))
     }
 
     /// The nearest surface along `dir` from `pos` within `t_max`, touching surfaces resolved as one (an acting one
@@ -259,23 +296,58 @@ impl<'a> Tracer<'a> {
         });
     }
 
+    /// The light each lane keeps after `t` more metres from `dist` in `medium`: the haze's thinning, a coloured
+    /// glass's absorption and a fading light's fade.
+    fn keeps(&self, s: &State, thin: f64, dist: f64, t: f64) -> [f64; LANES] {
+        let fade = if s.fade > 0.0 { (s.fade + dist) / (s.fade + dist + t) } else { 1.0 };
+        std::array::from_fn(|l| (-thin * t).exp() * fade * (-self.absorption(s.medium, s.lanes[l]) * t).exp())
+    }
+
     /// Moves the path `t` along its direction, drawing the light it shows on the way and thinning it.
     fn travel(&self, sink: &mut dyn Sink, s: &mut State, t: f64) {
         let (vis, thin, _) = self.medium_props(s.medium);
         let end = geom::add(s.pos, geom::mul(s.dir, t));
-        let e0 = self.xyz_of(s);
-        let keep = (-thin * t).exp();
-        if keep < 1.0 {
-            let lost = s.total() * (1.0 - keep);
-            if let Some(l) = sink.ledger() {
-                l.thinned += lost;
-            }
-            s.scale(keep);
-        }
+        let light: [f64; LANES] = std::array::from_fn(|l| if s.alive[l] { s.energy[l] } else { 0.0 });
+        sink.segment(s.pos, end, &s.lanes, &light);
+        let tinted = (0..LANES).any(|l| self.absorption(s.medium, s.lanes[l]) > 0.0);
         if vis > 0.0 {
-            let e1 = self.xyz_of(s);
-            sink.line(s.pos, end, e0.map(|v| v * vis), e1.map(|v| v * vis));
+            // The light shown along the way, in pieces straight between their exact ends where it doesn't fall evenly.
+            let pieces = if s.fade > 0.0 {
+                FADE_PIECES
+            } else if tinted {
+                TINT_PIECES
+            } else {
+                1
+            };
+            let at = |f: f64| -> [f64; 3] {
+                let k = self.keeps(s, thin, s.dist, t * f);
+                let mut lane = s.clone();
+                for (e, k) in lane.energy.iter_mut().zip(k) {
+                    *e *= k;
+                }
+                self.xyz_of(&lane).map(|v| v * vis)
+            };
+            for i in 0..pieces {
+                let (f0, f1) = (i as f64 / pieces as f64, (i + 1) as f64 / pieces as f64);
+                let a = geom::add(s.pos, geom::mul(s.dir, t * f0));
+                let b = geom::add(s.pos, geom::mul(s.dir, t * f1));
+                sink.line(a, b, at(f0), at(f1));
+            }
         }
+        let k = self.keeps(s, thin, s.dist, t);
+        let before = s.total();
+        let haze_kept = (-thin * t).exp();
+        for (e, k) in s.energy.iter_mut().zip(k) {
+            *e *= k;
+        }
+        if let Some(l) = sink.ledger() {
+            // The haze's share of the loss is thinning; the rest (absorption, the fade) is soaked up.
+            let lost = before - s.total();
+            let thinned = before * (1.0 - haze_kept);
+            l.thinned += thinned.min(lost);
+            l.absorbed += (lost - thinned).max(0.0);
+        }
+        s.dist += t;
         let hero = s.lanes[s.hero()];
         let mid = geom::add(s.pos, geom::mul(s.dir, t * 0.5));
         s.time += t * self.group_index(s.medium, hero, mid, s.moment) / C_M_PER_NS;
@@ -425,6 +497,7 @@ impl<'a> Tracer<'a> {
         if Self::acting(piece) {
             return match piece.material {
                 Material::Mirror(metal) => self.mirror(sink, s, facing, hit.id, metal, policy),
+                Material::HalfMirror { reflect } => self.half_mirror(sink, s, facing, hit.id, reflect, policy),
                 Material::White { albedo, glow } => {
                     self.white(sink, s, facing, hit.id, f64::from(albedo), f64::from(glow), budget)
                 }
@@ -564,6 +637,42 @@ impl<'a> Tracer<'a> {
         true
     }
 
+    /// A beam splitter: `reflect` of the light at every wavelength reflects, the rest goes straight on.
+    fn half_mirror(
+        &self,
+        sink: &mut dyn Sink,
+        s: &mut State,
+        facing: V2,
+        id: i32,
+        reflect: f32,
+        policy: &mut Policy,
+    ) -> bool {
+        let r = f64::from(reflect).clamp(0.0, 1.0);
+        let back = if r >= 1.0 {
+            true
+        } else if r <= 0.0 {
+            false
+        } else {
+            match policy {
+                Policy::Probe { choices, used } => {
+                    let bit = (*choices >> (*used).min(63)) & 1 == 1;
+                    *used += 1;
+                    s.scale(if bit { r } else { 1.0 - r });
+                    bit
+                }
+                Policy::Random { .. } => Self::rand(s, salt::CHOICE) < r,
+            }
+        };
+        if back {
+            s.dir = geom::norm(optics::reflect(s.dir, facing));
+            self.event(sink, s, EventKind::Reflect, id);
+        } else {
+            self.event(sink, s, EventKind::Refract, id);
+        }
+        s.events += 1;
+        self.roulette(s, policy)
+    }
+
     fn roulette(&self, s: &mut State, policy: &mut Policy) -> bool {
         let Policy::Random { roulette: true } = policy else { return true };
         let e = s.total();
@@ -600,6 +709,8 @@ impl<'a> Tracer<'a> {
             start: 1.0,
             moment,
             seed: ray.seed,
+            dist: 0.0,
+            fade: 0.0,
         };
         let mut policy = Policy::Probe { choices: ray.choices, used: 0 };
         self.run(&mut sink, &mut s, &mut policy);
@@ -730,17 +841,98 @@ impl Sink for Picture {
 /// Where a light's path at spread `u` (0 ..= 1) starts, which way it goes and its weight (the light's share density
 /// there: 1 on average over `u`), at `moment`, from the disc point `disc` (two numbers in 0 .. 1, lamps only).
 pub fn emit(kind: LightKind, pose: Pose64, u: f64, disc: [f64; 2]) -> (V2, V2, f64) {
+    let disc_point = |radius: f32| {
+        let r = f64::from(radius) * disc[0].sqrt();
+        let b = std::f64::consts::TAU * disc[1];
+        pose.to_world([r * b.cos(), r * b.sin()])
+    };
     match kind {
-        LightKind::Beam { width, softness } => beam_emit(pose, f64::from(width), f64::from(softness), u),
+        LightKind::Beam { width, softness, rays, .. } if rays > 1 => {
+            rays_emit(pose, f64::from(width), f64::from(softness), rays, u)
+        }
+        LightKind::Beam { width, softness, .. } => beam_emit(pose, f64::from(width), f64::from(softness), u),
         LightKind::Laser { width } => beam_emit(pose, f64::from(width), 0.0, u),
         LightKind::Lamp { radius } => {
             let a = std::f64::consts::TAU * u;
-            let r = f64::from(radius) * disc[0].sqrt();
-            let b = std::f64::consts::TAU * disc[1];
-            let start = pose.to_world([r * b.cos(), r * b.sin()]);
-            (start, [a.cos(), a.sin()], 1.0)
+            (disc_point(radius), [a.cos(), a.sin()], 1.0)
+        }
+        LightKind::Spot { radius, half_angle, softness } => {
+            let (h, s) = (f64::from(half_angle), f64::from(softness.max(0.0)));
+            let span = 2.0 * (h + s);
+            let a = (u - 0.5) * span;
+            let weight = soft_profile(a.abs() - h, s) * span / (2.0 * h + s).max(1e-12);
+            (disc_point(radius), pose.dir_to_world([a.cos(), a.sin()]), weight)
+        }
+        LightKind::Strip { length } | LightKind::Panel { length } => {
+            let start = pose.to_world([0.0, (disc[0] - 0.5) * f64::from(length) / pose.scale]);
+            if matches!(kind, LightKind::Strip { .. }) {
+                let a = std::f64::consts::TAU * u;
+                (start, [a.cos(), a.sin()], 1.0)
+            } else {
+                let sn = (2.0 * u - 1.0).clamp(-1.0, 1.0);
+                (start, pose.dir_to_world([(1.0 - sn * sn).max(0.0).sqrt(), sn]), 1.0)
+            }
         }
     }
+}
+
+/// 1 inside, falling smoothly to 0 over `soft` beyond the hard edge (`edge` is the distance past it).
+fn soft_profile(edge: f64, soft: f64) -> f64 {
+    if edge <= 0.0 {
+        1.0
+    } else if soft <= 0.0 {
+        0.0
+    } else {
+        let t = (1.0 - edge / soft).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// A beam of `rays` thin beams: the width cut into `2 rays - 1` cells, the even ones lit, each ray's edges fading
+/// over the beam's softness. The spread covers the rays only, an equal share each (the gaps take none of it), so a
+/// light's slices, a whole number to each ray, never straddle a gap.
+fn rays_emit(pose: Pose64, w: f64, s: f64, rays: u32, u: f64) -> (V2, V2, f64) {
+    let n = f64::from(rays);
+    let cells = 2.0 * n - 1.0;
+    let at = (u * n).clamp(0.0, n - 1e-9);
+    let ray = at.floor();
+    let f = at - ray;
+    let x = ((2.0 * ray + f) / cells - 0.5) * w;
+    let e = (s * cells / w.max(1e-12)).clamp(0.0, 0.5);
+    let inner = f.min(1.0 - f);
+    let profile = if e <= 0.0 || inner >= e {
+        1.0
+    } else {
+        let t = inner / e;
+        t * t * (3.0 - 2.0 * t)
+    };
+    (pose.to_world([0.0, x / pose.scale]), pose.dir_to_world([1.0, 0.0]), profile / (1.0 - e))
+}
+
+/// A point outside the room `half` (half its width and height) moved along `dir` to where it enters it; `None` when
+/// it never does.
+pub fn enter_room(pos: V2, dir: V2, half: V2) -> Option<V2> {
+    if pos[0].abs() <= half[0] && pos[1].abs() <= half[1] {
+        return Some(pos);
+    }
+    let mut t0 = 0.0f64;
+    let mut t1 = f64::INFINITY;
+    for k in 0..2 {
+        if dir[k].abs() < 1e-20 {
+            if pos[k].abs() > half[k] {
+                return None;
+            }
+            continue;
+        }
+        let a = (-half[k] - pos[k]) / dir[k];
+        let b = (half[k] - pos[k]) / dir[k];
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+    }
+    (t0 <= t1).then(|| {
+        let p = geom::add(pos, geom::mul(dir, t0));
+        [p[0].clamp(-half[0], half[0]), p[1].clamp(-half[1], half[1])]
+    })
 }
 
 fn beam_emit(pose: Pose64, w: f64, s: f64, u: f64) -> (V2, V2, f64) {
@@ -761,11 +953,17 @@ fn beam_emit(pose: Pose64, w: f64, s: f64, u: f64) -> (V2, V2, f64) {
 /// Draws the scene with `paths` paths shared between the lights by their power, every path as lines, at `w × h`.
 /// `roulette` off keeps every path to its end (for the energy check).
 pub fn render(scene: &LightScene, w: u32, h: u32, view: View, paths: u64, seed: u32, roulette: bool) -> Picture {
-    let tracer = Tracer::new(scene);
     let mut pic = Picture::new(w, h, view);
+    send(scene, &mut pic, paths, seed, roulette);
+    pic
+}
+
+/// Sends `paths` paths shared between the lights by their power into `sink`.
+fn send(scene: &LightScene, sink: &mut dyn Sink, paths: u64, seed: u32, roulette: bool) {
+    let tracer = Tracer::new(scene);
     let total_power: f64 = scene.lights.iter().map(|l| f64::from(l.power.max(0.0))).sum();
     if total_power <= 0.0 {
-        return pic;
+        return;
     }
     let golden = 0.618_033_988_749_894_9;
     let plastic = [0.754_877_666_246_692_7, 0.569_840_290_998_053_3];
@@ -781,12 +979,21 @@ pub fn render(scene: &LightScene, w: u32, h: u32, view: View, paths: u64, seed: 
             let moment = (i as f64 * plastic[0] + jit(13)).fract();
             let disc = [(i as f64 * plastic[1] + jit(14)).fract(), jit(15)];
             let pose = geom::pose_at(&light.motion, moment, false);
-            let (pos, dir, weight) = emit(light.kind, pose, u, disc);
+            let (mut pos, dir, weight) = emit(light.kind, pose, u, disc);
             let energy = f64::from(light.power) * weight / n as f64;
             if energy <= 0.0 {
                 continue;
             }
-            pic.ledger.emitted += energy;
+            if let LightKind::Beam { enter: true, .. } = light.kind {
+                let half = [f64::from(scene.table.size.x) / 2.0, f64::from(scene.table.size.y) / 2.0];
+                match enter_room(pos, geom::norm(dir), half) {
+                    Some(p) => pos = p,
+                    None => continue,
+                }
+            }
+            if let Some(l) = sink.ledger() {
+                l.emitted += energy;
+            }
             let mut s = State {
                 pos,
                 dir: geom::norm(dir),
@@ -801,10 +1008,19 @@ pub fn render(scene: &LightScene, w: u32, h: u32, view: View, paths: u64, seed: 
                 start: energy,
                 moment,
                 seed: key,
+                dist: 0.0,
+                fade: light_fade(light),
             };
             let mut policy = Policy::Random { roulette };
-            tracer.run(&mut pic, &mut s, &mut policy);
+            tracer.run(sink, &mut s, &mut policy);
         }
     }
-    pic
+}
+
+/// A light's fade near distance as the engine uses it (Lamp and Spot only).
+pub fn light_fade(light: &crate::scene::Light) -> f64 {
+    match light.kind {
+        LightKind::Lamp { .. } | LightKind::Spot { .. } => f64::from(light.fade.max(0.0)),
+        _ => 0.0,
+    }
 }

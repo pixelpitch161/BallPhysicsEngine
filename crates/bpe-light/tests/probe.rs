@@ -27,7 +27,12 @@ fn compare(name: &str, scene: &LightScene, rays: &[ProbeRay], engine: &mut Light
     let card = engine.probe(scene, rays);
     let mut events = 0;
     for (i, (ray, got)) in rays.iter().zip(&card).enumerate() {
-        let want: Vec<ProbeEvent> = tracer.trace_ray(ray).into_iter().take(bpe_light::engine::PROBE_EVENTS).collect();
+        let mut want: Vec<ProbeEvent> =
+            tracer.trace_ray(ray).into_iter().take(bpe_light::engine::PROBE_EVENTS).collect();
+        // A path coloured glass soaks up entirely ends on the card; the tracer follows it on with nothing left.
+        if let Some(dark) = want.iter().position(|e| e.energy <= 0.0) {
+            want.truncate(dark + 1);
+        }
         // Single precision drifts with every bounce; compare while the path is still well pinned down.
         let n = want.len().min(got.len()).min(12);
         assert!(!got.is_empty() || want.is_empty(), "{name} ray {i}: card wrote nothing, tracer {want:?}");
@@ -70,6 +75,9 @@ fn card_follows_the_exact_tracer() {
         ("mirror room", scenes::mirror_room(20), rays(left, 1.0, 48, 638.0, 0.0)),
         ("lighthouse", scenes::lighthouse(0.3, 0.02), rays(Vec2::new(0.0, 0.0), 6.2, 48, 450.0, 0.5)),
         ("frosted, smoke, white", scenes::frosted_smoke_wall(), rays(left, 0.6, 48, 550.0, 0.0)),
+        ("half mirror, colours", scenes::half_mirror_and_colours(), rays(left, 0.3, 48, 620.0, 0.0)),
+        ("half mirror, blue", scenes::half_mirror_and_colours(), rays(left, 0.3, 48, 450.0, 0.0)),
+        ("quartz block", scenes::spot_strip_panel(), rays(Vec2::new(-0.2, 0.05), 0.5, 48, 500.0, 0.0)),
     ];
     for (name, scene, rays) in cases {
         compare(name, &scene, &rays, &mut engine);

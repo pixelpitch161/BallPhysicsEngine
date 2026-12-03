@@ -7,6 +7,16 @@
 
 const FILL_LANES: u32 = 64u;
 
+// The record being filled blends its light along a segment as a fading light's (`REC_HARMONIC`).
+var<private> g_harm: bool;
+
+// The light at `along` of a segment whose light per metre is `ca` at its start and `cb` (`keep` times `ca`) at its
+// end.
+fn along_light(ca: vec3<f32>, cb: vec3<f32>, keep: f32, along: f32) -> vec3<f32> {
+    if (g_harm) { return ca / mix(1.0, 1.0 / max(keep, 1e-6), along); }
+    return mix(ca, cb, along);
+}
+
 fn add_px(x: i32, y: i32, v: vec3<f32>) {
     if (x < 0 || y < 0 || x >= i32(P.width) || y >= i32(P.height)) { return; }
     let base = (u32(y) * P.width + u32(x)) * 6u;
@@ -55,7 +65,7 @@ fn walk_of(a: vec2<f32>, b: vec2<f32>) -> Walk {
 }
 
 // One column of a Wu line: its share of the line's length to the two pixels nearest the line across it.
-fn walk_column(w: Walk, c: i32, ca: vec3<f32>, cb: vec3<f32>) {
+fn walk_column(w: Walk, c: i32, ca: vec3<f32>, cb: vec3<f32>, keep: f32) {
     let minor = 1u - w.major;
     let x0 = max(f32(c), w.lo[w.major]);
     let x1 = min(f32(c) + 1.0, w.hi);
@@ -64,7 +74,7 @@ fn walk_column(w: Walk, c: i32, ca: vec3<f32>, cb: vec3<f32>) {
     let xm = 0.5 * (x0 + x1);
     let ym = w.lo[minor] + (xm - w.lo[w.major]) * w.slope;
     let along = clamp((xm - w.pa[w.major]) / (w.pb[w.major] - w.pa[w.major]), 0.0, 1.0);
-    let v = mix(ca, cb, along) * (f * w.per);
+    let v = along_light(ca, cb, keep, along) * (f * w.per);
     let r = ym - 0.5;
     let r0 = floor(r);
     let t = r - r0;
@@ -107,7 +117,8 @@ fn fill_main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_ind
         add_px(x0 + 1, y0 + 1, k * t.x * t.y);
         return;
     }
-    let k = head >> 1u;
+    let k = (head >> 1u) & 0x3fffffffu;
+    g_harm = (head & REC_HARMONIC) != 0u;
     let jw = out_words[b + 2u];
     let j0 = jw & 0xffffu;
     let j1 = jw >> 16u;
@@ -116,8 +127,10 @@ fn fill_main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_ind
     let a1 = get_v2(b + 8u);
     let b1 = get_v2(b + 10u);
     let ca1 = get_v3(b + 15u);
-    let cb0 = ca0 * get_f(b + 18u);
-    let cb1 = ca1 * get_f(b + 19u);
+    let keep0 = get_f(b + 18u);
+    let keep1 = get_f(b + 19u);
+    let cb0 = ca0 * keep0;
+    let cb1 = ca1 * keep1;
     let wf = walk_of(mix(a0, a1, (f32(j0) + 0.5) / f32(k)), mix(b0, b1, (f32(j0) + 0.5) / f32(k)));
     let wl = walk_of(mix(a0, a1, (f32(j1) - 0.5) / f32(k)), mix(b0, b1, (f32(j1) - 0.5) / f32(k)));
     let same_way = (wf.pb - wf.pa)[wf.major] * (wl.pb - wl.pa)[wf.major] > 0.0;
@@ -129,9 +142,10 @@ fn fill_main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_ind
             let w = walk_of(mix(a0, a1, f), mix(b0, b1, f));
             let ca = mix(ca0, ca1, f) * share;
             let cb = mix(cb0, cb1, f) * share;
+            let kf = mix(keep0, keep1, f);
             for (var c = w.c0 + i32(lane); c <= w.c1; c = c + i32(FILL_LANES)) {
                 g_dither = pcg(seed ^ pcg(j * 2654435761u ^ u32(c)));
-                walk_column(w, c, ca, cb);
+                walk_column(w, c, ca, cb, kf);
             }
         }
         return;
@@ -162,7 +176,7 @@ fn fill_main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_ind
             let xm = 0.5 * (x0 + x1);
             let ym = w.lo[minor] + (xm - w.lo[major]) * w.slope;
             let along = clamp((xm - w.pa[major]) / (w.pb[major] - w.pa[major]), 0.0, 1.0);
-            let v = mix(mix(ca0, ca1, f), mix(cb0, cb1, f), along) * (share * len * w.per);
+            let v = along_light(mix(ca0, ca1, f), mix(cb0, cb1, f), mix(keep0, keep1, f), along) * (share * len * w.per);
             let r = ym - 0.5;
             let r0 = floor(r);
             let t = r - r0;

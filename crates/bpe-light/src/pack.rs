@@ -12,10 +12,15 @@ use glam::Vec2;
 /// Where the colour tables start in [`Packed::tables`]: the CIE curves (times the luminance scale) every nanometre
 /// from 380 to 780 as x, y, z.
 pub const TABLE_CIE: usize = 0;
-/// Silver's reflectance every nanometre.
+/// Silver's, aluminium's and gold's reflectance every nanometre.
 pub const TABLE_SILVER: usize = 401 * 3;
-/// The lights' inverse cumulative spectra, `TABLE` entries each.
-pub const TABLE_SPECTRA: usize = TABLE_SILVER + 401;
+pub const TABLE_ALUMINIUM: usize = TABLE_SILVER + 401;
+pub const TABLE_GOLD: usize = TABLE_ALUMINIUM + 401;
+/// The lights' inverse cumulative spectra, `TABLE` entries each, then each coloured piece's absorption every 4 nm
+/// ([`ABSORB_ENTRIES`] entries).
+pub const TABLE_SPECTRA: usize = TABLE_GOLD + 401;
+/// Entries in a coloured glass's absorption table (380 to 780 nm every 4 nm).
+pub const ABSORB_ENTRIES: usize = 101;
 
 /// Material kinds on the card.
 pub mod kind {
@@ -25,6 +30,17 @@ pub mod kind {
     pub const BLACK: u32 = 3;
     pub const WHITE: u32 = 4;
     pub const SMOKE: u32 = 5;
+    pub const HALF: u32 = 6;
+}
+
+/// Light kinds on the card.
+pub mod light_kind {
+    pub const BEAM: u32 = 0;
+    pub const LASER: u32 = 1;
+    pub const LAMP: u32 = 2;
+    pub const SPOT: u32 = 3;
+    pub const STRIP: u32 = 4;
+    pub const PANEL: u32 = 5;
 }
 
 /// The frame-wide numbers (`P` in the program). Every field 4 bytes; the size a multiple of 16.
@@ -148,13 +164,16 @@ pub struct GMaterial {
     pub n0: f32,
     pub gx: f32,
     pub gy: f32,
-    pub _pad: [u32; 2],
+    /// Where its tint absorption starts in the tables (0: clear).
+    pub absorb: u32,
+    /// Where its mirror reflectance starts in the tables.
+    pub reflect: u32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub struct GLight {
-    /// 0 beam, 1 laser, 2 lamp.
+    /// [`light_kind`]. A strip's or panel's length is its `width`.
     pub kind: u32,
     pub width: f32,
     pub softness: f32,
@@ -168,6 +187,14 @@ pub struct GLight {
     pub roots: u32,
     /// Slices each sample of this light is cut into.
     pub slices: u32,
+    /// A beam's rays (1: one solid beam).
+    pub rays: u32,
+    /// A spotlight's cone, radians either side.
+    pub angle: f32,
+    /// Fades with distance: the near distance in metres (0: no fade).
+    pub fade: f32,
+    /// 1: paths that start outside the room begin where they enter it.
+    pub enter: u32,
 }
 
 /// Everything the card needs for one frame.
@@ -200,21 +227,35 @@ pub const SLICES_MOST: u32 = 4096;
 /// its spread each (a beam's or laser's width; a lamp's circle at half the table's diagonal), so one root's work stays
 /// about the same at every picture size and a big picture keeps the whole card busy.
 pub fn slices_for(light: &crate::scene::Light, table: Vec2, pixel: f64) -> u32 {
+    let around = 0.5 * f64::from(table.length());
     let spread = match light.kind {
-        LightKind::Beam { width, softness } => f64::from(width + 2.0 * softness),
+        LightKind::Beam { width, softness, .. } => f64::from(width + 2.0 * softness),
         LightKind::Laser { width } => f64::from(width),
-        LightKind::Lamp { .. } => std::f64::consts::TAU * 0.5 * f64::from(table.length()),
+        LightKind::Lamp { .. } | LightKind::Strip { .. } => std::f64::consts::TAU * around,
+        LightKind::Spot { half_angle, softness, .. } => 2.0 * f64::from(half_angle + softness).max(0.0) * around,
+        LightKind::Panel { .. } => std::f64::consts::PI * around,
     };
     let n = (spread / pixel.max(1e-12) / SLICE_PX).ceil();
-    (n.clamp(f64::from(SLICES_FEWEST), f64::from(SLICES_MOST))) as u32
+    whole_rays(light, (n.clamp(f64::from(SLICES_FEWEST), f64::from(SLICES_MOST))) as u32)
+}
+
+/// `slices` made a whole number to each ray of a beam of rays (rounded up, or down past [`SLICES_MOST`]), so no slice
+/// straddles a gap between rays.
+fn whole_rays(light: &crate::scene::Light, slices: u32) -> u32 {
+    let LightKind::Beam { rays, .. } = light.kind else { return slices };
+    if rays <= 1 {
+        return slices;
+    }
+    let up = slices.div_ceil(rays) * rays;
+    if up <= SLICES_MOST { up } else { (slices / rays).max(1) * rays }
 }
 
 /// The slices of one light in this frame.
 fn light_slices(light: &crate::scene::Light, scene: &LightScene, roots: Roots, pixel: f64) -> u32 {
-    if roots.slices > 0 { roots.slices } else { slices_for(light, scene.table.size, pixel) }
+    if roots.slices > 0 { whole_rays(light, roots.slices) } else { slices_for(light, scene.table.size, pixel) }
 }
 
-/// The colour tables (CIE, silver) and each light's spectrum table appended.
+/// The colour tables (CIE, the metals) and each light's spectrum table appended.
 fn tables(scene: &LightScene) -> (Vec<f32>, Vec<(u32, bool)>) {
     let scale = cie::luma_scale();
     let mut t = Vec::with_capacity(TABLE_SPECTRA + TABLE * scene.lights.len());
@@ -222,8 +263,10 @@ fn tables(scene: &LightScene) -> (Vec<f32>, Vec<(u32, bool)>) {
         let b = cie::xyz_bar(380.0 + f64::from(i));
         t.extend(b.map(|v| (v * scale) as f32));
     }
-    for i in 0..=400 {
-        t.push(optics::metal_reflectance(Metal::Silver, 380.0 + f64::from(i)) as f32);
+    for metal in [Metal::Silver, Metal::Aluminium, Metal::Gold] {
+        for i in 0..=400 {
+            t.push(optics::metal_reflectance(metal, 380.0 + f64::from(i)) as f32);
+        }
     }
     let mut spectra = Vec::new();
     for light in &scene.lights {
@@ -234,8 +277,24 @@ fn tables(scene: &LightScene) -> (Vec<f32>, Vec<(u32, bool)>) {
     (t, spectra)
 }
 
-fn material(piece: &Piece) -> GMaterial {
-    let mut m = GMaterial { albedo: 1.0, ..GMaterial::default() };
+/// Where metal `metal`'s reflectance starts in the tables.
+pub fn metal_table(metal: Metal) -> u32 {
+    (match metal {
+        Metal::Silver => TABLE_SILVER,
+        Metal::Aluminium => TABLE_ALUMINIUM,
+        Metal::Gold => TABLE_GOLD,
+    }) as u32
+}
+
+/// A tint's absorption every 4 nm from 380, per metre.
+pub fn absorb_table(tint: crate::scene::Tint) -> Vec<f32> {
+    (0..ABSORB_ENTRIES)
+        .map(|i| optics::tint_absorption(tint.filter, f64::from(tint.depth), 380.0 + 4.0 * i as f64) as f32)
+        .collect()
+}
+
+fn material(piece: &Piece, tables: &mut Vec<f32>) -> GMaterial {
+    let mut m = GMaterial { albedo: 1.0, reflect: TABLE_SILVER as u32, ..GMaterial::default() };
     let curve = |m: &mut GMaterial, c: IndexCurve| {
         match c {
             IndexCurve::Sellmeier { b, c } => {
@@ -251,10 +310,14 @@ fn material(piece: &Piece) -> GMaterial {
         m.nd = c.raw(optics::D_LINE) as f32;
     };
     match piece.material {
-        Material::Glass { kind: k, glow_inside } => {
+        Material::Glass { kind: k, glow_inside, tint } => {
             m.kind = kind::GLASS;
             m.visibility = glow_inside;
             curve(&mut m, optics::glass_curve(k));
+            if let Some(tint) = tint.filter(|t| t.depth > 0.0) {
+                m.absorb = tables.len() as u32;
+                tables.extend(absorb_table(tint));
+            }
         }
         Material::Graded { n0, gradient } => {
             m.kind = kind::GRADED;
@@ -262,7 +325,14 @@ fn material(piece: &Piece) -> GMaterial {
             m.gx = gradient.x;
             m.gy = gradient.y;
         }
-        Material::Mirror(_) => m.kind = kind::MIRROR,
+        Material::Mirror(metal) => {
+            m.kind = kind::MIRROR;
+            m.reflect = metal_table(metal);
+        }
+        Material::HalfMirror { reflect } => {
+            m.kind = kind::HALF;
+            m.albedo = reflect.clamp(0.0, 1.0);
+        }
         Material::Black => m.kind = kind::BLACK,
         Material::White { albedo, glow } => {
             m.kind = kind::WHITE;
@@ -385,10 +455,18 @@ fn next_down(v: f32) -> f32 {
 /// The weight a light's path can have at most (its share density, see `reference::emit`).
 fn most_weight(kind: LightKind) -> f64 {
     match kind {
-        LightKind::Beam { width, softness } => {
+        LightKind::Beam { width, softness, rays, .. } if rays > 1 => {
+            let cells = 2.0 * f64::from(rays) - 1.0;
+            let e = (f64::from(softness) * cells / f64::from(width).max(1e-12)).clamp(0.0, 0.5);
+            1.0 / (1.0 - e)
+        }
+        LightKind::Beam { width, softness, .. } => {
             f64::from(width + 2.0 * softness) / f64::from(width + softness).max(1e-9)
         }
-        LightKind::Laser { .. } | LightKind::Lamp { .. } => 1.0,
+        LightKind::Spot { half_angle, softness, .. } => {
+            f64::from(2.0 * (half_angle + softness)) / f64::from(2.0 * half_angle + softness).max(1e-9)
+        }
+        LightKind::Laser { .. } | LightKind::Lamp { .. } | LightKind::Strip { .. } | LightKind::Panel { .. } => 1.0,
     }
 }
 
@@ -441,9 +519,12 @@ pub fn pack(scene: &LightScene, view: View, width: u32, height: u32, roots: Root
         let keys =
             if piece.motion.keys.is_empty() { vec![crate::scene::Pose::IDENTITY] } else { piece.motion.keys.clone() };
         poses.extend(keys.iter().map(|k| GPose { x: k.pos.x, y: k.pos.y, angle: k.angle, scale: k.scale }));
-        materials.push(material(piece));
+        materials.push(material(piece, &mut tables));
         let acting = !piece.outline.closed
-            || matches!(piece.material, Material::Mirror(_) | Material::Black | Material::White { .. });
+            || matches!(
+                piece.material,
+                Material::Mirror(_) | Material::HalfMirror { .. } | Material::Black | Material::White { .. }
+            );
         pieces.push(GPiece {
             seg_first,
             seg_count: piece.outline.segs.len() as u32,
@@ -470,10 +551,27 @@ pub fn pack(scene: &LightScene, view: View, width: u32, height: u32, roots: Root
         let keys =
             if light.motion.keys.is_empty() { vec![crate::scene::Pose::IDENTITY] } else { light.motion.keys.clone() };
         poses.extend(keys.iter().map(|k| GPose { x: k.pos.x, y: k.pos.y, angle: k.angle, scale: k.scale }));
+        use light_kind as lk;
+        let (mut rays, mut angle, mut enter_room) = (1, 0.0, 0);
         let (kind, width, softness, radius) = match light.kind {
-            LightKind::Beam { width, softness } => (0, width, softness, 0.0),
-            LightKind::Laser { width } => (1, width, 0.0, 0.0),
-            LightKind::Lamp { radius } => (2, 0.0, 0.0, radius),
+            LightKind::Beam { width, softness, rays: n, enter } => {
+                rays = n.max(1);
+                enter_room = u32::from(enter);
+                (lk::BEAM, width, softness, 0.0)
+            }
+            LightKind::Laser { width } => (lk::LASER, width, 0.0, 0.0),
+            LightKind::Lamp { radius } => (lk::LAMP, 0.0, 0.0, radius),
+            LightKind::Spot { radius, half_angle, softness } => {
+                angle = half_angle.clamp(0.0, std::f32::consts::PI);
+                (lk::SPOT, 0.0, softness.max(0.0), radius)
+            }
+            LightKind::Strip { length } => (lk::STRIP, length, 0.0, 0.0),
+            LightKind::Panel { length } => (lk::PANEL, length, 0.0, 0.0),
+        };
+        let fade = if matches!(light.kind, LightKind::Lamp { .. } | LightKind::Spot { .. }) {
+            light.fade.max(0.0)
+        } else {
+            0.0
         };
         let slices = light_slices(light, scene, roots, f64::from(view.height) / f64::from(height.max(1)));
         let n = if light.power > 0.0 { roots.samples * slices } else { 0 };
@@ -490,6 +588,10 @@ pub fn pack(scene: &LightScene, view: View, width: u32, height: u32, roots: Root
             root_first,
             roots: n,
             slices,
+            rays,
+            angle,
+            fade,
+            enter: enter_room,
         });
         root_first += n;
     }
@@ -638,6 +740,6 @@ mod tests {
         assert_eq!(std::mem::size_of::<GPose>(), 16);
         assert_eq!(std::mem::size_of::<GNode>(), 32);
         assert_eq!(std::mem::size_of::<GMaterial>(), 80);
-        assert_eq!(std::mem::size_of::<GLight>(), 48);
+        assert_eq!(std::mem::size_of::<GLight>(), 64);
     }
 }

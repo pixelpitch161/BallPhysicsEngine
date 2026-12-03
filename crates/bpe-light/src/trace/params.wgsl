@@ -30,13 +30,18 @@ struct Material {
     b: vec4<f32>,
     c: vec4<f32>,
     density: f32, albedo: f32, glow: f32, n0: f32,
-    gx: f32, gy: f32, pad0: u32, pad1: u32,
+    // Where the material's tint absorption (coloured glass, every 4 nm) and its mirror reflectance (every nm) start in
+    // the tables; `absorb` 0 is clear.
+    gx: f32, gy: f32, absorb: u32, reflect: u32,
 }
 
+// `kind`: 0 beam, 1 laser, 2 lamp, 3 spotlight, 4 strip, 5 panel. A strip's or panel's length is its `width`; a
+// spotlight's cone is `angle` either side, its edge fading over `softness` radians.
 struct Light {
     kind: u32, width: f32, softness: f32, radius: f32,
     power: f32, pose_first: u32, pose_count: u32, spectrum: u32,
     discrete: u32, root_first: u32, roots: u32, slices: u32,
+    rays: u32, angle: f32, fade: f32, enter: u32,
 }
 
 const MODE_STRIPS: u32 = 0u;
@@ -49,6 +54,14 @@ const KIND_MIRROR: u32 = 2u;
 const KIND_BLACK: u32 = 3u;
 const KIND_WHITE: u32 = 4u;
 const KIND_SMOKE: u32 = 5u;
+const KIND_HALF: u32 = 6u;
+
+const LIGHT_BEAM: u32 = 0u;
+const LIGHT_LASER: u32 = 1u;
+const LIGHT_LAMP: u32 = 2u;
+const LIGHT_SPOT: u32 = 3u;
+const LIGHT_STRIP: u32 = 4u;
+const LIGHT_PANEL: u32 = 5u;
 
 const TABLE_CIE: u32 = 0u;
 const TABLE_SILVER: u32 = 1203u;

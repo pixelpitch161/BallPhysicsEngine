@@ -56,6 +56,11 @@ fn strips_and_lines_match_the_exact_tracer() {
         // Seams: strips cut where one surface meets another must still draw what lies past it.
         ("touching blocks", scenes::touching_blocks(), 0.10),
         ("ball on tank wall", scenes::ball_on_tank_wall(), 0.10),
+        // Part 3: half mirror, coloured glass, metals, diamond; the new lights; sunlight entering; fading lights.
+        ("half mirror and colours", scenes::half_mirror_and_colours(), 0.10),
+        ("spot, strip, panel, rays", scenes::spot_strip_panel(), 0.10),
+        ("sun rays", scenes::sun_rays(), 0.10),
+        ("fading lamps", scenes::fading_lamps(), 0.10),
     ];
     with_engine(|engine| {
         for (name, scene, tol) in cases {

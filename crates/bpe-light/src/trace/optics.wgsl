@@ -107,11 +107,23 @@ fn cie(nm: f32) -> vec3<f32> {
     return mix(a, b, t);
 }
 
-fn silver(nm: f32) -> f32 {
+// A mirror's reflectance at `nm` from its table (`TABLE_SILVER` for the walls), every nanometre.
+fn metal(table: u32, nm: f32) -> f32 {
     let f = clamp(nm - 380.0, 0.0, 400.0);
     let i = min(u32(floor(f)), 399u);
     let t = f - f32(i);
-    return mix(tables[TABLE_SILVER + i], tables[TABLE_SILVER + i + 1u], t);
+    return mix(tables[table + i], tables[table + i + 1u], t);
+}
+
+// How strongly medium `med` soaks up light at `nm`, per metre (coloured glass; 0 for anything else).
+fn absorb_at(med: i32, nm: f32) -> f32 {
+    if (med < 0) { return 0.0; }
+    let m = materials[pieces[med].material];
+    if (m.absorb == 0u) { return 0.0; }
+    let f = clamp((nm - 380.0) * 0.25, 0.0, 100.0);
+    let i = min(u32(floor(f)), 99u);
+    let t = f - f32(i);
+    return mix(tables[m.absorb + i], tables[m.absorb + i + 1u], t);
 }
 
 // A light's wavelength at cumulative share `u`.

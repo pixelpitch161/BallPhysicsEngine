@@ -118,3 +118,67 @@ fn spectrum_lanes_follow_the_spectrum() {
     };
     assert!(mean(1900.0) > mean(6500.0) + 30.0);
 }
+
+#[test]
+fn the_new_glasses_match_their_data() {
+    let abbe = |g| (n(g, D_LINE) - 1.0) / (n(g, F_LINE) - n(g, C_LINE));
+    assert!((n(Glass::FusedQuartz, D_LINE) - 1.4585).abs() < 3e-4, "{}", n(Glass::FusedQuartz, D_LINE));
+    assert!((abbe(Glass::FusedQuartz) - 67.8).abs() < 1.0, "{}", abbe(Glass::FusedQuartz));
+    assert!((n(Glass::Acrylic, D_LINE) - 1.4917).abs() < 2e-3, "{}", n(Glass::Acrylic, D_LINE));
+    assert!((n(Glass::Diamond, D_LINE) - 2.4175).abs() < 2e-3, "{}", n(Glass::Diamond, D_LINE));
+    // Diamond splits colours far more than crown (its "fire"), quartz less.
+    let spread = |g| n(g, 430.0) - n(g, 680.0);
+    assert!(spread(Glass::Diamond) > 2.0 * spread(Glass::Crown));
+    assert!(spread(Glass::FusedQuartz) < spread(Glass::Crown));
+}
+
+#[test]
+fn metals_shine_in_their_colours() {
+    use bpe_light::Metal;
+    let r = optics::metal_reflectance;
+    for nm in [450.0, 550.0, 650.0] {
+        assert!(r(Metal::Silver, nm) > 0.9, "silver at {nm}");
+        assert!((0.85..0.95).contains(&r(Metal::Aluminium, nm)), "aluminium at {nm}: {}", r(Metal::Aluminium, nm));
+    }
+    // Gold keeps red and loses blue.
+    assert!(
+        r(Metal::Gold, 650.0) > 0.9 && r(Metal::Gold, 450.0) < 0.45,
+        "{} {}",
+        r(Metal::Gold, 650.0),
+        r(Metal::Gold, 450.0)
+    );
+}
+
+#[test]
+fn coloured_glass_keeps_its_colour() {
+    use bpe_light::Filter;
+    let t = optics::filter_transmission;
+    assert!(t(Filter::Red, 650.0) > 0.8 && t(Filter::Red, 500.0) < 0.01);
+    assert!(t(Filter::Green, 530.0) > 0.6 && t(Filter::Green, 450.0) < 0.05 && t(Filter::Green, 650.0) < 0.05);
+    assert!(t(Filter::Blue, 450.0) > 0.6 && t(Filter::Blue, 600.0) < 0.05);
+    assert!(t(Filter::Magenta, 450.0) > 0.6 && t(Filter::Magenta, 650.0) > 0.6 && t(Filter::Magenta, 540.0) < 0.05);
+    assert!(t(Filter::Yellow, 600.0) > 0.8 && t(Filter::Yellow, 430.0) < 0.05);
+    // At depth 1 a filter's thickness of glass passes the filter's light (less its 0.9 most); deeper is darker.
+    let pass =
+        |depth: f64, nm: f64| (-optics::tint_absorption(Filter::Red, depth, nm) * optics::FILTER_THICKNESS).exp();
+    assert!((pass(1.0, 500.0) * 0.9 - t(Filter::Red, 500.0)).abs() < 1e-6);
+    assert!((pass(1.0, 650.0) * 0.9 - t(Filter::Red, 650.0)).abs() < 1e-6);
+    assert!(pass(2.0, 500.0) < pass(1.0, 500.0));
+    assert_eq!(pass(0.0, 500.0), 1.0);
+}
+
+#[test]
+fn weighted_and_drawn_spectra_follow_their_weights() {
+    let t = SpectrumTable::new(&Spectrum::Weighted(vec![(450.0, 1.0), (600.0, 3.0)]));
+    let lanes: Vec<f64> = (0..64).flat_map(|i| t.lanes((f64::from(i) + 0.5) / 64.0)).collect();
+    let blue = lanes.iter().filter(|&&l| l == 450.0).count();
+    let orange = lanes.iter().filter(|&&l| l == 600.0).count();
+    assert_eq!(blue + orange, lanes.len());
+    assert!((orange as f64 / blue as f64 - 3.0).abs() < 0.2, "{orange} / {blue}");
+    // A drawn curve rising to the red end puts most lanes there; an all-zero one is flat.
+    let rising = SpectrumTable::new(&Spectrum::Sampled(vec![0.0, 0.0, 1.0]));
+    let mean = |t: &SpectrumTable| (0..32).flat_map(|i| t.lanes((f64::from(i) + 0.5) / 32.0)).sum::<f64>() / 128.0;
+    let flat = SpectrumTable::new(&Spectrum::Sampled(vec![0.0, 0.0]));
+    assert!(mean(&rising) > mean(&flat) + 80.0, "{} {}", mean(&rising), mean(&flat));
+    assert!((mean(&flat) - 0.5 * (380.0 + 780.0)).abs() < 10.0, "{}", mean(&flat));
+}
