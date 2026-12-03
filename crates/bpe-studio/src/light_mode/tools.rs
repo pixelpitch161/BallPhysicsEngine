@@ -541,8 +541,8 @@ mod tests {
     #[test]
     fn a_point_is_inside_a_closed_outline_and_near_an_open_one() {
         let square = vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)];
-        assert!(inside(&[square.clone()], Vec2::new(5.0, 5.0)));
-        assert!(!inside(&[square.clone()], Vec2::new(15.0, 5.0)));
+        assert!(inside(std::slice::from_ref(&square), Vec2::new(5.0, 5.0)));
+        assert!(!inside(std::slice::from_ref(&square), Vec2::new(15.0, 5.0)));
         // A square hole in it: inside the hole is outside the piece.
         let hole: Vec<Vec2> = square.iter().map(|p| *p * 0.5 + Vec2::splat(2.5)).collect();
         assert!(!inside(&[square.clone(), hole.clone()], Vec2::new(5.0, 5.0)));
